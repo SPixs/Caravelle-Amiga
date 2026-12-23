@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Feuilles</title>
+<link rel="stylesheet" href="feuille-a.css">
+<link rel="stylesheet" href="feuille-print.css" media="print">
+<link rel="alternate stylesheet" href="feuille-print.css">
+<link rel="stylesheet" href="/feuilles/b.css">
+<link rel="stylesheet" href="absente.css">
+<style>.apres { display: none }</style>
+</head><body>
+<h1>Feuilles de styles externes</h1>
+<p>Les lignes qui disent « caché » ne doivent pas paraître.</p>
+<p class="cache-a">caché par feuille-a.css</p>
+<p class="cache-i">caché par feuille-i.css, importée par feuille-a.css</p>
+<p class="cache-b">caché par feuilles/b.css</p>
+<p class="cache-j">caché par feuille-j.css, importée par feuilles/b.css (adresse relative)</p>
+<p class="vu">Vu : feuille-print.css (media="print") ne vaut pas à l'écran.</p>
+<p class="ordre">Vu : feuilles/b.css, venue après feuille-a.css, l'emporte sur elle.</p>
+<p class="apres">caché par le style écrit après les feuilles</p>
+<p>Vu : <span class="gras">en gras par feuille-a.css</span>, <span class="sr">caché pour les lecteurs d'écran</span>et
+<span class="loin">texte poussé hors de l'écran</span>fin.</p>
+<ul class="liste"><li>premier, sans puce</li><li class="deux">deuxième, caché par :nth-child(2)</li><li>troisième</li></ul>
+</body></html>

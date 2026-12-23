@@ -1,0 +1,101 @@
+/* ressources.h : ce qu'une page de Rivage Horizon va chercher (sonde S160) : ses feuilles, ses polices d'icônes, ses images.
+ *
+ * Plusieurs chargeurs (chargeur.h) à la fois, chacun avec sa connexion gardée, rapportent des fichiers entiers ; un autre, sans
+ * réseau, décode les images à leur taille affichée. Ce qui est à l'écran d'abord, le reste ensuite. Les fichiers restent en mémoire
+ * d'une page à l'autre, dans un budget ; les images décodées aussi (cache.h). Rien n'attend : une nouvelle page laisse finir, ou
+ * annule, ce que l'ancienne avait demandé. */
+#ifndef RESSOURCES_H
+#define RESSOURCES_H
+#include "ancres.h"
+#include "cache.h"
+#include "chargeur.h"
+#include "moteur.h"
+#include "vue.h"
+
+#define RES_CHARGEURS 6              /* demandes au plus à la fois */
+#define RES_PAR_SITE 3               /* et par site : chacune y a sa connexion */
+/* Les priorités, celle de l'interface étant 0. À égalité, chacun attendrait la fin du tour (80 ms) d'un décodage : le réseau d'abord, qui
+   calcule peu et souvent, puis le décodage des images à l'écran, l'interface, et le décodage des autres. */
+#define RES_PRIORITE 2
+#define RES_PRIORITE_ECRAN 1
+#define RES_PRIORITE_LOIN (-1)
+#define RES_FICHIERS_OCTETS (6UL * 1024UL * 1024UL)   /* les fichiers gardés, tels que reçus */
+
+enum { FICHIER_RIEN, FICHIER_EN_COURS, FICHIER_LA, FICHIER_ECHEC };
+struct Telecharge {
+    struct Telecharge *suivant;
+    char *adresse;                   /* absolue ; ou l'image elle-même (« data: », « svg: ») */
+    ULONG empreinte, n, age;
+    UBYTE *octets;
+    WORD nat_l, nat_h;               /* une image : sa taille naturelle, 0 sans */
+    UBYTE etat, police, pris;        /* pris : un décodage le lit */
+    UBYTE epingle;                   /* une police dont la page affichée dessine les lettres */
+    UBYTE veut;                      /* dans ce tour : demandé, et combien c'est pressé */
+    LONG loin;
+};
+struct Renvoi {                      /* une adresse telle qu'écrite dans la page : son fichier */
+    struct Renvoi *suivant;
+    ULONG empreinte;
+    struct Telecharge *f;
+    WORD l, h;                       /* une icône : la taille de son dessin ; -1 : pas encore */
+    char src[1];
+};
+struct Ressources {
+    struct Chargement *c[RES_CHARGEURS], *local;
+    struct { UBYTE genre, suites; void *objet; } t[RES_CHARGEURS];   /* 1 : une feuille ; 2 : un fichier ; 3 : une connexion d'avance */
+    int local_actif, local_generation;
+    unsigned local_numero;
+    struct Telecharge *local_f;
+    char local_cle[1200];
+    int generation;                  /* une par page */
+    struct Moteur *m;
+    struct Url base;                 /* celle des adresses de la page (<base>, sinon elle-même) */
+    const struct Url *page;
+    int prete;                       /* elle a une adresse */
+    struct Telecharge *fichiers;
+    ULONG octets, horloge;
+    struct Renvoi *renvois[256];
+    struct Reserve reserve;          /* les renvois */
+    struct ImageVue *vues;           /* par numéro d'image, moins un */
+    unsigned nb_vues, places;
+    struct Cache *cache;
+    struct MsgPort *port;
+    struct Ancres *ancres;
+    const char *fichier_ancres;
+    const struct Cookies *jar;
+    int neuf, reliees;               /* quelque chose a changé depuis le dernier res_avancer ; les connexions ouvertes alors */
+    LONG y0, y1;                     /* les siens */
+    int a_retoucher;                 /* la place des boîtes est juste à peu de chose près (AFFICHE_RETOUCHE) */
+    int polices_neuves;              /* des lettres de la page sont arrivées : la mise en page est à refaire */
+    int sites, montree;              /* les sites du moteur déjà reliés ; la page a été montrée une première fois */
+    int occupee;                     /* écrit par l'appelant : la page arrive, ou il a à peindre : le calcul est pour lui */
+    int muette;                      /* plus rien à demander (arrêt) */
+    ULONG demandes, feuilles;        /* pour les essais */
+};
+
+/* Ce qu'un message rendu a apporté. */
+enum { RES_PAS_A_MOI, RES_RIEN, RES_DISPOSER, RES_TAILLE, RES_LISTE, RES_LISTE_LOIN, RES_IMAGE };
+/* RES_TAILLE : celle d'une image dont la place des boîtes dépend ; RES_LISTE : seulement ce qui se peint en dépend, à l'écran ou loin de lui. */
+
+int res_ouvrir(struct Ressources *r, struct Cache *cache, struct MsgPort *port, struct Ancres *ancres, const char *fichier_ancres, const struct Cookies *jar);
+/* Une nouvelle page, avec ce moteur ; page : son adresse (NULL : une page interne, sans réseau). */
+void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page);
+/* Un message du port : RES_PAS_A_MOI, ou ce qu'il apporte ; *numero : l'image prête ; *c : le chargeur, pour ses cookies. */
+int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const struct Chargement **c);
+/* Après chaque mise en page : les images déjà décodées reprennent leur place ; 1 s'il y en a de nouvelles à l'écran. */
+int res_disposee(struct Ressources *r);
+/* La page vient d'être montrée : ce qui se faisait dans l'ombre peut se presser. */
+void res_montree(struct Ressources *r);
+/* Demande ce qui manque, ce qui touche [y0, y1) d'abord. Rend le nombre de demandes en cours. */
+int res_avancer(struct Ressources *r, LONG y0, LONG y1);
+/* A-t-il quelque chose de neuf à faire : un message reçu, une connexion ouverte ? */
+int res_neuf(struct Ressources *r);
+/* Des tailles d'images qui changent la mise en page sont-elles en route, à l'écran ? */
+int res_tailles_attendues(const struct Ressources *r, LONG y1);   /* au-dessus de y1 */
+/* Des images de l'écran sont-elles encore à charger ou à décoder ? */
+int res_ecran_attend(const struct Ressources *r);
+/* La taille d'une image, pour le moteur (ctx : le Ressources). */
+int res_taille(void *ctx, const char *src, int *l, int *h);
+void res_arreter(struct Ressources *r);              /* Échap : ce qui est en route est abandonné */
+void res_fermer(struct Ressources *r);               /* attend les chargeurs, rend tout */
+#endif

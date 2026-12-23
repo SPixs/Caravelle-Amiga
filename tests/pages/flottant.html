@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Un flottant déclaré inline</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+.contenu { display: inline; width: 100%; }
+.contenu { float: left; width: 62%; }
+.cote { float: right; width: 30%; }
+.contenu h3 { color: #fff; }
+a { color: #f3bf10; }
+</style></head>
+<body>
+<div class="contenu">
+<h3>Premier article</h3>
+<p>Le contenu est déclaré <b>display: inline</b>, puis flotte à gauche avec une largeur : comme Chrome, Caravelle en
+fait un bloc. Ses titres et ses paragraphes passent à la ligne. <a href="#">…lire la suite</a></p>
+<h3>Second article</h3>
+<p>Avant RF24, tout ce contenu était mis en ligne, à la suite du premier titre. <a href="#">…lire la suite</a></p>
+</div>
+<div class="cote">
+<h3>À côté</h3>
+<p>La colonne flottante à droite reste à côté du contenu, en haut.</p>
+</div>
+<p style="clear: both">Fin de la page.</p>
+</body></html>

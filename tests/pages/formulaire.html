@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Champs et boutons</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+input[type="submit"] { background-color: #F3BF10; color: #000; font-weight: 600; text-transform: uppercase; }
+.sombre { border: 1px solid white; color: white; background: #1a1a1a; }
+</style></head>
+<body>
+<h3>Chercher</h3>
+<form action="#"><input type="search" class="sombre" placeholder="Chercher ..." name="s">
+<input type="submit" value="Chercher"></form>
+<p>Un champ sombre bordé de blanc, son texte d'aide en gris, et un bouton jaune, comme sur hackaday.com.</p>
+<form action="#" style="background: #fff; color: #000"><input type="text" name="t" placeholder="Votre nom">
+<input type="submit" value="Envoyer" style="background-color: #efefef; text-transform: none; font-weight: normal">
+<input type="submit"></form>
+<p>Un champ et un bouton aux couleurs par défaut ; un bouton sans valeur n'est pas posé.</p>
+</body></html>

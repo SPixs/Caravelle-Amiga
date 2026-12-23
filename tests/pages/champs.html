@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Champs</title>
+<style>
+html { font-size: 16px; }
+input, select { font-size: 1rem; line-height: 1.5; padding: 5px 10px; background: #203040; color: #fff; }
+input[type="submit"] { background: #f3bf10; color: #000; font-weight: bold; padding: 10px; }
+.plein, select { width: 100%; }
+.colonne { float: left; width: 320px; margin-right: 20px; }
+.cadre { display: inline-block; width: 60%; border: 2px solid #c03020; padding: 8px 15px; text-align: center; }
+</style></head>
+<body>
+<h2>Des champs (RF59)</h2>
+<form action="#"><input type="text" name="a" placeholder="Une adresse"><input type="submit" value="Envoyer"></form>
+<p>Un champ sans largeur, au-dessus.</p>
+<div class="colonne"><form action="#"><input type="text" class="plein" name="b" placeholder="Chercher"><input type="submit" value="Chercher"></form>
+<p>Dans une colonne.</p>
+<form action="#"><select name="c"><option>Choisir une rubrique</option><option>Autre</option></select></form></div>
+<p style="clear: both">Un cadre (RF60) :</p>
+<a class="cadre" href="#">&larr; Articles plus anciens</a>
+<p>Fin.</p>
+</body></html>

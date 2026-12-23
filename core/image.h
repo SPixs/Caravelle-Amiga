@@ -1,0 +1,53 @@
+/* image.h : d'un fichier JPEG, PNG, GIF ou WebP (RC4) à l'image affichée, en stylos de l'écran (étape « Images »,
+ * sondes S21 et S22).
+ *
+ * Le format est reconnu à ses premiers octets. Le décodeur JPEG (jpeg.h) travaille à l'échelle 1/8, 1/4, 1/2 ou
+ * 1/1 la plus petite qui donne au moins la taille affichée ; PNG (png.h), GIF (gif.h) et WebP (webp.h) à pleine
+ * taille. Chaque
+ * ligne décodée est réduite (ou agrandie) à la taille affichée (echelle.h), puis tramée vers la palette
+ * (trame.h). L'image finale est un octet (un stylo) par pixel ; sans palette (Rivage Horizon, S81), trois octets R,
+ * V, B par pixel, sans trame. Aucune allocation : l'appelant fournit la zone de travail (image_travail) et l'image
+ * finale. */
+#ifndef IMAGE_H
+#define IMAGE_H
+#include "jpeg.h"
+#include "trame.h"
+
+enum { IMAGE_INCONNU, IMAGE_JPEG, IMAGE_PNG, IMAGE_GIF, IMAGE_WEBP, IMAGE_SVG };   /* SVG (RF88) : en couleurs vraies seulement */
+/* Le format d'après les premiers octets du fichier. */
+int image_format(const unsigned char *octets, unsigned long n);
+
+/* Les octets de travail pour afficher le fichier en largeur × hauteur pixels ; 0 si le fichier est illisible ou
+   d'une variante non prise (son code dans *erreur, si erreur n'est pas NULL). */
+unsigned long image_travail(const unsigned char *octets, unsigned long n, int largeur, int hauteur, int *erreur);
+/* Rend JPEG_OK, ou un code d'erreur de jpeg.h. Les rangées de stylos sont espacées de rangee octets (au moins
+   largeur : WritePixelArray8 veut des rangées de 16 pixels entiers). p NULL : des rangées RVB24, espacées de rangee
+   octets (au moins largeur × 3 ; S81). fond : la couleur de la page, en RVB, sous les pixels transparents (PNG,
+   GIF). */
+int image_preparer(const unsigned char *octets, unsigned long n, int largeur, int hauteur, struct Palette *p,
+                   void *travail, unsigned long taille, unsigned char *stylos, int rangee,
+                   const unsigned char *fond);
+/* La taille à pleine échelle d'après le début du fichier (S47) : 1 si elle est lue (GIF, PNG, JPEG, WebP), 0 s'il faut
+   plus d'octets ou si le format n'est pas reconnu. */
+int image_dimensions(const unsigned char *octets, unsigned long n, int *largeur, int *hauteur);
+/* La taille d'une image dont la page ne donne qu'une partie (S47) : l'image fait largeur × hauteur pixels ; la page
+   donne attr_largeur et attr_hauteur (0 s'ils sont absents). Ce qui manque suit les proportions de l'image. */
+void image_taille_html(int largeur, int hauteur, int attr_largeur, int attr_hauteur, int *l, int *h);
+/* L'espacement des rangées qu'attend WritePixelArray8 : la largeur arrondie à 16. */
+#define IMAGE_RANGEE(largeur) ((((largeur) + 15) >> 4) << 4)
+/* L'espacement des rangées d'une image en couleurs vraies (S81) : trois octets par pixel. */
+#define IMAGE_RANGEE_RVB(largeur) ((largeur) * 3)
+/* RF81 : les pixels en couleurs vraies sont suivis de IMAGE_CLE octets : 1 si l'image a des pixels transparents, 2 s'ils peuvent
+   l'être à demi (l'image ne va alors qu'à ce fond : sur_ce_fond, main.c), puis la
+   couleur sur laquelle ils ont été fondus : le peintre laisse voir ce qui est derrière là où il la trouve. image_cle les écrit
+   (en p), et rend cette couleur : fond, à une unité de bleu près, pour qu'une couleur ordinaire de l'image ne soit pas prise
+   pour elle. image_transparente : le fichier dit-il qu'il a des pixels transparents (1 : GIF ; 2 :
+   PNG, WebP, SVG) ? */
+#define IMAGE_CLE 4
+/* S160 : 3 : l'image porte l'opacité de chaque pixel : l × h octets après ces IMAGE_CLE. image_opacite la tire de deux rendus de la
+   même image, sur du noir (rvb, dont les couleurs sont alors remises à pleine force) et sur du blanc. */
+#define IMAGE_AVEC_OPACITE 3
+void image_opacite(unsigned char *rvb, const unsigned char *blanc, long pixels, unsigned char *opacite);
+void image_cle(unsigned char *p, int transparente, unsigned char *fond);
+int image_transparente(const unsigned char *octets, unsigned long n);
+#endif

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Les marges d'un menu</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; text-decoration: none; }
+.menu { list-style: none; margin: 0; padding: 0; text-transform: uppercase; font-weight: bold; }
+.menu li { float: left; margin-right: 3.5%; }
+.icones span { display: inline-block; margin: 0 24px; color: #fff; }
+.trop { display: inline-block; margin-left: 2000px; }
+</style></head>
+<body>
+<ul class="menu"><li><a href="#">Accueil</a></li><li><a href="#">Blog</a></li><li><a href="#">Contact</a></li>
+<li><a href="#">À propos</a></li></ul>
+<p style="clear: both">Les entrées du menu flottent sans largeur, avec une marge droite de 3,5 % : comme chez Chrome,
+elles s'écartent d'autant.</p>
+<p class="icones"><span>[a]</span><span>[b]</span><span>[c]</span><span>[d]</span> des blocs en ligne à marges de 24
+pixels de chaque côté.</p>
+<p>Une marge trop grande <span class="trop">(ignorée)</span> reste une espace.</p>
+</body></html>

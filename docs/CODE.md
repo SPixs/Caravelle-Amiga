@@ -1,0 +1,99 @@
+# Le code de Caravelle
+
+Ce document dit comment Caravelle est fait et où chercher. Pour l'usage, voir le [guide](fr/Caravelle.md) ; pour une autre machine que l'Amiga, voir [Porter Caravelle](PORTER.md).
+
+## Trois idées
+
+1. **Un cœur portable.** `core/` transforme des octets en page prête à dessiner. C'est du C99 qui ne connaît ni l'Amiga, ni le réseau, ni `malloc` : on lui donne la mémoire, la
+   largeur de la fenêtre et celle de chaque lettre. Le même code tourne sur le PC, où il est essayé avec les outils modernes (ASan, UBSan), et sur l'Amiga.
+2. **Tout est borné.** Chaque page a un budget de mémoire. Quand il est atteint, la page s'arrête proprement et le dit. Rien n'est demandé au système sans vérifier la réponse.
+3. **Le réseau n'arrête jamais la fenêtre.** Les chargements vivent dans des processus à part, qui échangent des messages Exec avec le programme.
+
+## Le trajet d'une page
+
+```
+adresse ─▶ chargeur (processus) ─▶ octets ─▶ cœur : HTML ─▶ styles ─▶ mise en page ─▶ src/vue.c : dessin
+                  ▲                                 │
+                  └──── feuilles de styles, images ◀┘
+```
+
+1. `src/main.c` reçoit une adresse et la confie à un **chargeur** (`src/chargeur.c`), qui parle au réseau par `rivagehttp.library`.
+2. Les octets arrivent par blocs de 4 Kio. Un bloc n'est envoyé qu'une fois le précédent rendu : un réseau rapide ne peut pas remplir la mémoire.
+3. `page_lire` (`core/page.c`) les donne au moteur, qui en tire des lignes ou des opérations à dessiner.
+4. Les images sont demandées aux chargeurs, qui les décodent à leur taille d'affichage.
+
+## Les deux moteurs
+
+`core/page.c` est la porte d'entrée des deux ; il choisit d'après ce que l'appelant lui donne.
+
+### En flux : le Workbench, Rivage Classic et Studio
+
+La page n'est jamais gardée en entier : seulement les éléments ouverts, et le résultat. C'est ce qui permet d'afficher dès les premiers octets et de tenir dans 1 Mio.
+
+| Fichier | Rôle |
+|---|---|
+| `html.c`, `caracteres.c` | des octets aux jetons (balises, attributs utiles, texte), quel que soit le découpage ; UTF-8, Windows-1252, ISO-8859-15 |
+| `css.c` | les feuilles et la cascade, sur les éléments ouverts |
+| `page.c` | des jetons aux appels de mise en page : marges, listes, colonnes, formulaires |
+| `mise_en_page.c`, `rangee.c`, `tableau.c` | les lignes, les blocs côte à côte, les tableaux |
+| `journal.c` | les jetons gardés, pour refaire la mise en page sans relire la page quand une taille d'image arrive |
+
+### En arbre : les écrans en couleurs vraies
+
+Il garde le document entier et refait les calculs d'un navigateur moderne. Les places sont en 64es de pixel, comme dans Chrome.
+
+| Fichier | Rôle |
+|---|---|
+| `arbre.c` | le HTML devient un arbre, avec les règles de fermeture de HTML5 |
+| `cascade.c`, `css_valeurs.inc`, `proprietes.inc` | sélecteurs, cascade, style calculé ; deux éléments de même style le partagent. `outils/proprietes.py` écrit la table des propriétés |
+| `boites.c`, `disposer.c`, `lignes.c` | les boîtes ; blocs, flottants, positions ; les lignes de texte |
+| `flex.c`, `grille.c`, `table.c` | rangées flexibles, grilles, tableaux |
+| `truetype.c`, `contour.c`, `lisse.c` | les polices TrueType et WOFF, et leurs lettres lissées |
+| `affiche.c`, `peintre.c` | ce que la page peint, dans l'ordre de Chrome ; puis la peinture d'un rectangle, en RVB 24 bits |
+| `moteur.c` | l'ensemble |
+
+### Commun aux deux
+
+| Fichier | Rôle |
+|---|---|
+| `image.c`, `jpeg.c`, `png.c`, `gif.c`, `webp.c`, `vp8l.c`, `svg.c`, `inflate.c` | les images, décodées directement à la taille voulue |
+| `echelle.c`, `trame.c` | réduction ; passage aux couleurs de l'écran |
+| `cache.c` | les images décodées, gardées sous un budget |
+| `url.c`, `cookies.c`, `sha256.c` | adresses et recherche, cookies, imprévisible pour HTTPS |
+| `reserve.c` | la mémoire : une réserve grandit par blocs et se rend d'un coup |
+| `description.c` | la mise en page écrite en texte, pour comparer deux machines |
+
+## La mémoire
+
+Une page vit dans une **réserve** (`core/reserve.h`) : on y prend, on n'y rend rien, et tout part en quittant la page. Pas de fuite possible, pas de mémoire morcelée. Les budgets : 1 Mio
+par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbre, réservé aux grosses machines.
+
+## La couche Amiga
+
+| Fichier | Rôle |
+|---|---|
+| `src/main.c` | la boucle des événements, la navigation, l'ordre des chargements |
+| `src/chargeur.c` | un processus par connexion ; garde la connexion ouverte entre deux demandes ; décode les images |
+| `src/vue.c` | la fenêtre, le clavier, le défilement, les couleurs de l'écran, le dessin |
+| `src/horizon.c` | la fenêtre sur Rivage Horizon |
+| `src/ressources.c` | les images et les polices du moteur en arbre : dans quel ordre les demander |
+| `src/ancres.c`, `src/alea.c` | les autorités de confiance ; l'heure et l'imprévisible pour HTTPS |
+| `src/langue.c` | les textes, en anglais ou en français |
+| `src/piege.c`, `src/garde.c`, `src/profil.c` | mise au point seulement : `make amiga PLUS=-DCARAVELLE_PIEGE`, `PLUS=-DCARAVELLE_MESURES` |
+
+`include/rivage/` contient des en-têtes de Rivage UI, l'interface commune des applications de Rivage : barres de défilement, boutons, champ d'adresse. Ils sont repris tels quels ; ne les
+modifiez pas ici.
+
+Trois règles apprises en route :
+
+- **Les couleurs.** Un écran n'affiche que 2 puissance *profondeur* couleurs, mais sa table peut en décrire davantage. Un stylo au-delà sort dans une autre couleur.
+- **La pile.** Un Shell en donne 4 Kio ; Caravelle s'en donne une de 32 Kio au démarrage, et une à part au moteur en arbre.
+- **Une session de `rivagehttp.library` appartient à la tâche qui l'a ouverte.** Tout passe par le même processus, jusqu'à la fermeture.
+
+## Les essais
+
+- `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
+  `chrome.mjs`), à un 32e de pixel.
+- `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
+- `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
+- Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Variables du CSS</title>
+<style>
+:root { --teinte: 205; --saturation: 80%; --clarte: 40%; --opacite: 1;
+        --lien: var(--teinte), var(--saturation), var(--clarte), var(--opacite);
+        --Texte: #141414; --pale: hsl(205 80% 95%); --rouge: hsl(0, 70%, 35%) }
+@media (prefers-color-scheme: dark) { :root { --Texte: #eeeeee; --pale: #202020 } }
+:root[data-theme="sombre"] { --pale: #000000 }
+html, .ailleurs { --petite: 13px }
+body { color: var(--Texte) }
+a { color: hsla(var(--lien)) }
+.pale { background: var(--pale) }
+.transparent { background-color: rgba(0, 0, 0, 0); color: rgb(150 0 0 / 60%) }
+.petite { font-size: var(--petite) }
+.repli { color: var(--inconnue, #006600) }
+.rouge { color: var(--rouge) }
+.boucle { color: var(--un) }
+.barre { background: #0b4065; color: #e0f0ff } .barre a { color: inherit }
+.attenue { color: hsla(0, 0%, calc((8% * .5) + (54% * .5)), 1) } .gris { color: #8c8c8c }
+:root { --un: var(--deux); --deux: var(--un) }
+</style></head><body>
+<h1>Les variables du CSS</h1>
+<p>Le texte prend l'encre de <code>:root</code> (presque noire), <a href="essai.html">un lien</a> sa teinte en
+<code>hsla()</code> faite de quatre variables, comme sur les forums XenForo.</p>
+<div class="pale"><p>Un bloc sur le fond bleu pâle d'une variable en <code>hsl()</code> ; le thème sombre et
+<code>:root[data-theme]</code> sont écartés.</p></div>
+<p class="transparent">Un fond transparent en rgba() n'est pas noir ; ce texte est rouge sombre à 60 %.</p>
+<p class="petite">Une taille de 13 pixels venue d'une variable de html : la petite taille.</p>
+<p class="repli">Une variable inconnue : son repli, vert sombre.</p>
+<p class="rouge">Une variable en hsl(0, 70 %, 35 %) : rouge.</p>
+<p class="boucle">Deux variables qui se citent l'une l'autre : l'encre du parent.</p>
+<p style="color: var(--rouge)">Dans un attribut style aussi.</p>
+<div class="barre"><a href="essai.html">Un lien en color: inherit</a> sur une barre sombre : clair comme elle.</div>
+<p class="attenue">Une luminosité en calc() : (8 % + 54 %) / 2, le gris de 31 %.</p>
+<p class="gris">Un gris #8c8c8c : contraste de 3,36 sur le blanc (WCAG), gardé.</p>
+</body></html>

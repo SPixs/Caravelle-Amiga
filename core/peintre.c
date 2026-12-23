@@ -1,0 +1,624 @@
+/* peintre.c : la liste d'affichage (affiche.h) peinte dans une surface RVB24 (peinture.h), rangée par rangée (sonde S160). */
+#include "peintre.h"
+#include "image.h"
+
+static int max2(int a, int b) { return a > b ? a : b; }
+static int min2(int a, int b) { return a < b ? a : b; }
+
+/* La fenêtre de peinture, en pixels de la surface, et le décalage de la page. */
+struct Cadre { const struct Peintre *pt; int x0, y0, x1, y1, ox, oy; };
+
+#define LARGE 8192
+static unsigned char masque[LARGE];                      /* la part de chaque pixel d'une rangée, aux coins arrondis */
+
+static unsigned long racine(unsigned long v)
+{
+    unsigned long r = 0, b = 1UL << 30;
+    while (b > v) b >>= 2;
+    while (b) {
+        if (v >= r + b) v -= r + b, r = (r >> 1) + b;
+        else r >>= 1;
+        b >>= 2;
+    }
+    return r;
+}
+
+/* Les coins d'un rectangle (x0, y0, x1, y1), sur la rangée y : réduit masque[a - x0c, b - x0c) ; x0c : son premier pixel. */
+static void coin(int cote, int x0, int x1, int r, int j, int a, int b, int x0c)   /* j : la rangée, depuis le bord du coin */
+{
+    int k, i, bords[4];
+    if (r <= 0 || j >= r) return;
+    if (r > 180) r = 180;
+    for (k = 0; k < 4; k++) {                            /* quatre quarts de rangée */
+        long dy = (long)r * 256 - j * 256 - (64 * k + 32);
+        bords[k] = (int)(r * 256 - (long)racine((unsigned long)((long)r * 256 * r * 256 - dy * dy)));
+    }
+    for (i = 0; i < r; i++) {
+        int x = cote ? x1 - 1 - i : x0 + i, s = 0;
+        if (x < a || x >= b) continue;
+        for (k = 0; k < 4; k++) {
+            int c = i * 256 + 256 - bords[k];
+            s += c < 0 ? 0 : c > 256 ? 256 : c;
+        }
+        if (s < 1024) masque[x - x0c] = (unsigned char)(masque[x - x0c] * (s >> 2) >> 8);
+    }
+}
+
+static int ronde(const short *r) { return r[0] || r[1] || r[2] || r[3]; }
+
+static int coins_rangee(const short *r, int x0, int y0, int x1, int y1, int y, int a, int b, int x0c)   /* 1 : la rangée y passe dans un coin */
+{
+    int h = y - y0, bas = y1 - 1 - y, vu = 0;
+    if (h < r[0]) coin(0, x0, x1, r[0], h, a, b, x0c), vu = 1;
+    if (h < r[1]) coin(1, x0, x1, r[1], h, a, b, x0c), vu = 1;
+    if (bas < r[2]) coin(1, x0, x1, r[2], bas, a, b, x0c), vu = 1;
+    if (bas < r[3]) coin(0, x0, x1, r[3], bas, a, b, x0c), vu = 1;
+    return vu;
+}
+
+static int dans_coin(const short *r, int y0, int y1, int y)
+{
+    int h = y - y0, bas = y1 - 1 - y;
+    return h < r[0] || h < r[1] || bas < r[2] || bas < r[3];
+}
+
+static void remplir(unsigned char *d, int n, unsigned c)  /* n pixels de la couleur c */
+{
+    unsigned char r = (unsigned char)(c >> 16), v = (unsigned char)(c >> 8), b = (unsigned char)c;
+    if (n >= 24) {                                       /* par douze octets */
+        unsigned int m[3];
+        unsigned char *q = (unsigned char *)m;
+        int k;
+        while ((unsigned long)d & 3) {
+            d[0] = r;
+            d[1] = v;
+            d[2] = b;
+            d += 3;
+            n--;
+        }
+        for (k = 0; k < 4; k++) q[3 * k] = r, q[3 * k + 1] = v, q[3 * k + 2] = b;
+        {
+            unsigned int *w = (unsigned int *)d, a0 = m[0], a1 = m[1], a2 = m[2];
+            for (; n >= 4; n -= 4) {
+                w[0] = a0;
+                w[1] = a1;
+                w[2] = a2;
+                w += 3;
+            }
+            d = (unsigned char *)w;
+        }
+    }
+    for (; n > 0; n--) {
+        d[0] = r;
+        d[1] = v;
+        d[2] = b;
+        d += 3;
+    }
+}
+
+static void fondre(unsigned char *d, unsigned c, int a)   /* a : 0 à 255 */
+{
+    int r = (int)(c >> 16 & 255), v = (int)(c >> 8 & 255), b = (int)(c & 255);
+    a += a >> 7;                                         /* 0 à 256 */
+    d[0] = (unsigned char)(d[0] + ((r - d[0]) * a >> 8));
+    d[1] = (unsigned char)(d[1] + ((v - d[1]) * a >> 8));
+    d[2] = (unsigned char)(d[2] + ((b - d[2]) * a >> 8));
+}
+
+/* Ce qu'une opération peut couvrir : son rectangle, sa découpe et la fenêtre ; rend 0 si rien. */
+struct Fenetre { int x0, y0, x1, y1; const struct Coupe *c; int cx0, cy0, cx1, cy1; };
+static int fenetre(const struct Cadre *k, const struct Affiche *a, const struct Op *o, int x, int y, int l, int h, struct Fenetre *z)
+{
+    z->x0 = max2(x + k->ox, k->x0);
+    z->y0 = max2(y + k->oy, k->y0);
+    z->x1 = min2(x + l + k->ox, k->x1);
+    z->y1 = min2(y + h + k->oy, k->y1);
+    z->c = 0;
+    if (o->coupe) {
+        const struct Coupe *c = &a->coupes[o->coupe];
+        int cx0 = max2(c->x0, -0x1FFFFFFF) + k->ox, cy0 = max2(c->y0, -0x1FFFFFFF) + k->oy, cx1 = min2(c->x1, 0x1FFFFFFF) + k->ox, cy1 = min2(c->y1, 0x1FFFFFFF) + k->oy;
+        z->x0 = max2(z->x0, cx0);
+        z->y0 = max2(z->y0, cy0);
+        z->x1 = min2(z->x1, cx1);
+        z->y1 = min2(z->y1, cy1);
+        if (ronde(c->r)) z->c = c, z->cx0 = cx0, z->cy0 = cy0, z->cx1 = cx1, z->cy1 = cy1;
+    }
+    return z->x0 < z->x1 && z->y0 < z->y1 && z->x1 - z->x0 <= LARGE;
+}
+
+/* Le masque de la rangée y : les coins de l'opération (r, dans son rectangle) et ceux de sa découpe ; rend 0 s'il est plein. */
+static int masquer(const struct Fenetre *z, const short *r, int x, int y0, int l, int h, int y)
+{
+    int i, n = z->x1 - z->x0, a = r && dans_coin(r, y0, y0 + h, y), b = z->c && dans_coin(z->c->r, z->cy0, z->cy1, y);
+    if (!a && !b) return 0;
+    for (i = 0; i < n; i++) masque[i] = 255;
+    if (a) coins_rangee(r, x, y0, x + l, y0 + h, y, z->x0, z->x1, z->x0);
+    if (b) coins_rangee(z->c->r, z->cx0, z->cy0, z->cx1, z->cy1, y, z->x0, z->x1, z->x0);
+    return 1;
+}
+
+#define RANGEE(k, x, y) ((k)->pt->s.pixels + (long)(y) * (k)->pt->s.pas + (long)(x) * 3)
+
+static void rectangle(const struct Cadre *k, const struct Affiche *a, const struct Op *o, int x, int y, int l, int h, unsigned c, int alpha, const short *r)
+{
+    struct Fenetre z;
+    int j, i, n;
+    if (!alpha || !fenetre(k, a, o, x, y, l, h, &z)) return;
+    n = z.x1 - z.x0;
+    for (j = z.y0; j < z.y1; j++) {
+        unsigned char *d = RANGEE(k, z.x0, j);
+        if (masquer(&z, r, x + k->ox, y + k->oy, l, h, j)) {
+            for (i = 0; i < n; i++, d += 3) if (masque[i]) fondre(d, c, masque[i] == 255 ? alpha : masque[i] * alpha / 255);
+        } else if (alpha == 255) {
+            remplir(d, n, c);
+        } else {
+            for (i = 0; i < n; i++, d += 3) fondre(d, c, alpha);
+        }
+    }
+}
+
+/* n pixels RVB24 de s en d ; cle : la couleur des pixels transparents, o : l'opacité de chacun ; NULL sans. */
+static void copier(unsigned char *d, const unsigned char *s, int n, const unsigned char *cle, const unsigned char *o, const unsigned char *m, int alpha)
+{
+    int i;
+    if (o) {
+        for (i = 0; i < n; i++, d += 3, s += 3) {
+            int q = o[i];
+            if (m) q = q * m[i] / 255;
+            if (alpha != 255) q = q * alpha / 255;
+            if (q == 255) d[0] = s[0], d[1] = s[1], d[2] = s[2];
+            else if (q) fondre(d, (unsigned)s[0] << 16 | (unsigned)s[1] << 8 | s[2], q);
+        }
+        return;
+    }
+    if (!cle && !m && alpha == 255) {
+        if (n >= 16 && !(((unsigned long)d ^ (unsigned long)s) & 3)) {
+            while ((unsigned long)d & 3) d[0] = s[0], d[1] = s[1], d[2] = s[2], d += 3, s += 3, n--;
+            for (; n >= 4; n -= 4, d += 12, s += 12) {
+                unsigned int *w = (unsigned int *)d;
+                const unsigned int *v = (const unsigned int *)s;
+                w[0] = v[0];
+                w[1] = v[1];
+                w[2] = v[2];
+            }
+        }
+        for (i = n * 3; i > 0; i--) *d++ = *s++;
+        return;
+    }
+    for (i = 0; i < n; i++, d += 3, s += 3) {
+        int q = m ? m[i] : 255;
+        if (!q || (cle && s[0] == cle[0] && s[1] == cle[1] && s[2] == cle[2])) continue;
+        if (alpha != 255) q = q * alpha / 255;
+        if (q == 255) d[0] = s[0], d[1] = s[1], d[2] = s[2];
+        else fondre(d, (unsigned)s[0] << 16 | (unsigned)s[1] << 8 | s[2], q);
+    }
+}
+
+static int pixels_de(const struct Cadre *k, unsigned n, const unsigned char **p, long *pas)
+{
+    const struct Rvb *table = 0;
+    *p = 0;
+    if (!k->pt->image) return PEINTURE_IMAGE_ABSENTE;
+    return k->pt->image(k->pt->ctx, n, p, pas, &table) == PEINTURE_IMAGE_PRETE && *p && !table ? PEINTURE_IMAGE_PRETE : PEINTURE_IMAGE_ABSENTE;
+}
+
+static void image(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
+{
+    const unsigned char *p, *cle, *op;
+    long pas = 0;
+    struct Fenetre z;
+    int j;
+    if (!fenetre(k, a, o, o->x, o->y, o->l, o->h, &z) || pixels_de(k, (unsigned)o->n, &p, &pas) != PEINTURE_IMAGE_PRETE) return;
+    cle = p + (long)o->h * pas;                          /* image.h */
+    op = cle[0] == IMAGE_AVEC_OPACITE ? cle + IMAGE_CLE : 0;
+    cle = cle[0] && !op ? cle + 1 : 0;
+    for (j = z.y0; j < z.y1; j++) {
+        const unsigned char *m = masquer(&z, 0, 0, 0, 0, 0, j) ? masque : 0;
+        copier(RANGEE(k, z.x0, j), p + (long)(j - k->oy - o->y) * pas + (long)(z.x0 - k->ox - o->x) * 3, z.x1 - z.x0, cle,
+               op ? op + (long)(j - k->oy - o->y) * o->l + (z.x0 - k->ox - o->x) : 0, m, o->alpha);
+    }
+}
+
+static int reste(int a, int b) { return (a %= b) < 0 ? a + b : a; }
+
+static void carreaux(const struct Cadre *k, const struct Affiche *a, const struct Op *o)   /* un fond, ou un masque */
+{
+    const struct Carreau *c = (const struct Carreau *)o->p;
+    const unsigned char *p, *cle, *op;
+    long pas = 0;
+    struct Fenetre z;
+    int j, x, n;
+    if (!c || c->l <= 0 || c->h <= 0 || !fenetre(k, a, o, o->x, o->y, o->l, o->h, &z) || pixels_de(k, (unsigned)o->n, &p, &pas) != PEINTURE_IMAGE_PRETE) return;
+    cle = p + (long)c->h * pas;
+    op = cle[0] == IMAGE_AVEC_OPACITE ? cle + IMAGE_CLE : 0;
+    cle = cle[0] && !op ? cle + 1 : 0;
+    for (j = z.y0; j < z.y1; j++) {
+        const unsigned char *s = p + (long)reste(j - k->oy - c->y, c->h) * pas, *m = masquer(&z, 0, 0, 0, 0, 0, j) ? masque : 0;
+        for (x = z.x0; x < z.x1; x += n) {
+            int t = reste(x - k->ox - c->x, c->l);
+            n = min2(c->l - t, z.x1 - x);
+            if (o->genre == OP_MASQUE) {
+                const unsigned char *v = op ? op + (long)reste(j - k->oy - c->y, c->h) * c->l + t : 0, *w = s + 3L * t;
+                unsigned char *d = RANGEE(k, x, j);
+                int i;
+                for (i = 0; i < n; i++, d += 3, w += 3) {
+                    int q = v ? v[i] : cle && w[0] == cle[0] && w[1] == cle[1] && w[2] == cle[2] ? 0 : 255;
+                    if (m) q = q * m[x - z.x0 + i] / 255;
+                    if (o->alpha != 255) q = q * o->alpha / 255;
+                    if (q) fondre(d, o->couleur, q);
+                }
+                continue;
+            }
+            copier(RANGEE(k, x, j), s + 3L * t, n, cle, op ? op + (long)reste(j - k->oy - c->y, c->h) * c->l + t : 0, m ? m + (x - z.x0) : 0, o->alpha);
+        }
+    }
+}
+
+static unsigned teinte(const struct Degrade *g, int t, int *alpha)   /* t en millièmes */
+{
+    int i, p, q, u, v;
+    unsigned c = 0;
+    if (t <= g->t[0].p || g->nb == 1) {
+        *alpha = g->t[0].a;
+        return g->t[0].c;
+    }
+    for (i = 1; i < g->nb && t > g->t[i].p; i++) {}
+    if (i == g->nb) {
+        *alpha = g->t[i - 1].a;
+        return g->t[i - 1].c;
+    }
+    p = g->t[i - 1].p;
+    q = g->t[i].p - p;
+    u = q ? (t - p) * 256 / q : 256;
+    for (p = 0; p < 24; p += 8) {
+        int x = (int)(g->t[i - 1].c >> p & 255), y = (int)(g->t[i].c >> p & 255);
+        if (g->t[i - 1].a != g->t[i].a) {                /* les couleurs prémultipliées par leur opacité */
+            int ax = g->t[i - 1].a * (256 - u), ay = g->t[i].a * u;
+            v = ax + ay ? (int)(((long long)x * ax + (long long)y * ay) / (ax + ay)) : x;
+        } else {
+            v = x + ((y - x) * u >> 8);
+        }
+        c |= (unsigned)v << p;
+    }
+    *alpha = g->t[i - 1].a + ((g->t[i].a - g->t[i - 1].a) * u >> 8);
+    return c;
+}
+
+/* Les couleurs d'un dégradé aux millièmes de sa longueur, calculées à la demande : une seule fois par peinture. */
+static unsigned teintes[1001];
+static unsigned char opacites[1001];
+static unsigned short teinte_de[1001], tour_teintes;
+static int borne(int u) { return u > 20000 ? 20000 : u < -20000 ? -20000 : u; }
+
+static void degrade(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
+{
+    const struct Degrade *g = (const struct Degrade *)o->p;
+    const short *r = g->coins ? g->coins->r : 0;
+    struct Fenetre z;
+    int i, j, n;
+    long long pas = 0;
+    if (!fenetre(k, a, o, o->x, o->y, o->l, o->h, &z)) return;
+    n = z.x1 - z.x0;
+    if (!++tour_teintes) for (i = 0, tour_teintes = 1; i <= 1000; i++) teinte_de[i] = 0;
+    if (!g->rond) pas = (long long)g->dx * 1000 * 65536 / g->longueur;   /* d'un pixel au suivant, en 65 536es de millième */
+    for (j = z.y0; j < z.y1; j++) {
+        unsigned char *d = RANGEE(k, z.x0, j);
+        const unsigned char *m = masquer(&z, r, o->x + k->ox, o->y + k->oy, o->l, o->h, j) ? masque : 0;
+        long y = j - k->oy - o->y, x = z.x0 - k->ox - o->x;
+        int t = 0, q = 0, v = 0, dt = 0, vieux = -1, u = 0, reste_u = 0, pas_u = 0, pas_r = 0, dist = 0, carre = 0, vieille = -1;
+        long ligne_v = 0;
+        unsigned c = 0;
+        if (g->rond) {
+            long num = (2 * x + 1 - g->cx) * 1000;       /* en millièmes de rayon ; loin au-delà de lui, la dernière couleur */
+            long vl = (2 * y + 1 - g->cy) * 1000 / g->dy;
+            v = (int)(vl > 20000 ? 20000 : vl < -20000 ? -20000 : vl);
+            v *= v;
+            u = (int)(num / g->dx);                      /* la division d'un pixel au suivant : par son reste */
+            reste_u = (int)(num - (long)u * g->dx);
+            if (reste_u < 0) reste_u += g->dx, u--;
+            pas_u = 2000 / g->dx;
+            pas_r = 2000 % g->dx;
+            dist = (int)racine((unsigned long)(borne(u) * borne(u) + v));   /* et la racine : au voisinage de la précédente */
+            carre = dist * dist;
+        } else {                                         /* bornes : hors de [0, 1000], la première et la dernière couleur */
+            long long t0 = (((long long)(2 * x + 1) * g->dx + (long long)(2 * y + 1) * g->dy) / 2 + g->base) * 1000 * 65536 / g->longueur;
+            if (!pas) {                                  /* du haut en bas : la rangée est d'une couleur */
+                t = t0 <= 0 ? 0 : t0 >= 1000LL * 65536 ? 1000 : (int)(t0 >> 16);
+                if (teinte_de[t] != tour_teintes) teintes[t] = teinte(g, t, &q), opacites[t] = (unsigned char)q, teinte_de[t] = tour_teintes;
+                q = opacites[t];
+                if (o->alpha != 255) q = q * o->alpha / 255;
+                if (!q) continue;
+                c = teintes[t];
+                if (m) for (i = 0; i < n; i++, d += 3) fondre(d, c, m[i] * q / 255);
+                else if (q == 255) remplir(d, n, c);
+                else for (i = 0; i < n; i++, d += 3) fondre(d, c, q);
+                continue;
+            }
+            if (t0 > 0x3FFFFFFF) t0 = 0x3FFFFFFF;
+            if (t0 < -0x3FFFFFFF) t0 = -0x3FFFFFFF;
+            ligne_v = (long)t0;
+            dt = (int)(pas > 0x3FFFFFFF ? 0x3FFFFFFF : pas < -0x3FFFFFFF ? -0x3FFFFFFF : pas);
+        }
+        for (i = 0; i < n; i++, d += 3) {
+            if (g->rond) {
+                int e = borne(u), s = e * e + v;
+                while (carre > s) carre -= 2 * dist - 1, dist--;
+                while (carre + 2 * dist + 1 <= s) carre += 2 * dist + 1, dist++;
+                if (dist != vieille) vieille = dist, t = dist > 1000 ? 1000 : dist;
+                u += pas_u;
+                if ((reste_u += pas_r) >= g->dx) reste_u -= g->dx, u++;
+            } else {
+                t = ligne_v <= 0 ? 0 : ligne_v >= 1000L * 65536 ? 1000 : (int)(ligne_v >> 16);
+                if ((dt > 0 && ligne_v < 0x3FFFFFFF) || (dt < 0 && ligne_v > -0x3FFFFFFF)) ligne_v += dt;
+            }
+            if (t != vieux) {
+                if (teinte_de[t] != tour_teintes) teintes[t] = teinte(g, t, &q), opacites[t] = (unsigned char)q, teinte_de[t] = tour_teintes;
+                c = teintes[t];
+                q = opacites[t];
+                if (o->alpha != 255) q = q * o->alpha / 255;
+                vieux = t;
+            }
+            {
+                int w = m ? m[i] * q / 255 : q;
+                if (w == 255) d[0] = (unsigned char)(c >> 16), d[1] = (unsigned char)(c >> 8), d[2] = (unsigned char)c;
+                else if (w) fondre(d, c, w);
+            }
+        }
+    }
+}
+
+/* Des bords de couleurs, de traits ou de coins quelconques : pixel par pixel, sur le tour seulement. */
+static void cadre(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
+{
+    const struct Coins *c = (const struct Coins *)o->p;
+    struct Fenetre z;
+    int i, j, q, n;
+    short dedans[4];
+    static unsigned char dehors[LARGE];
+    const short *b = c->b;
+    if (!fenetre(k, a, o, o->x, o->y, o->l, o->h, &z)) return;
+    n = z.x1 - z.x0;
+    for (q = 0; q < 4; q++) dedans[q] = (short)max2(0, c->r[q] - max2(b[q == 1 || q == 2 ? 1 : 3], b[q >= 2 ? 2 : 0]));
+    for (j = z.y0; j < z.y1; j++) {
+        int y = j - k->oy - o->y, ys = o->h - 1 - y, plein = y < b[0] || ys < b[2], rond;
+        int tour = plein || y < max2(c->r[0], c->r[1]) || ys < max2(c->r[2], c->r[3]);
+        rond = masquer(&z, c->r, o->x + k->ox, o->y + k->oy, o->l, o->h, j);
+        for (i = 0; i < n; i++) dehors[i] = rond ? masque[i] : 255;
+        for (i = 0; i < n; i++) masque[i] = 255;
+        if (!plein && ronde(dedans)) coins_rangee(dedans, o->x + k->ox + b[3], o->y + k->oy + b[0], o->x + k->ox + o->l - b[1], o->y + k->oy + o->h - b[2], j, z.x0, z.x1, z.x0);
+        for (i = 0; i < n; i++) {
+            int x = z.x0 + i - k->ox - o->x, xs = o->l - 1 - x, cote, al = dehors[i], le, ep;
+            if (!tour && x >= b[3] && xs >= b[1]) {      /* rien au milieu */
+                i += max2(0, xs - b[1]);
+                continue;
+            }
+            if (!plein && x >= b[3] && xs >= b[1]) al = al * (255 - masque[i]) / 255;
+            if (!al) continue;
+            {                                            /* le côté : celui dont ce pixel est le plus près, à proportion des épaisseurs */
+                int bh = b[0] ? y * 256 / b[0] : 0x7FFFFF, bb = b[2] ? ys * 256 / b[2] : 0x7FFFFF, bg = b[3] ? x * 256 / b[3] : 0x7FFFFF, bd = b[1] ? xs * 256 / b[1] : 0x7FFFFF;
+                int v = min2(bh, bb), w = min2(bg, bd);
+                cote = v <= w ? (bh <= bb ? 0 : 2) : bg <= bd ? 3 : 1;
+            }
+            if (!c->s[cote] || !c->a[cote]) continue;
+            le = cote & 1 ? y : x;
+            ep = b[cote];
+            if (c->s[cote] == BS_POINTILLE && ep) {
+                if (le / ep & 1) continue;
+            } else if (c->s[cote] == BS_TIRETS && ep) {
+                int m = ep > 2 ? 2 * ep : 3 * ep;
+                if (le / m & 1) continue;
+            } else if (c->s[cote] == BS_DOUBLE && ep >= 3) {
+                int t = cote == 0 ? y : cote == 2 ? ys : cote == 3 ? x : xs, f = (ep + 1) / 3;
+                if (t >= f && t < ep - f) continue;
+            }
+            fondre(RANGEE(k, z.x0 + i, j), c->c[cote], al * c->a[cote] / 255 * o->alpha / 255);
+        }
+    }
+}
+
+static unsigned rvb_de(struct Rvb c) { return (unsigned)c.r << 16 | (unsigned)c.v << 8 | c.b; }
+
+/* n codes depuis x64 (64es de pixel de la surface), sur la ligne de base y. */
+static void texte(const struct Cadre *k, const struct Fenetre *z, struct Lisse *l, int sorte, int style, int x64, int y, const char *t, int n, int blanc, unsigned c, int alpha)
+{
+    long plume = (long)x64 * (1 << LISSE_FIN);                 /* en 4 096es de pixel */
+    int i, r, e = 0, u0 = 0, u1 = 0, d0 = x64 >> 6, fin, face = l->sortes[sorte].famille * 4 + (style & 3);
+    const long *f = l->etat[face] == 1 ? l->sortes[sorte].fines[style & 3] : 0;
+    long espace = (long)l->sortes[sorte].espacement * (1 << LISSE_FIN);
+    if (style & (4 | 8 | 16)) {
+        e = (l->sortes[sorte].px10 + 70) / 140;
+        if (e < 1) e = 1;
+        u0 = y + 1 + e / 2;
+        u1 = u0 + e;
+        for (i = max2(z->x0, d0 - 2); i < z->x1 + 2 && i - z->x0 < LARGE; i++) if (i >= z->x0) masque[i - z->x0] = 0;
+    }
+    for (i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)t[i], avant = (unsigned char)(i ? t[i - 1] : 0);
+        const struct LisseGlyphe *g;
+        long w = f && f[ch] >= 0 && (!avant || lisse_libre(l, face, avant, ch)) ? f[ch] + espace : -1, ici = plume;
+        if (w == -1) {
+            w = lisse_avance_fine(l, sorte, style, avant, ch);
+            if (avant && avant != ' ') ici += w - lisse_avance_fine(l, sorte, style, 0, ch);   /* le crénage est avant la lettre */
+            f = l->etat[face] == 1 ? l->sortes[sorte].fines[style & 3] : 0;
+        }
+        plume += w;
+        if (ch == ' ' || ch == 0xA0) {
+            plume += (long)blanc * (1 << LISSE_FIN);
+            continue;
+        }
+        ici >>= LISSE_FIN;
+        if ((ici >> 6) >= z->x1 + 64) {
+            if (!(style & (4 | 8 | 16))) break;
+            continue;
+        }
+        if ((plume >> (6 + LISSE_FIN)) + 64 < z->x0) continue;
+        ici += 8;                                        /* au quart de pixel le plus proche */
+        g = lisse_glyphe(l, sorte, style, ch, (int)(ici & 63) >> 4);
+        if (g && g->l && g->parts[(ici & 63) >> 4]) {
+            const unsigned char *p = g->parts[(ici & 63) >> 4];
+            int gx = (int)(ici >> 6) + g->x, gy = y + g->y, a = max2(z->x0 - gx, 0), b = min2(z->x1 - gx, g->l), m;
+            for (r = 0; r < g->h; r++, p += g->l) {
+                unsigned char *d;
+                if (gy + r < z->y0 || gy + r >= z->y1 || a >= b) continue;
+                d = RANGEE(k, gx + a, gy + r);
+                for (m = a; m < b; m++, d += 3) {
+                    int q = p[m];
+                    if (!q) continue;
+                    if (alpha != 255) q = q * alpha / 255;
+                    if (q == 255) d[0] = (unsigned char)(c >> 16), d[1] = (unsigned char)(c >> 8), d[2] = (unsigned char)c;
+                    else fondre(d, c, q);
+                }
+                if ((style & 4) && gy + r >= u0 && gy + r < u1)   /* text-decoration-skip-ink : le trait s'écarte des jambages */
+                    for (m = a; m < b; m++) if (p[m] > 60) masque[gx + m - z->x0] = 1;
+            }
+        }
+    }
+    if (!(style & (4 | 8 | 16))) return;
+    fin = (int)((plume + (32L << LISSE_FIN)) >> (6 + LISSE_FIN));
+    for (r = 0; r < 3; r++) {
+        int yt = r == 0 ? u0 : r == 1 ? y - l->sortes[sorte].montee * 30 / 100 : y - l->sortes[sorte].montee + 1, j;
+        if (!(style & (4 << r))) continue;
+        for (j = yt; j < yt + e; j++) {
+            if (j < z->y0 || j >= z->y1) continue;
+            for (i = max2(d0, z->x0); i < min2(fin, z->x1); i++) {
+                int m, libre = 1;
+                if (r == 0) for (m = max2(i - e, z->x0); m <= i + e && m < z->x1; m++) if (masque[m - z->x0]) libre = 0;
+                if (libre) fondre(RANGEE(k, i, j), c, alpha);
+            }
+        }
+    }
+}
+
+static void champ(const struct Cadre *k, const struct Affiche *a_, const struct Op *o, const struct Champ *c, struct Lisse *l, int choisi)
+{
+    const struct Boite *b = (const struct Boite *)o->p;
+    const struct LisseSorte *s = &l->sortes[o->sorte];
+    struct Fenetre z;
+    int x = o->x + ((b->b[3] + b->r[3]) >> 6), y = o->y + ((b->b[0] + b->r[0]) >> 6), w = o->l - ((b->b[1] + b->b[3] + b->r[1] + b->r[3]) >> 6), h = o->h - ((b->b[0] + b->b[2] + b->r[0] + b->r[2]) >> 6);
+    int n = 0, debut = 0, i, gris = 0, saisi = k->pt->saisie && o->lien && o->lien == k->pt->saisie_lien;
+    const char *t;
+    static char etoiles[CHAMP_MAX + 1];
+    unsigned encre = k->pt->couleurs_page ? o->couleur : rvb_de(k->pt->encre);
+    if (choisi) {                                        /* le champ choisi au clavier, ou en cours d'écriture */
+        unsigned f = rvb_de(k->pt->choix_fond);
+        rectangle(k, a_, o, o->x, o->y, o->l, 2, f, 255, 0);
+        rectangle(k, a_, o, o->x, o->y + o->h - 2, o->l, 2, f, 255, 0);
+        rectangle(k, a_, o, o->x, o->y, 2, o->h, f, 255, 0);
+        rectangle(k, a_, o, o->x + o->l - 2, o->y, 2, o->h, f, 255, 0);
+    }
+    if (!c) return;
+    t = saisi ? k->pt->saisie : c->valeur ? c->valeur : "";
+    if (c->genre == CHAMP_CHOIX) t = c->indication ? c->indication : "";
+    while (t[n]) n++;
+    if (!n && c->indication && !saisi) t = c->indication, gris = 1;
+    while (t[n]) n++;
+    if (c->genre == CHAMP_MOTDEPASSE && !gris) {
+        for (i = 0; i < n && i < CHAMP_MAX; i++) etoiles[i] = SIGNE_PUCE;
+        t = etoiles;
+    }
+    if (!fenetre(k, a_, o, x, o->y, w, o->h, &z)) return;
+    if (c->genre == CHAMP_CHOIX) {                       /* sa flèche, à droite */
+        int m = o->x + o->l - 14 + k->ox, v = o->y + o->h / 2 - 1 + k->oy;
+        for (i = 0; i < 4; i++) {
+            struct Op p = *o;
+            rectangle(k, a_, &p, m - k->ox + i, v - k->oy + i, 2, 1, encre, 255, 0);
+            rectangle(k, a_, &p, m - k->ox + 7 - i, v - k->oy + i, 2, 1, encre, 255, 0);
+        }
+        x += 4;
+        w -= 20;
+    } else if (!gris) {
+        int jusqu = saisi ? min2(k->pt->saisie_curseur, n) : n;   /* la fin, ou le curseur, reste visible */
+        while (debut < jusqu && ((lisse_largeur_fine(l, o->sorte, o->style, 0, t + debut, jusqu - debut) + 2048) >> 12) > w - 2 * saisi) debut++;
+    }
+    if (saisi) {                                         /* ce qui est choisi, puis le curseur */
+        int a = max2(min2(min2(k->pt->saisie_debut, k->pt->saisie_curseur), n), debut), z = max2(min2(max2(k->pt->saisie_debut, k->pt->saisie_curseur), n), debut), q = max2(min2(k->pt->saisie_curseur, n), debut);
+        int xa = x + (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + debut, a - debut) + 2048) >> 12), xz = x + (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + debut, z - debut) + 2048) >> 12);
+        int xq = x + (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + debut, q - debut) + 2048) >> 12), haut = y + (h - s->montee - s->descente) / 2;
+        if (xz > xa) rectangle(k, a_, o, xa, haut, min2(xz - xa, w), s->montee + s->descente, 0xB4D5FE, 255, 0);
+        rectangle(k, a_, o, min2(xq, x + w - 1), haut, 1, s->montee + s->descente, encre, 255, 0);
+    }
+    texte(k, &z, l, o->sorte, o->style & 3, (x + k->ox) * 64, y + k->oy + (b->n && b->n->balise == B_TEXTAREA ? 0 : (h - s->montee - s->descente) / 2) + s->montee, t + debut, n - debut, 0,
+          gris ? 0x757575 : encre, o->alpha);
+}
+
+static void coche(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
+{
+    short r[4];
+    int i, rond = (o->n & 1) ? o->l / 2 : 2;
+    for (i = 0; i < 4; i++) r[i] = (short)rond;
+    rectangle(k, a, o, o->x, o->y, o->l, o->h, o->n & 2 && !(o->n & 1) ? 0x0075FF : 0x767676, o->alpha, r);
+    if (o->n & 2 && !(o->n & 1)) {                       /* cochée : un trait blanc */
+        for (i = 0; i < 3; i++) rectangle(k, a, o, o->x + 3 + i, o->y + 6 + i, 2, 2, 0xFFFFFF, 255, 0);
+        for (i = 0; i < 5; i++) rectangle(k, a, o, o->x + 5 + i, o->y + 8 - i, 2, 2, 0xFFFFFF, 255, 0);
+        return;
+    }
+    for (i = 0; i < 4; i++) r[i] = (short)max2(0, rond - 1);
+    rectangle(k, a, o, o->x + 1, o->y + 1, o->l - 2, o->h - 2, 0xFFFFFF, o->alpha, r);
+    if (o->n & 2) {
+        for (i = 0; i < 4; i++) r[i] = (short)((o->l - 6) / 2);
+        rectangle(k, a, o, o->x + 3, o->y + 3, o->l - 6, o->h - 6, 0x0075FF, o->alpha, r);
+    }
+}
+
+void peindre_affiche(const struct Peintre *pt, const struct Affiche *a, const struct Champ *champs, int nb_champs, int haut, int bas)
+{
+    struct Cadre k;
+    int p, i, de, jusqu;
+    struct Lisse *l = pt->g->lisse;
+    k.pt = pt;
+    k.x0 = max2(max2(pt->gauche, pt->decoupe_x), 0);
+    k.y0 = max2(max2(max2(pt->haut, pt->decoupe_y), haut), 0);
+    k.x1 = min2(min2(pt->gauche + pt->largeur, pt->decoupe_x + pt->decoupe_l), pt->s.largeur);
+    k.y1 = min2(min2(min2(pt->haut + pt->page_hauteur, pt->decoupe_y + pt->decoupe_h), bas), pt->s.hauteur);
+    k.ox = pt->gauche - pt->decalage;
+    k.oy = pt->haut - (int)pt->defilement;
+    if (k.x0 >= k.x1 || k.y0 >= k.y1) return;
+    for (i = k.y0; i < k.y1; i++) remplir(RANGEE(&k, k.x0, i), k.x1 - k.x0, pt->couleurs_page && a->fond_dit ? a->fond : pt->couleurs_page ? 0xFFFFFF : rvb_de(pt->fond));
+    de = k.y0 - k.oy;
+    jusqu = k.y1 - k.oy;
+    for (p = 0; p < a->nb_paquets; p++) {
+        const struct PaquetOps *q = a->paquets[p];
+        if (q->y1 <= de || q->y0 >= jusqu) continue;
+        for (i = 0; i < q->nb; i++) {
+            const struct Op *o = &q->op[i];
+            if (o->genre != OP_TEXTE && (o->y >= jusqu || o->y + o->h <= de)) continue;
+            switch (o->genre) {
+            case OP_FOND:
+                if (pt->couleurs_page || o->h <= 3 || o->l <= 3) rectangle(&k, a, o, o->x, o->y, o->l, o->h, o->couleur, o->alpha, o->p ? ((const struct Coins *)o->p)->r : 0);
+                break;
+            case OP_CADRE: cadre(&k, a, o); break;
+            case OP_IMAGE: image(&k, a, o); break;
+            case OP_FOND_IMAGE: if (pt->couleurs_page) carreaux(&k, a, o); break;
+            case OP_MASQUE: carreaux(&k, a, o); break;
+            case OP_DEGRADE: if (pt->couleurs_page) degrade(&k, a, o); break;
+            case OP_COCHE: coche(&k, a, o); break;
+            case OP_PUCE: {
+                short r[4];
+                int j;
+                for (j = 0; j < 4; j++) r[j] = (short)(o->style == M_CARRE ? 0 : o->l / 2);
+                rectangle(&k, a, o, o->x, o->y, o->l, o->h, o->couleur, o->alpha, r);
+                if (o->style == M_CERCLE) {
+                    for (j = 0; j < 4; j++) r[j] = (short)max2(0, o->l / 2 - 1);
+                    rectangle(&k, a, o, o->x + 1, o->y + 1, o->l - 2, o->h - 2, a->fond, 255, r);
+                }
+                break;
+            }
+            case OP_TEXTE: {
+                const struct LisseSorte *s = &l->sortes[o->sorte];
+                struct Fenetre z;
+                int choisi = o->lien && o->lien == pt->lien_choisi, y = o->y - s->montee, x = o->x >> 6;
+                unsigned c = o->couleur;
+                if (!fenetre(&k, a, o, x - 8, y - 4, (o->l >> 6) + 24, s->montee + s->descente + 8, &z)) break;
+                if (!pt->couleurs_page) c = rvb_de(o->lien ? pt->lien : pt->encre);
+                if (choisi) {
+                    rectangle(&k, a, o, x, y, ((o->x + o->l + 63) >> 6) - x, s->montee + s->descente, rvb_de(pt->choix_fond), 255, 0);
+                    c = rvb_de(pt->choix_texte);
+                }
+                texte(&k, &z, l, o->sorte, o->style, o->x + k.ox * 64, o->y + k.oy, (const char *)o->p, o->n, o->h, c, o->alpha);
+                break;
+            }
+            case OP_CHAMP: champ(&k, a, o, o->n < nb_champs ? champs + o->n : 0, l, o->lien && o->lien == pt->lien_choisi); break;
+            }
+        }
+    }
+}

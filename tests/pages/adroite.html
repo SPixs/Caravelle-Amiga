@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des flottants à droite sans largeur</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h3 { color: #fff; }
+.commentaires { float: right; }
+.date { float: right; font-size: 0.8em; }
+.liens { float: right; }
+.widget { position: relative; }
+.voir-tout { position: absolute; top: 4px; right: 0; display: block; }
+.bloc-absolu { position: absolute; right: 0; }
+</style></head>
+<body>
+<div><a href="#">Accueil</a> <a href="#">Blog</a> <a href="#">Contact</a> <span class="date">21 décembre 2026</span></div>
+<h3>Un article</h3>
+<div><a class="commentaires" href="#">12 commentaires</a><p>Par Untel | 21 décembre 2026</p></div>
+<p>Le lien des commentaires flotte à droite sans largeur : comme chez Chrome, il va au bord droit de sa ligne.</p>
+<p><span class="liens"><a href="#">À propos</a> · <a href="#">Mentions</a></span>© 2026 Caravelle : le texte qui suit
+les liens flottants garde sa place à gauche.</p>
+<p>Un début de ligne <span class="liens">puis un flottant beaucoup trop long pour tenir à la fin de cette ligne, qui
+passe donc à la ligne suivante et reste à sa place dans le texte</span>.</p>
+<div class="widget"><h3>Un widget</h3><a class="voir-tout" href="#">Voir tout</a>
+<p>Le lien « Voir tout » est en position absolue, accroché à droite : comme chez Chrome, il va au bord droit (sur la
+ligne qui suit le titre chez Caravelle).</p>
+<div class="bloc-absolu">Un bloc ainsi placé reste à sa place.</div></div>
+</body></html>

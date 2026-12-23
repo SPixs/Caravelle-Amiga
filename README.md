@@ -1,0 +1,98 @@
+# Caravelle
+
+**Un navigateur web pour l'Amiga** : 68020, AmigaOS 3.0, sans coprocesseur ni JavaScript. Il ouvre les sites d'aujourd'hui en HTTPS, lit leur CSS et
+montre leurs images.
+
+*[English version](README.en.md)*
+
+**Vous avez une autre vieille machine ?** Le cœur de Caravelle est du C portable qui ne dépend de rien : voir [Porter Caravelle sur une autre machine](docs/PORTER.md), avec un exemple
+complet et le cas du Macintosh 68k.
+
+![Aminet dans Caravelle, sur un Workbench de 16 couleurs](docs/images/aminet-workbench.png)
+
+## Ce qu'il fait
+
+- **HTTPS** (TLS 1.2) et HTTP, redirections, cookies, connexions gardées ouvertes.
+- **HTML et CSS** : feuilles externes, sélecteurs, variables, colonnes, tableaux, grilles, formulaires.
+- **Images** JPEG, PNG, GIF, WebP et SVG simples, tramées vers les couleurs de l'écran.
+- **Recherche** : des mots tapés dans la barre d'adresse partent vers DuckDuckGo.
+- **Mémoire bornée** : une page trop grosse est coupée et le dit ; elle n'emporte pas la machine.
+- En français et en anglais.
+
+Ce qu'il ne fait pas : JavaScript, donc ni Google, ni les webmails, ni les vidéos ; les formulaires envoyés en POST, donc pas de connexion à un compte ;
+les téléchargements ; les signets.
+
+## Deux moteurs, à savoir avant d'essayer
+
+Caravelle a deux façons de mettre une page en forme :
+
+1. **Le moteur en flux** sert sur le Workbench. Il affiche la page pendant qu'elle arrive et tient dans peu de mémoire. Il simplifie : trois tailles de texte,
+   des marges arrondies à la ligne.
+2. **Le moteur en arbre** vise les écrans en couleurs vraies et suit Chrome, au pixel près sur la plupart des pages qui n'ont pas besoin de JavaScript.
+   **Sur l'Amiga, il ne sert aujourd'hui que sur Rivage Horizon**, un bureau Picasso96 du même auteur, qui n'est pas encore publié. Sur un autre écran Picasso96,
+   Caravelle emploie le moteur en flux.
+
+Vous pouvez voir le second à l'œuvre dès maintenant, sur un PC. Voici la page « Amiga » de Wikipédia, calculée par le code de ce dépôt :
+
+![La page Amiga de Wikipédia par le moteur en arbre](docs/images/wikipedia-moteur.png)
+
+## L'essayer sur un Amiga
+
+Il faut un 68020 ou mieux, AmigaOS 3.0, 4 Mio de mémoire Fast, une pile TCP/IP (`bsdsocket.library` 4) et une horloge à l'heure.
+
+1. Prenez l'archive dans les [publications](https://github.com/SPixs/Caravelle-Amiga/releases) et décompressez-la.
+2. Copiez `Libs/rivagehttp.library` dans `LIBS:`. C'est elle qui parle au réseau.
+3. Copiez le tiroir `Caravelle` où vous voulez, puis ouvrez-le et cliquez deux fois sur l'icône.
+
+La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle a été mis au point dans un émulateur : **vos retours sur de vraies machines comptent beaucoup.**
+
+## L'essayer sur un PC, sans Amiga
+
+Sous Linux, avec un compilateur C, Python 3, Pillow, FreeType et les polices DejaVu et Liberation (sous Debian ou Ubuntu :
+`apt install gcc make python3-pil libfreetype6 fonts-dejavu fonts-liberation`) :
+
+```bash
+make rendu polices
+python3 outils/voir.py https://fr.wikipedia.org/wiki/Amiga amiga.png
+```
+
+`amiga.png` montre la page comme le moteur en arbre la met en forme. Pour la lire en texte, comme le moteur en flux la range :
+`build/hote/rendu --texte page.html`.
+
+## Compiler
+
+Sur le PC, les essais du cœur : `make test`.
+
+Pour l'Amiga, il faut `m68k-amigaos-gcc` et les en-têtes du NDK 3.2. L'image Docker de la chaîne qui sert à la mise au point contient tout, sauf Pillow, dont
+seul `make paquet` a besoin :
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle stefanreinauer/amiga-gcc:gcc-v16.2 make amiga
+```
+
+`make paquet` range ensuite le programme, ses polices, son catalogue et son icône dans `build/paquet/Caravelle/`.
+
+`rivagehttp.library` n'est pas compilée ici : elle est fournie dans l'archive, et son interface est décrite dans [kit/rivagehttp.h](kit/rivagehttp.h).
+Le code qui rend ses connexions HTTPS rapides est dans [https/](https/LISEZMOI.md), avec un exemple pour d'autres machines.
+
+## Le code
+
+- `core/` : le cœur, en C99 portable. HTML, CSS, mise en page, images, lettres. Il ne connaît pas l'Amiga.
+- `src/`, `include/` : la couche Amiga. Fenêtre, clavier, processus de chargement.
+- `tests/`, `outils/` : les essais et les outils du PC.
+- `kit/` : ce qu'il faut pour compiler les textes, l'icône et l'accès au réseau.
+
+La visite guidée est dans [docs/CODE.md](docs/CODE.md), et [docs/PORTER.md](docs/PORTER.md) explique comment en faire un navigateur pour une autre machine. Les noms et les commentaires sont en français.
+
+## Participer
+
+Un défaut, une page mal rendue, une correction : ouvrez une *issue* ou une *pull request*. Lisez d'abord [CONTRIBUER.md](CONTRIBUER.md), une page.
+
+## Licence
+
+Caravelle est un logiciel libre, sous **licence GNU GPL version 3** ([LICENSE](LICENSE)), sans aucune garantie. Une permission est ajoutée au titre de l'article 7 : vous
+pouvez l'employer et le distribuer avec `rivagehttp.library`, dont le code source n'est publié qu'en partie, dans `https/`. Les éléments venus d'ailleurs ont leur
+propre licence : [LICENCES-TIERCES.md](LICENCES-TIERCES.md).
+
+Les captures montrent des pages de Wikipédia (textes sous [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.fr)) et d'Aminet. Amiga est une marque de son
+propriétaire ; ce projet n'a pas de lien avec lui.

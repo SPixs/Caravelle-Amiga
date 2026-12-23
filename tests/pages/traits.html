@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Traits</title>
+<style>
+.borde { border-bottom: 1px solid #a2a9b1 }
+.enveloppe { border-bottom: 1px solid #a2a9b1; margin-bottom: 8px }
+.boite { border: 1px solid #888 }
+.colonne { float: left; width: 40%; background: #eef }
+</style></head><body>
+<h1>Un grand titre sans bordure : pas de trait</h1>
+<p>Chrome ne tire de trait sous un titre que si le CSS lui donne une bordure en bas.</p>
+<h2 class="borde">Un titre bordé en bas : un trait</h2>
+<p>Comme Wikipédia, mais sur le titre lui-même.</p>
+<div class="enveloppe"><h2>Un titre dans une enveloppe bordée</h2><span>[modifier]</span></div>
+<p>Wikipédia borde le div.mw-heading qui enveloppe son h2 : le trait vient après l'enveloppe.</p>
+<div class="boite"><p>Un bloc bordé qui ne commence pas par un titre : pas de trait.</p></div>
+<hr>
+<p>Un filet hr reste un trait.</p>
+<div class="colonne"><h3 class="borde">Dans une colonne</h3><p>Le trait d'une colonne est fait de traits de
+cadre, comme dans une zone étroite.</p></div>
+<p>Le texte à côté de la colonne.</p>
+</body></html>

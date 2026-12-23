@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Rangées flex</title>
+<style>
+body { background: #0b0a3d; color: #ffffff }
+.row { display: flex; flex-wrap: wrap }
+.centre { justify-content: center }
+.interieur { max-width: 900px; background: #153f79 }
+.col { flex-grow: 1; max-width: 100% }
+.c7, .c5 { width: 100% }
+.c7 { flex: 0 0 58.333333%; max-width: 58.333333%; background: #293647 }
+.c5 { flex: 0 0 41.666667%; max-width: 41.666667%; background: #205090 }
+.panneau { display: flex; justify-content: space-between }
+.texte { max-width: 400px }
+</style></head><body>
+<div class="row centre"><div class="interieur">
+<p>Une rangée flex centrée (justify-content: center) : ce bloc de 900 pixels au plus est au milieu.</p>
+<div class="row"><div class="c7"><p>À gauche, 58,33 % : comme .col-lg-7 de Bootstrap (width 100 %, max-width
+58,333333 %).</p><table width="100%"><tr><td>Un tableau dans la colonne</td><td>garde son fond</td></tr></table></div>
+<div class="c5"><p>À droite, 41,67 % : à côté de la première.</p></div></div>
+</div></div>
+<div class="panneau"><div class="texte">Un texte de 400 pixels au plus, puis ses voisins sans largeur à côté de lui.</div>
+<div>Boutons</div></div>
+<p>Après le panneau : dessous, sur toute la largeur.</p>
+<div class="row"><div class="col">Un enfant flex-grow sans largeur reste un bloc.</div></div>
+</body></html>

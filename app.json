@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "caravelle",
+  "name": "Caravelle",
+  "version": "0.1",
+  "folder": "Caravelle",
+  "entry": "Caravelle",
+  "start": "workbench",
+  "stack": 16384,
+  "os": 39,
+  "requires": [{"library": "rivagehttp.library", "version": 2}],
+  "catalog": "Caravelle.catalog",
+  "icon": "Caravelle.info",
+  "labels": {
+    "en": "Caravelle",
+    "fr": "Caravelle"
+  }
+}

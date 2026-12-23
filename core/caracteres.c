@@ -1,0 +1,196 @@
+/* caracteres.c : des octets d'une page aux caractères Latin-1 (caracteres.h). */
+#include "caracteres.h"
+#include "translitteration.h"
+
+/* Windows-1252, octets 0x80 à 0x9F (0 : non défini). Les pages « iso-8859-1 » sont lues ainsi, comme le veut HTML. */
+static const unsigned short win1252[32] = {
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+};
+
+void decodeur_ouvrir(struct Decodeur *d, int codage)
+{
+    d->codage = codage;
+    d->point = 0;
+    d->restants = 0;
+}
+
+long decodeur_octet(struct Decodeur *d, unsigned char o)
+{
+    if (d->codage == CODAGE_WIN1252) {
+        if (o >= 0x80 && o < 0xA0) return win1252[o - 0x80] ? (long)win1252[o - 0x80] : (long)CARACTERE_REMPLACEMENT;
+        return o;
+    }
+    if (d->codage == CODAGE_LATIN9) {
+        switch (o) {
+        case 0xA4: return 0x20AC;
+        case 0xA6: return 0x0160;
+        case 0xA8: return 0x0161;
+        case 0xB4: return 0x017D;
+        case 0xB8: return 0x017E;
+        case 0xBC: return 0x0152;
+        case 0xBD: return 0x0153;
+        case 0xBE: return 0x0178;
+        default: return o;
+        }
+    }
+    /* UTF-8 */
+    if (d->restants) {
+        if ((o & 0xC0) == 0x80) {
+            d->point = (d->point << 6) | (o & 0x3F);
+            if (--d->restants) return CARACTERE_INCOMPLET;
+            return d->point > 0x10FFFF ? (long)CARACTERE_REMPLACEMENT : (long)d->point;
+        }
+        d->restants = 0;                       /* suite interrompue : le caractère cassé est perdu */
+        if (o < 0x80) return o;
+        /* o commence peut-être une nouvelle suite : on continue ci-dessous */
+    }
+    if (o < 0x80) return o;
+    if (o >= 0xC2 && o <= 0xDF) { d->point = o & 0x1F; d->restants = 1; return CARACTERE_INCOMPLET; }
+    if (o >= 0xE0 && o <= 0xEF) { d->point = o & 0x0F; d->restants = 2; return CARACTERE_INCOMPLET; }
+    if (o >= 0xF0 && o <= 0xF4) { d->point = o & 0x07; d->restants = 3; return CARACTERE_INCOMPLET; }
+    return CARACTERE_REMPLACEMENT;
+}
+
+static int egal_sans_casse(const char *a, int n, const char *b)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        char c = a[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != b[i] || !b[i]) return 0;
+    }
+    return b[n] == 0;
+}
+
+int codage_nomme(const char *nom, int n)
+{
+    /* Les étiquettes de la norme Encoding les plus courantes ; le reste n'est pas reconnu. */
+    static const char *const utf8[] = {"utf-8", "utf8", "unicode-1-1-utf-8", 0};
+    static const char *const w1252[] = {"iso-8859-1", "latin1", "l1", "windows-1252", "cp1252", "us-ascii", "ascii",
+                                        "iso8859-1", "iso_8859-1", "x-cp1252", 0};
+    static const char *const latin9[] = {"iso-8859-15", "latin9", "iso8859-15", "iso_8859-15", "l9", 0};
+    int i;
+    while (n > 0 && (nom[0] == ' ' || nom[0] == '"' || nom[0] == '\'')) { nom++; n--; }
+    while (n > 0 && (nom[n - 1] == ' ' || nom[n - 1] == '"' || nom[n - 1] == '\'' || nom[n - 1] == ';')) n--;
+    for (i = 0; utf8[i]; i++) if (egal_sans_casse(nom, n, utf8[i])) return CODAGE_UTF8;
+    for (i = 0; w1252[i]; i++) if (egal_sans_casse(nom, n, w1252[i])) return CODAGE_WIN1252;
+    for (i = 0; latin9[i]; i++) if (egal_sans_casse(nom, n, latin9[i])) return CODAGE_LATIN9;
+    return -1;
+}
+
+/* Latin étendu A (U+0100 à U+017F) : la lettre de base, sans accent. Œ, œ, Ĳ et ĳ sont traités à part. */
+static const char latin_etendu[128 + 1] =
+    "AaAaAaCc" "CcCcCcDd" "DdEeEeEe" "EeEeGgGg" "GgGgHhHh" "IiIiIiIi" "IiJjJjKk" "kLlLlLlL"
+    "lLlNnNnN" "nnNnOoOo" "OoOoRrRr" "RrSsSsSs" "SsTtTtTt" "UuUuUuUu" "UuUuWwYy" "YZzZzZzs";
+
+static int chaine(const char *texte, char s[4])
+{
+    int n = 0;
+    while (texte[n] && n < 4) { s[n] = texte[n]; n++; }
+    return n ? n : LATIN1_INCONNU;
+}
+
+int latin1_ecrire(unsigned long p, char s[4])
+{
+    const char *texte = 0;
+    if (p < 0x20) {
+        if (p == '\t' || p == '\n') { s[0] = (char)p; return 1; }
+        return 0;                              /* \r et les commandes : rien */
+    }
+    if (p < 0x7F) { s[0] = (char)p; return 1; }
+    if (p < 0xA0) return 0;
+    if (p == 0xAD) return 0;                   /* trait d'union conditionnel */
+    if (p <= 0xFF) { s[0] = (char)p; return 1; }
+    if (p >= 0x300 && p <= 0x36F) return 0;   /* accent combinant : la lettre de base est déjà écrite */
+    if (p >= 0x180 && p <= 0x2AF) {
+        s[0] = (char)LATIN_B[p - 0x180];
+        return s[0] ? 1 : LATIN1_INCONNU;
+    }
+    if (p >= 0x1E00 && p <= 0x1EFF) {
+        s[0] = (char)LATIN_ADD[p - 0x1E00];
+        return s[0] ? 1 : LATIN1_INCONNU;
+    }
+    if (p >= 0x370 && p <= 0x3FF) return chaine(GREC[p - 0x370], s);
+    if (p >= 0x400 && p <= 0x45F) return chaine(CYRILLIQUE[p - 0x400], s);
+    if (p >= 0x100 && p <= 0x17F) {
+        switch (p) {
+        case 0x132: texte = "IJ"; break;
+        case 0x133: texte = "ij"; break;
+        case 0x152: texte = "OE"; break;
+        case 0x153: texte = "oe"; break;
+        default: s[0] = latin_etendu[p - 0x100]; return 1;
+        }
+    } else {
+        switch (p) {
+        case 0x192: texte = "f"; break;
+        case 0x2C6: texte = "^"; break;
+        case 0x2DC: texte = "~"; break;
+        case 0x2002: case 0x2003: case 0x2004: case 0x2005: case 0x2006: case 0x2007: case 0x2008: case 0x2009:
+        case 0x200A: case 0x2028: case 0x2029: texte = " "; break;
+        case 0x202F: s[0] = (char)0xA0; return 1;
+        case 0x200B: case 0x200C: case 0x200D: case 0x200E: case 0x200F: case 0x2060: case 0xFEFF: return 0;
+        case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2015: case 0x2212: texte = "-"; break;
+        case 0x2018: case 0x2019: case 0x201A: case 0x201B: case 0x2032: texte = "'"; break;
+        case 0x201C: case 0x201D: case 0x201E: case 0x201F: case 0x2033: texte = "\""; break;
+        case 0x2020: case 0x2021: texte = "+"; break;
+        case 0x2022: case 0x2023: case 0x2043: case 0x25CF: case 0x25E6: s[0] = (char)0xB7; return 1;
+        case 0x2026: texte = "..."; break;
+        case 0x2030: texte = "%"; break;
+        case 0x2039: texte = "<"; break;
+        case 0x203A: texte = ">"; break;
+        case 0x2044: texte = "/"; break;
+        case 0x20AC: texte = "EUR"; break;
+        case 0x2122: texte = "TM"; break;
+        case 0x2190: texte = "<-"; break;
+        case 0x2192: texte = "->"; break;
+        case 0x2191: texte = "^"; break;
+        case 0x2193: texte = "v"; break;
+        case 0x2260: texte = "!="; break;
+        case 0x2264: texte = "<="; break;
+        case 0x2265: texte = ">="; break;
+        case 0x2248: texte = "~"; break;
+        default: return LATIN1_INCONNU;
+        }
+    }
+    return chaine(texte, s);
+}
+
+/* Les entités de U+00A0 à U+00FF, dans l'ordre. */
+static const char *const entites_latin1[96] = {
+    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not",
+    "shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1",
+    "ordm", "raquo", "frac14", "frac12", "frac34", "iquest", "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring",
+    "AElig", "Ccedil", "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH", "Ntilde",
+    "Ograve", "Oacute", "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute",
+    "THORN", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave", "eacute",
+    "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde",
+    "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml"
+};
+
+static const struct { const char *nom; unsigned short point; } entites_autres[] = {
+    {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"hellip", 0x2026}, {"mdash", 0x2014},
+    {"ndash", 0x2013}, {"lsquo", 0x2018}, {"rsquo", 0x2019}, {"sbquo", 0x201A}, {"ldquo", 0x201C},
+    {"rdquo", 0x201D}, {"bdquo", 0x201E}, {"bull", 0x2022}, {"euro", 0x20AC}, {"trade", 0x2122},
+    {"OElig", 0x152}, {"oelig", 0x153}, {"Scaron", 0x160}, {"scaron", 0x161}, {"Yuml", 0x178},
+    {"ensp", 0x2002}, {"emsp", 0x2003}, {"thinsp", 0x2009}, {"zwj", 0x200D}, {"zwnj", 0x200C}, {"lrm", 0x200E},
+    {"rlm", 0x200F}, {"minus", 0x2212}, {"prime", 0x2032}, {"Prime", 0x2033}, {"larr", 0x2190},
+    {"rarr", 0x2192}, {"uarr", 0x2191}, {"darr", 0x2193}, {"dagger", 0x2020}, {"Dagger", 0x2021},
+    {"permil", 0x2030}, {"lsaquo", 0x2039}, {"rsaquo", 0x203A}, {"fnof", 0x192}, {"circ", 0x2C6},
+    {"tilde", 0x2DC}, {"le", 0x2264}, {"ge", 0x2265}, {"ne", 0x2260}, {"asymp", 0x2248}, {0, 0}
+};
+
+static int egal(const char *a, int n, const char *b)
+{
+    int i;
+    for (i = 0; i < n; i++) if (a[i] != b[i] || !b[i]) return 0;
+    return b[n] == 0;
+}
+
+unsigned long entite_nommee(const char *nom, int n)
+{
+    int i;
+    for (i = 0; i < 96; i++) if (egal(nom, n, entites_latin1[i])) return 0xA0UL + i;
+    for (i = 0; entites_autres[i].nom; i++) if (egal(nom, n, entites_autres[i].nom)) return entites_autres[i].point;
+    return 0;
+}

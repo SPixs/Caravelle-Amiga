@@ -1,0 +1,6 @@
+/build/
+*.rom
+*.adf
+*.hdf
+*.lha
+__pycache__/

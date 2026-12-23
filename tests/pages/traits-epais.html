@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des traits épais</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+h2 { color: #fff; text-transform: uppercase; }
+.blanc { border-bottom: 5px solid #ffffff; padding-bottom: 5px; }
+.epais { border-bottom: thick solid; }
+.fin { border-bottom: 1px solid #888; }
+.colonne { float: left; width: 45%; margin-right: 4%; }
+.menu { border-bottom: 5px solid #ffffff; padding: 10px 0; }
+.fine2 { border-bottom: 2px solid #ffffff; }
+</style></head>
+<body>
+<div class="menu">Accueil · Blog · Concours · À propos</div>
+<p>Un menu bordé de 5 pixels : un bloc qui n'est pas un titre, son trait épais (RF44).</p>
+<div class="fine2">Un bloc bordé de 2 pixels : pas de trait.</div>
+<h2 class="blanc">From the blog</h2>
+<p>Un trait blanc de 5 pixels sous le titre, comme chez Chrome.</p>
+<h2 class="epais">Un trait épais sans couleur</h2>
+<p>Épais (thick : 5 pixels), dans la couleur des traits.</p>
+<h2 class="fin">Un trait fin</h2>
+<p>Un pixel : le trait d'avant.</p>
+<div class="colonne"><h2 class="blanc">Search</h2><p>Dans une colonne, à côté d'une autre.</p></div>
+<div class="colonne"><h2 class="blanc">Subscribe</h2><p>Les deux traits sur la même rangée.</p></div>
+</body></html>

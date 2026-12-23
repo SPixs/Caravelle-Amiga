@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des flottants qui se suivent</title>
+<style>
+body { background: #000; color: #fff; }
+.menu, .widget { float: left; width: 16em; margin-right: 1em; }
+.menu ul { list-style: none; margin: 0; padding: 0; }
+.abonner { float: left; width: auto; }
+.pied { clear: both; }
+</style></head>
+<body>
+<div class="enveloppe"><div class="menu"><ul><li>Accueil</li><li>Blog</li><li>Vidéo</li><li>À propos</li></ul></div></div>
+<div class="widget"><h3>Ne manquez rien</h3><p>Un flottant qui suit le menu : à sa droite, comme chez Chrome.</p></div>
+<div class="abonner"><h3>S'abonner</h3><p>Un flottant sans largeur : sous le précédent, à droite du menu (RF49).</p></div>
+<p class="pied">Le pied : sous les flottants.</p>
+<div class="enveloppe"><div class="menu"><ul><li>Un</li><li>Deux</li></ul></div></div>
+<p>Un paragraphe après un bloc qui ne contenait qu'un flottant : il est posé comme avant.</p>
+</body></html>

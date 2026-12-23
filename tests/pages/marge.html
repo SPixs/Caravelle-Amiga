@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>La grande marge haute d'un flottant</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h3 { color: #fff; }
+.contenu { float: left; width: 55%; }
+.cote { float: right; width: 38%; margin-top: 160px; }
+.petite { float: left; width: 60%; margin-top: 15px; }
+</style></head>
+<body>
+<div class="contenu">
+<h2>Un grand titre</h2>
+<h3>L'article à la une</h3>
+<p>Ce contenu commence en haut de la page. La colonne d'à côté a une marge haute de 160 pixels : comme chez Chrome,
+elle commence plus bas, à côté de la suite de ce texte, et non en haut. <a href="#">…lire la suite</a></p>
+<h3>Le deuxième article</h3>
+<p>Une grande marge haute (trois lignes au moins) fait descendre la colonne ; une petite reste sans effet en haut de
+la colonne, comme celle d'un bloc en haut d'une zone.</p>
+<h3>Le troisième article</h3>
+<p>Encore un peu de texte, pour que la colonne de droite soit à côté de lui.</p>
+</div>
+<div class="cote">
+<h3>La colonne de droite</h3>
+<p>Elle descend de 160 pixels.</p>
+</div>
+<p style="clear: both">Après les colonnes.</p>
+<div class="petite"><p>Une petite marge haute (15 pixels) : ce flottant reste en haut.</p></div>
+</body></html>

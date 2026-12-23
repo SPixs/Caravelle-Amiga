@@ -1,0 +1,430 @@
+/* css_selecteurs.inc : les sélecteurs du CSS, sur l'arbre du document (inclus par cascade.c, sonde S160). */
+
+enum { T_TOUT, T_BALISE, T_ID, T_CLASSE, T_ATTR, T_NIEME, T_RACINE, T_VIDE, T_NON, T_EST, T_A, T_LIEN, T_COCHE, T_INACTIF, T_ACTIF, T_JAMAIS };
+struct Selecteur;
+struct Test {
+    unsigned char genre, op, sans_casse, nieme;          /* nieme : 1 depuis la fin, 2 du même type ; 4 et 5 : seul (de son type) */
+    short a, b;
+    unsigned nom;
+    const char *val;
+    int n;
+    const struct Selecteur *liste;
+};
+struct Compose { unsigned char debut, nb; char combi; }; /* combi : avec celui de gauche */
+struct Selecteur {
+    const struct Selecteur *suivant;
+    const struct Test *t;
+    const struct Compose *c;
+    unsigned poids, filtres[4];
+    unsigned char nb_c, pseudo, nb_f, jamais;            /* pseudo : 1 ::before, 2 ::after, 3 un autre */
+};
+
+static struct Selecteur *lire_selecteurs(struct Cascade *c, const char *t, int n, int indulgent);
+
+/* Un nom, échappements défaits, dans b ; rend la place après lui. */
+static int nom_echappe(const char *t, int n, int i, char *b, int taille, int *k)
+{
+    *k = 0;
+    while (i < n && ident(t[i])) {
+        int c = (unsigned char)t[i++];
+        if (c == '\\' && i < n) {
+            if (hexa((unsigned char)t[i]) >= 0) {
+                int v = 0, q = 0;
+                while (i < n && q < 6 && hexa((unsigned char)t[i]) >= 0) v = v * 16 + hexa((unsigned char)t[i++]), q++;
+                if (i < n && blanc((unsigned char)t[i])) i++;
+                c = v < 256 ? v : '?';
+            } else {
+                c = (unsigned char)t[i++];
+            }
+        }
+        if (*k < taille) b[(*k)++] = (char)c;
+    }
+    return i;
+}
+
+static int an_plus_b(const char *t, int n, short *a, short *b)
+{
+    int i = 0, s = 1, v = 0, vu = 0;
+    rogner(&t, &n);
+    *a = *b = 0;
+    if (est(t, n, "odd")) {
+        *a = 2;
+        *b = 1;
+        return 1;
+    }
+    if (est(t, n, "even")) {
+        *a = 2;
+        return 1;
+    }
+    if (i < n && (t[i] == '+' || t[i] == '-')) s = t[i++] == '-' ? -1 : 1;
+    for (; i < n && chiffre(t[i]); i++, vu = 1) v = v < 3000 ? v * 10 + t[i] - '0' : v;
+    if (i < n && minus(t[i]) == 'n') {
+        *a = (short)(s * (vu ? v : 1));
+        i++;
+        while (i < n && blanc((unsigned char)t[i])) i++;
+        if (i >= n) return 1;
+        s = t[i] == '-' ? -1 : t[i] == '+' ? 1 : 0;
+        if (!s) return 0;
+        i++;
+        while (i < n && blanc((unsigned char)t[i])) i++;
+        for (v = 0; i < n && chiffre(t[i]); i++) v = v < 3000 ? v * 10 + t[i] - '0' : v;
+        *b = (short)(s * v);
+        return 1;
+    }
+    *b = (short)(s * v);
+    return vu;
+}
+
+static int pseudo_classe(struct Cascade *c, const char *t, int n, int *i, struct Test *x, unsigned *poids, unsigned char *pseudo)
+{
+    static const struct { const char *nom; unsigned char genre, nieme; short b; } simples[] = {
+        {"root", T_RACINE, 0, 0}, {"first-child", T_NIEME, 0, 1}, {"last-child", T_NIEME, 1, 1}, {"first-of-type", T_NIEME, 2, 1}, {"last-of-type", T_NIEME, 3, 1},
+        {"only-child", T_NIEME, 4, 0}, {"only-of-type", T_NIEME, 5, 0}, {"empty", T_VIDE, 0, 0}, {"link", T_LIEN, 0, 0}, {"any-link", T_LIEN, 0, 0},
+        {"-webkit-any-link", T_LIEN, 0, 0}, {"checked", T_COCHE, 0, 0}, {"disabled", T_INACTIF, 0, 0}, {"enabled", T_ACTIF, 0, 0}, {"scope", T_RACINE, 0, 0},
+        {"defined", T_TOUT, 0, 0}, {0, 0, 0, 0}};
+    int d = *i, k, f, q;
+    while (*i < n && ident(t[*i])) (*i)++;
+    k = *i - d;
+    x->genre = T_JAMAIS;                                 /* :hover, :focus, et tout ce qui dépend de l'usage */
+    *poids += 1 << 10;
+    if (*i < n && t[*i] == '(') {
+        const char *m = t + d;
+        q = *i + 1;
+        f = parenthese(t, n, q);
+        *i = f + 1;
+        if (est(m, k, "not") || est(m, k, "is") || est(m, k, "where") || est(m, k, "matches") || est(m, k, "-webkit-any") || est(m, k, "has")) {
+            const struct Selecteur *s;
+            unsigned fort = 0;
+            x->genre = est(m, k, "not") ? T_NON : est(m, k, "has") ? T_A : T_EST;
+            if (x->genre == T_A) {
+                while (q < f && blanc((unsigned char)t[q])) q++;
+                x->op = ' ';
+                if (q < f && (t[q] == '>' || t[q] == '+' || t[q] == '~')) x->op = (unsigned char)t[q++];
+            }
+            x->liste = lire_selecteurs(c, t + q, f - q, x->genre == T_EST);
+            if (!x->liste && x->genre != T_EST) return 0;
+            for (s = x->liste; s; s = s->suivant) if (s->poids > fort) fort = s->poids;
+            *poids += (est(m, k, "where") ? 0 : fort) - (1 << 10);
+            if (!x->liste) x->genre = T_JAMAIS;
+        } else if (debute(m, k, "nth-")) {
+            int e = q;
+            while (e < f && !debute(t + e, f - e, " of ")) e++;
+            x->genre = T_NIEME;
+            x->nieme = (unsigned char)(est(m, k, "nth-child") ? 0 : est(m, k, "nth-last-child") ? 1 : est(m, k, "nth-of-type") ? 2 : 3);
+            if (!an_plus_b(t + q, e - q, &x->a, &x->b)) return 0;
+        } else if (est(m, k, "lang")) {
+            x->genre = T_ATTR;
+            x->op = '|';
+            x->nom = empreinte("lang", 4);
+            x->val = t + q;
+            x->n = f - q;
+            rogner(&x->val, &x->n);
+            if (x->n > 1 && (x->val[0] == '"' || x->val[0] == '\'')) x->val++, x->n -= 2;
+        }
+        return 1;
+    }
+    if (est(t + d, k, "before") || est(t + d, k, "after")) {   /* l'ancienne écriture */
+        *pseudo = est(t + d, k, "before") ? 1 : 2;
+        x->genre = T_TOUT;
+        *poids -= (1 << 10) - 1;
+        return 1;
+    }
+    if (est(t + d, k, "first-line") || est(t + d, k, "first-letter")) {
+        *pseudo = 3;
+        return 1;
+    }
+    for (q = 0; simples[q].nom; q++)
+        if (est(t + d, k, simples[q].nom)) {
+            x->genre = simples[q].genre;
+            x->nieme = simples[q].nieme;
+            x->b = simples[q].b;
+            return 1;
+        }
+    return k > 0;
+}
+
+static struct Selecteur *lire_selecteur(struct Cascade *c, const char *t, int n)
+{
+    struct Test tests[48];
+    struct Compose comp[20];
+    int nt = 0, nc = 0, i = 0, k;
+    char combi = 0, b[128];
+    unsigned poids = 0;
+    unsigned char pseudo = 0;
+    struct Selecteur *s;
+    struct Test *pt;
+    struct Compose *pc;
+    rogner(&t, &n);
+    if (n <= 0) return 0;
+    while (i < n) {
+        int debut = nt;
+        while (i < n && blanc((unsigned char)t[i])) i++;
+        if (i < n && (t[i] == '>' || t[i] == '+' || t[i] == '~')) {
+            if (combi || !nc) return 0;
+            combi = t[i++];
+            continue;
+        }
+        if (nc >= 20) return 0;
+        while (i < n && !blanc((unsigned char)t[i]) && t[i] != '>' && t[i] != '+' && t[i] != '~') {
+            struct Test *x;
+            if (nt >= 48) return 0;
+            x = &tests[nt++];
+            x->genre = T_TOUT;
+            x->op = x->sans_casse = x->nieme = 0;
+            x->a = x->b = 0;
+            x->nom = 0;
+            x->val = 0;
+            x->n = 0;
+            x->liste = 0;
+            if (t[i] == '*') {
+                i++;
+                if (i < n && t[i] == '|') i++;
+            } else if (t[i] == '.' || t[i] == '#') {
+                x->genre = t[i] == '.' ? T_CLASSE : T_ID;
+                poids += t[i] == '.' ? 1 << 10 : 1 << 20;
+                i = nom_echappe(t, n, i + 1, b, (int)sizeof(b), &k);
+                if (!k) return 0;
+                x->nom = empreinte(b, k);
+            } else if (t[i] == '[') {
+                x->genre = T_ATTR;
+                poids += 1 << 10;
+                i++;
+                while (i < n && blanc((unsigned char)t[i])) i++;
+                i = nom_echappe(t, n, i, b, (int)sizeof(b), &k);
+                if (!k) return 0;
+                x->nom = empreinte_min(b, k);
+                while (i < n && blanc((unsigned char)t[i])) i++;
+                if (i < n && t[i] != ']') {
+                    x->op = '=';
+                    if (t[i] != '=') x->op = (unsigned char)t[i++];
+                    if (i >= n || t[i] != '=') return 0;
+                    i++;
+                    while (i < n && blanc((unsigned char)t[i])) i++;
+                    if (i < n && (t[i] == '"' || t[i] == '\'')) {
+                        char g = t[i++];
+                        x->val = t + i;
+                        while (i < n && t[i] != g) i++;
+                        x->n = (int)(t + i - x->val);
+                        i++;
+                    } else {
+                        x->val = t + i;
+                        while (i < n && t[i] != ']' && !blanc((unsigned char)t[i])) i++;
+                        x->n = (int)(t + i - x->val);
+                    }
+                    while (i < n && t[i] != ']') if (minus(t[i++]) == 'i') x->sans_casse = 1;
+                }
+                if (i >= n) return 0;
+                i++;
+            } else if (t[i] == ':' && i + 1 < n && t[i + 1] == ':') {
+                int d = i += 2;
+                while (i < n && ident(t[i])) i++;
+                pseudo = (unsigned char)(est(t + d, i - d, "before") ? 1 : est(t + d, i - d, "after") ? 2 : 3);
+                if (i < n && t[i] == '(') i = parenthese(t, n, i + 1) + 1;
+                poids++;
+            } else if (t[i] == ':') {
+                i++;
+                if (!pseudo_classe(c, t, n, &i, x, &poids, &pseudo)) return 0;
+            } else if (ident(t[i])) {
+                i = nom_echappe(t, n, i, b, (int)sizeof(b), &k);
+                x->genre = T_BALISE;
+                x->nom = empreinte_min(b, k);
+                poids++;
+            } else {
+                return 0;                                /* « & », « % »… */
+            }
+        }
+        if (nt == debut) break;
+        comp[nc].debut = (unsigned char)debut;
+        comp[nc].nb = (unsigned char)(nt - debut);
+        comp[nc].combi = nc ? combi ? combi : ' ' : 0;
+        nc++;
+        combi = 0;
+    }
+    if (!nc || combi) return 0;
+    s = (struct Selecteur *)prendre(c, sizeof(*s));
+    pt = (struct Test *)prendre(c, (unsigned long)nt * sizeof(*pt));
+    pc = (struct Compose *)prendre(c, (unsigned long)nc * sizeof(*pc));
+    if (!s || !pt || !pc) return 0;
+    for (k = 0; k < nt; k++) pt[k] = tests[k];
+    for (k = 0; k < nc; k++) pc[k] = comp[k];
+    s->suivant = 0;
+    s->t = pt;
+    s->c = pc;
+    s->nb_c = (unsigned char)nc;
+    s->poids = poids;
+    s->pseudo = pseudo;
+    s->nb_f = s->jamais = 0;
+    for (k = 0; k < nt; k++) if (tests[k].genre == T_JAMAIS) s->jamais = 1;
+    for (i = nc - 1; i > 0; i--) {                       /* ce qu'un ancêtre doit porter */
+        if (comp[i].combi == '+' || comp[i].combi == '~') continue;
+        for (k = 0; k < comp[i - 1].nb && s->nb_f < 4; k++) {
+            const struct Test *x = &tests[comp[i - 1].debut + k];
+            if (x->genre == T_CLASSE || x->genre == T_ID || x->genre == T_BALISE) s->filtres[s->nb_f++] = x->nom;
+        }
+    }
+    return s;
+}
+
+static struct Selecteur *lire_selecteurs(struct Cascade *c, const char *t, int n, int indulgent)
+{
+    struct Selecteur *premier = 0, *dernier = 0, *s;
+    int d = 0, i, p = 0;
+    for (i = 0; i <= n; i++) {
+        if (i < n) {
+            if (t[i] == '"' || t[i] == '\'') {
+                char g = t[i];
+                for (i++; i < n && t[i] != g; i++) if (t[i] == '\\') i++;
+                continue;
+            }
+            if (t[i] == '\\') {
+                i++;
+                continue;
+            }
+            if (t[i] == '(' || t[i] == '[') p++;
+            if (t[i] == ')' || t[i] == ']') p--;
+            if (t[i] != ',' || p > 0) continue;
+        }
+        s = lire_selecteur(c, t + d, i - d);
+        d = i + 1;
+        if (!s) {
+            if (!indulgent) return 0;
+            continue;
+        }
+        if (dernier) dernier->suivant = s;
+        else premier = s;
+        dernier = s;
+    }
+    return premier;
+}
+
+static const struct Noeud *element_avant(const struct Noeud *n)
+{
+    do n = n->precedent; while (n && n->genre != N_ELEMENT);
+    return n;
+}
+static const struct Noeud *element_apres(const struct Noeud *n)
+{
+    do n = n->suivant; while (n && n->genre != N_ELEMENT);
+    return n;
+}
+
+static int attribut_va(const struct Test *x, const struct Noeud *n)
+{
+    const struct Attr *a;
+    const char *v, *w = x->val;
+    int nv, i, k, m = x->n;
+    for (a = n->u.e.attrs; a && a->nom != x->nom; a = a->suivant) {}
+    if (!a) return x->op == '|' && n->parent && x->nom == empreinte("lang", 4) ? attribut_va(x, n->parent) : 0;
+    if (!x->op) return 1;
+    v = a->valeur;
+    nv = a->n;
+#define EGAL(p, q) ((p) == (q) || (x->sans_casse && minus((unsigned char)(p)) == minus((unsigned char)(q))))
+    switch (x->op) {
+    case '=': case '|':
+        if (nv < m || (x->op == '=' && nv != m)) return 0;
+        for (i = 0; i < m; i++) if (!EGAL(v[i], w[i])) return 0;
+        return nv == m || v[m] == '-';
+    case '^':
+        if (!m || nv < m) return 0;
+        for (i = 0; i < m; i++) if (!EGAL(v[i], w[i])) return 0;
+        return 1;
+    case '$':
+        if (!m || nv < m) return 0;
+        for (i = 0; i < m; i++) if (!EGAL(v[nv - m + i], w[i])) return 0;
+        return 1;
+    case '*': case '~':
+        for (i = 0; m && i + m <= nv; i++) {
+            if (x->op == '~' && i && !blanc((unsigned char)v[i - 1])) continue;
+            for (k = 0; k < m && EGAL(v[i + k], w[k]); k++) {}
+            if (k == m && (x->op == '*' || i + m == nv || blanc((unsigned char)v[i + m]))) return 1;
+        }
+        return 0;
+    }
+#undef EGAL
+    return 0;
+}
+
+static int va(const struct Selecteur *s, int k, const struct Noeud *n);
+
+static int un_va(const struct Selecteur *s, const struct Noeud *n)
+{
+    for (; s; s = s->suivant) if (!s->jamais && va(s, s->nb_c - 1, n)) return 1;
+    return 0;
+}
+
+static int contient_va(const struct Test *x, const struct Noeud *n)   /* :has() */
+{
+    const struct Noeud *m = x->op == '+' || x->op == '~' ? element_apres(n) : n->premier;
+    for (; m; m = m->suivant) {
+        if (m->genre != N_ELEMENT) continue;
+        if (un_va(x->liste, m)) return 1;
+        if (x->op == '+') return 0;
+        if (x->op == ' ' && m->premier && contient_va(x, m)) return 1;
+    }
+    return 0;
+}
+
+static int nieme_va(const struct Test *x, const struct Noeud *n)
+{
+    const struct Noeud *m;
+    int r = 1;
+    if (!n->parent) return !x->a && x->b == 1;
+    if (x->nieme == 4) return !element_avant(n) && !element_apres(n);
+    if (x->nieme == 5) {
+        for (m = n->parent->premier; m; m = m->suivant) if (m != n && m->genre == N_ELEMENT && m->u.e.nom == n->u.e.nom) return 0;
+        return 1;
+    }
+    if (x->nieme < 2 && !x->a && x->b == 1) return x->nieme ? !element_apres(n) : !element_avant(n);
+    if (!x->nieme && n->rang) {
+        r = n->rang;
+    } else {
+        for (m = x->nieme & 1 ? element_apres(n) : element_avant(n); m; m = x->nieme & 1 ? element_apres(m) : element_avant(m))
+            if (x->nieme < 2 || m->u.e.nom == n->u.e.nom) r++;
+    }
+    r -= x->b;
+    return x->a ? r % x->a == 0 && r / x->a >= 0 : !r;
+}
+
+static int test_va(const struct Test *x, const struct Noeud *n)
+{
+    int i;
+    switch (x->genre) {
+    case T_TOUT: return 1;
+    case T_BALISE: return n->u.e.nom == x->nom;
+    case T_ID: return n->u.e.id == x->nom;
+    case T_CLASSE:
+        for (i = 0; i < n->nb_classes; i++) if (n->u.e.classes[i] == x->nom) return 1;
+        return 0;
+    case T_ATTR: return attribut_va(x, n);
+    case T_NIEME: return nieme_va(x, n);
+    case T_RACINE: return n->balise == B_HTML;
+    case T_VIDE: return !n->premier;
+    case T_NON: return !un_va(x->liste, n);
+    case T_EST: return un_va(x->liste, n);
+    case T_A: return contient_va(x, n);
+    case T_LIEN: return n->balise == B_A && noeud_attr(n, AT_HREF) != 0;
+    case T_COCHE: return noeud_attr(n, AT_CHECKED) != 0 || noeud_attr(n, AT_SELECTED) != 0;
+    case T_INACTIF: return noeud_attr(n, AT_DISABLED) != 0;
+    case T_ACTIF: return (n->balise == B_INPUT || n->balise == B_BUTTON || n->balise == B_SELECT || n->balise == B_TEXTAREA) && !noeud_attr(n, AT_DISABLED);
+    }
+    return 0;
+}
+
+static int va(const struct Selecteur *s, int k, const struct Noeud *n)
+{
+    int i;
+    const struct Test *x = s->t + s->c[k].debut;
+    for (i = 0; i < s->c[k].nb; i++) if (!test_va(x + i, n)) return 0;
+    if (!k) return 1;
+    switch (s->c[k].combi) {
+    case '>': return n->parent && va(s, k - 1, n->parent);
+    case '+':
+        n = element_avant(n);
+        return n && va(s, k - 1, n);
+    case '~':
+        while ((n = element_avant(n)) != 0) if (va(s, k - 1, n)) return 1;
+        return 0;
+    }
+    while ((n = n->parent) != 0) if (va(s, k - 1, n)) return 1;
+    return 0;
+}

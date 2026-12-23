@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des rem d'une racine à 20 pixels</title>
+<style>
+html { font-size: 20px; }
+body { background: #1a1a1a; color: #ddd; font-size: 16px; }
+a { color: #f3bf10; }
+h3 { color: #fff; }
+.contenu { float: left; width: 30rem; margin-right: 1rem; }
+.cote { float: left; width: 15rem; }
+.cote ul { list-style: none; margin: 0; padding: 0; }
+.cote li { overflow: hidden; margin-bottom: 0.5rem; }
+.vignette { float: left; width: 4rem; margin-right: 0.75rem; }
+.intro { float: left; width: 10rem; }
+</style></head>
+<body>
+<div class="contenu">
+<h3>Le contenu : 30 rem</h3>
+<p>La racine de cette page fait 20 pixels : 30 rem font 600 pixels, comme chez Chrome, et non 480. La colonne d'à
+côté commence 20 pixels (1 rem) plus loin. <a href="#">…lire la suite</a></p>
+</div>
+<div class="cote">
+<h3>À côté : 15 rem</h3>
+<ul>
+<li><a class="vignette" href="#">[image]</a><div class="intro"><a href="#">Une liste sans retrait</a><br>4 + 0,75 + 10
+rem tiennent dans 15 rem</div></li>
+<li><a class="vignette" href="#">[image]</a><div class="intro"><a href="#">padding: 0</a><br>pas de retrait par
+défaut</div></li>
+</ul>
+</div>
+<p style="clear: both">Fin de la page.</p>
+<ul><li>Une liste sans CSS garde son retrait.</li></ul>
+</body></html>

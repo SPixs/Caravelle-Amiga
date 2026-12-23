@@ -1,0 +1,6 @@
+@import "../feuille-j.css";
+.cache-b { display: none }
+.ordre { display: block }
+.loin { text-indent: -9999px; overflow: hidden; display: inline-block }
+/* RF81 : une image de fond, relative à cette feuille */
+.vu { background: #f0f0e0 url(../icone.png) no-repeat right center }

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des vignettes flottantes</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h3 { color: #fff; }
+.contenu { float: left; width: 62%; }
+.cote { float: right; width: 34%; }
+.vignette { float: left; width: 120px; height: 90px; margin-right: 12px; background: #3a6ea5; }
+.article { overflow: hidden; margin-bottom: 12px; }
+.lien-image { float: left; width: 90px; margin-right: 10px; }
+.intro { float: left; width: 150px; }
+</style></head>
+<body>
+<div class="contenu">
+<div class="article">
+<a href="#"><div class="vignette"></div></a>
+<h3>Premier article</h3>
+<p>La vignette est un bloc vide, flottant à largeur et à hauteur, l'image en fond : comme Chrome, Caravelle lui garde
+sa place, dans la colonne du contenu, et le texte la contourne. <a href="#">…lire la suite</a></p>
+</div>
+<div class="article">
+<a href="#"><div class="vignette"></div></a>
+<h3>Second article</h3>
+<p>Le lien autour de la vignette se ferme avant le titre : la vignette reste à côté. <a href="#">…lire la suite</a></p>
+</div>
+</div>
+<div class="cote">
+<h3>Si vous l'avez manqué</h3>
+<div class="article"><a class="lien-image" href="#">[image]</a><div class="intro"><a href="#">Un lien flottant à
+largeur</a><br>12 commentaires</div></div>
+<div class="article"><a class="lien-image" href="#">[image]</a><div class="intro"><a href="#">est un bloc, son voisin
+à côté</a><br>3 commentaires</div></div>
+</div>
+<p style="clear: both">Fin de la page.</p>
+</body></html>

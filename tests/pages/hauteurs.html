@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des vignettes à leur hauteur</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h1 { color: #fff; font-size: 30px; margin: 0; }
+.article { overflow: hidden; margin-bottom: 20px; width: 460px; }
+.vignette { float: left; width: 120px; height: 120px; margin: 0 16px 15px 0; }
+</style></head>
+<body>
+<div class="article"><a href="#"><div class="vignette" style="background-image: url('photo.jpg');"></div></a>
+<h1>Un grand titre sur deux lignes, à côté de la vignette</h1>
+<p>Les lignes à côté de la vignette sont plus hautes que ses tranches : comme Chrome, elle finit à sa hauteur, 120
+pixels et sa marge basse, et non après toutes ses tranches. <a href="#">…lire la suite</a></p></div>
+<div class="article"><a href="#"><div class="vignette" style="background-image: url('petite.jpg');"></div></a>
+<h1>Second article</h1><p>Elle est peinte depuis son haut, à sa taille, et non étirée tranche par tranche.</p></div>
+<p>Une image dans le texte, de plusieurs tranches, ne change pas : <img src="grande.jpg" alt="grande"></p>
+</body></html>

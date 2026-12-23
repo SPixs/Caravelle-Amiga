@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Colonnes</title>
+<style>
+body { margin: 0 }
+.page { max-width: 760px; margin: 0 auto; padding: 0 8px }
+.menu { display: flex; list-style: none; margin: 0; padding: 0 }
+.menu li { padding: 0 6px }
+.cote { float: left; width: 150px }
+.encadre { float: right; width: 180px; margin-left: 12px; background: #ffeecc }
+.grille { display: grid; grid-template-columns: 1fr 2fr; column-gap: 16px }
+</style></head><body>
+<div class="page">
+<ul class="menu"><li>Accueil</li><li><a href="essai.html">Articles</a></li><li>Forum</li><li>Contact</li></ul>
+<h1>Colonnes</h1>
+<div class="cote"><p><b>Sommaire</b></p><p>Premier</p><p>Deuxième</p><p>Troisième</p><p>Quatrième</p></div>
+<p>Le texte de la page commence à côté de la colonne de gauche, qui a une largeur fixe ; il continue sous elle une
+fois qu'elle est finie, sur toute la largeur du contenu centré.</p>
+<table class="encadre"><tr><th>Modèle</th><td>A500</td></tr><tr><th>Sortie</th><td>1987</td></tr>
+<tr><th>Processeur</th><td>68000</td></tr></table>
+<p>Un encadré flottant à droite : ce paragraphe le contourne par la gauche, ligne après ligne, tant qu'il a des
+lignes à côté de lui ; ensuite, il reprend toute la largeur, comme dans un navigateur, et la suite aussi.</p>
+<div class="grille"><div>Une grille de deux colonnes : celle-ci prend un tiers.</div>
+<div>Celle-ci en prend deux tiers, à côté de la première, avec un écart entre les deux.</div></div>
+<p>Fin de la page.</p>
+</div>
+</body></html>

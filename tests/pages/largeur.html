@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>La largeur CSS d'une image</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+.logo { width: 86px; }
+.fixe { width: 120px; height: 40px; }
+.pc { width: 50%; }
+</style></head>
+<body>
+<p><img class="logo" src="petite.png" alt="logo"> Le logo prend sa largeur CSS, 86 pixels, sa hauteur à proportion.</p>
+<p><img class="fixe" src="petite.jpg" alt="fixe"> Largeur et hauteur CSS en pixels : 120 × 40.</p>
+<p><img class="pc" src="photo.jpg" width="250" height="180" alt="photo"> Une largeur en pour-cent : l'image garde sa
+taille (sans sa proportion, elle deviendrait un carré).</p>
+</body></html>

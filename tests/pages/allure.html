@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Allure</title>
+<style>
+:root { --lien: #c03000 }
+body { margin: 0 }
+.bandeau { background-color: #203060; color: #ffffff; padding: 0 8px; margin: 0 }
+.bandeau a { color: #ffd060 }
+.titre { font-size: 26px; margin: 0 }
+.petit-titre { font-size: 1.25em; margin-top: 0 }
+.serre p { margin: 0 }
+.encadre { background: #fff0c0; max-width: 500px; margin: 0 auto; text-align: center }
+a.var { color: var(--inconnue, #008000) }
+cite { font-style: inherit }
+.droite { text-align: right }
+</style></head><body>
+<div class="bandeau"><p class="titre">Allure du texte</p><p>Un bandeau sur fond bleu, son texte blanc et <a href="essai.html">un lien doré</a>.</p></div>
+<h2 class="petit-titre">Un titre ramené à 20 pixels</h2>
+<div class="serre"><p>Des paragraphes</p><p>sans marge</p><p>entre eux.</p></div>
+<div class="encadre"><p>Un encadré centré, sur fond clair, son texte centré.</p></div>
+<p>Un <a href="essai.html">lien sans couleur</a> prend le bleu de Chrome ; <a class="var" href="essai.html">celui-ci</a> prend la couleur de repli de sa var().</p>
+<p>Une <cite>citation remise droite</cite> par font-style: inherit.</p>
+<p class="droite">Un paragraphe aligné à droite.</p>
+</body></html>

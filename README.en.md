@@ -1,0 +1,80 @@
+# Caravelle
+
+**A web browser for the Amiga**: 68020, AmigaOS 3.0, no FPU, no JavaScript. It opens today's websites over HTTPS, reads their CSS and shows their pictures.
+
+*[Version française](README.md)*
+
+**Do you have another old machine?** The core of Caravelle is portable C that depends on nothing: see [Porting Caravelle to another machine](docs/PORTER.md) (in French), with a complete
+example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
+
+![Aminet in Caravelle, on a 16-colour Workbench](docs/images/aminet-workbench.png)
+
+## What it does
+
+- **HTTPS** (TLS 1.2) and HTTP, redirects, cookies, persistent connections.
+- **HTML and CSS**: external sheets, selectors, variables, columns, tables, grids, forms.
+- **Pictures**: JPEG, PNG, GIF, WebP and simple SVG, dithered to the colours of the screen.
+- **Search**: words typed in the address bar go to DuckDuckGo.
+- **Bounded memory**: a page that is too large is cut, and says so. It does not take the machine down.
+- English and French.
+
+What it does not do: JavaScript, hence no Google, webmail or video; forms sent with POST, hence no logging in; downloads; bookmarks.
+
+## Two engines: read this before you try it
+
+1. **The streaming engine** runs on the Workbench. It shows the page while it arrives and needs little memory. It simplifies: three text sizes, margins rounded to whole
+   lines.
+2. **The tree engine** is made for true-colour screens and follows Chrome, to the pixel on most pages that work without JavaScript. **On the Amiga it currently runs only on
+   Rivage Horizon**, a Picasso96 desktop by the same author, not yet released. On any other Picasso96 screen, Caravelle uses the streaming engine.
+
+You can see the second one at work today, on a PC. This is Wikipedia's French page about the Amiga, computed by the code in this repository:
+
+![Wikipedia's Amiga page by the tree engine](docs/images/wikipedia-moteur.png)
+
+## Try it on an Amiga
+
+You need a 68020 or better, AmigaOS 3.0, 4 MiB of Fast RAM, a TCP/IP stack (`bsdsocket.library` 4) and a clock set to the right time.
+
+1. Get the archive from the [releases](https://github.com/SPixs/Caravelle-Amiga/releases) and unpack it.
+2. Copy `Libs/rivagehttp.library` to `LIBS:`. It does the networking.
+3. Copy the `Caravelle` drawer wherever you like, open it and double-click the icon.
+
+Main keys: Ctrl-L for the address bar, Tab then Return to follow a link, Space to scroll, I to load the large pictures, Alt + Left to go back, Esc to stop or quit. The full
+[guide](docs/fr/Caravelle.md) is in French. Caravelle was developed in an emulator: **reports from real machines matter a lot.**
+
+## Try it on a PC, without an Amiga
+
+On Linux, with a C compiler, Python 3, Pillow, FreeType and the DejaVu and Liberation fonts (Debian or Ubuntu:
+`apt install gcc make python3-pil libfreetype6 fonts-dejavu fonts-liberation`):
+
+```bash
+make rendu polices
+python3 outils/voir.py https://en.wikipedia.org/wiki/Amiga amiga.png
+```
+
+`amiga.png` shows the page as the tree engine lays it out.
+
+## Build
+
+On the PC, the tests of the core: `make test`.
+
+For the Amiga you need `m68k-amigaos-gcc` and the NDK 3.2 headers. The Docker image of the toolchain used for development has everything except Pillow, which only
+`make paquet` needs:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle stefanreinauer/amiga-gcc:gcc-v16.2 make amiga
+```
+
+`make paquet` then puts the program, its fonts, catalogue and icon in `build/paquet/Caravelle/`. `rivagehttp.library` is not built here: it comes with the release archive, and
+its interface is in [kit/rivagehttp.h](kit/rivagehttp.h). The code that makes its HTTPS connections fast is in [https/](https/LISEZMOI.md) (in French), with an example for other machines.
+
+The code is described in [docs/CODE.md](docs/CODE.md), in French, like the names and comments. Issues and pull requests in English are welcome.
+
+## Licence
+
+Caravelle is free software under the **GNU GPL version 3** ([LICENSE](LICENSE)), without any warranty. As an additional permission under section 7, you may use it and
+distribute it together with `rivagehttp.library`, whose source code is only published in part, in `https/`. Third-party material keeps its own licence:
+[LICENCES-TIERCES.md](LICENCES-TIERCES.md).
+
+The screenshots show pages from Wikipedia (text under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)) and Aminet. Amiga is a trademark of its owner; this
+project is not affiliated with them.

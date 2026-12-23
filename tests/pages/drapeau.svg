@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Dessin d'essai (RF88) : formes pleines, traits, groupe déplacé, règle d'un <style> -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40">
+  <style>.v{fill:#2a9d5c} .t{fill:none;stroke:#223;stroke-width:3;stroke-linecap:round}</style>
+  <rect width="60" height="40" rx="5" fill="#fff"/>
+  <path class="v" d="M0 0h20v40H0z"/>
+  <g transform="translate(40 20) rotate(15)"><path d="m-12-12 24 0 0 24-24 0z" fill="#d43"/><circle r="7" fill="#fd5"/></g>
+  <path class="t" d="M6 30q6-22 12 0t12-6"/>
+</svg>

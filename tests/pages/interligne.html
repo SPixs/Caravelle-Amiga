@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html class="theme police-1"><head><meta charset="utf-8"><title>Interligne</title>
+<style>
+html.police-1 { --interligne-contenu: 1.625 }
+html.police-2 { --interligne-contenu: 3 }
+.contenu { line-height: var(--interligne-contenu) }
+.serre { line-height: 1 }
+.pixels { line-height: 34px }
+.pour-cent { line-height: 180% }
+.raccourci { font: 13px/2 sans-serif }
+.herite { line-height: 2 } .herite p { font-size: 20px }
+.grand { line-height: 40px }
+</style></head><body>
+<h1>L'interligne de Chrome</h1>
+<div class="contenu"><p>Un paragraphe au line-height d'une variable définie sur une classe de html (1,625 fois 16 pixels,
+26 pixels), comme le texte de Wikipédia : ses lignes sont plus espacées que celles du texte normal, et ce paragraphe
+assez long pour passer à la ligne plusieurs fois montre leur pas, centré comme chez Chrome, la moitié de l'écart
+au-dessus du texte et l'autre moitié au-dessous, sur toute la largeur de la page d'essai.</p></div>
+<p class="serre">Un line-height de 1, plus serré que la police : le plancher de Caravelle reste.</p>
+<p class="pixels">Un line-height de 34 pixels.</p>
+<p class="pour-cent">Un line-height de 180 % : 28,8 pixels.</p>
+<p class="raccourci">Le raccourci font à 13 pixels sur 2 : la petite taille, des lignes de 26 pixels.</p>
+<div class="herite"><p>Un facteur hérité, repris de la taille de l'enfant : 2 fois 20 pixels.</p></div>
+<p>Une ligne <span class="grand">avec un passage à 40 pixels</span> au milieu : la plus haute l'emporte.</p>
+<table><tr><td class="pixels">Une case à 34 pixels</td><td>et sa voisine</td></tr></table>
+<p>Le texte normal, sans line-height.</p>
+</body></html>

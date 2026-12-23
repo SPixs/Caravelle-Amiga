@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Justifié</title>
+<style>
+.barre { display: flex; justify-content: space-between; background: #eaecf0 }
+.droite { display: flex; justify-content: flex-end }
+.seul { display: flex; justify-content: space-between }
+.barre a, .droite a { margin: 0 6px }
+</style></head>
+<body>
+<h3>Une barre space-between de deux groupes</h3>
+<div class="barre">
+<div><a href="#a">Article</a> <a href="#d">Discussion</a></div>
+<div><a href="#l">Lire</a> <a href="#m">Modifier le code</a> <a href="#h">Voir l'historique</a> <a href="#o">Outils</a></div>
+</div>
+<h3>Une rangée flex-end</h3>
+<div class="droite"><div><a href="#r">Recherche avancée</a> <a href="#p">Parcourir</a></div></div>
+<h3>Un groupe seul dans une rangée space-between</h3>
+<div class="seul"><div>Seul sur sa ligne, il reste à gauche, comme chez Chrome.</div></div>
+<p>Le second groupe de la barre et la rangée flex-end vont au bord droit (RF20) ; un groupe seul en space-between
+reste à gauche.</p>
+</body></html>

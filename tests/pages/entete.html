@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Un en-tête</title>
+<style>
+body { background: #110044; margin: 0 } h1, p { margin: 8px 0 }
+.page { margin: 40px auto 0 } .corps { background: #ffffff; padding: 4px 8px }
+.haut { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center }
+.bande { display: grid; grid-template-columns: auto auto auto; justify-content: center; background: #a0c4e8 }
+.liens { list-style: none; padding: 0 } .liens li { display: inline-block; margin: 0 3px }
+.reseaux { display: flex; justify-content: flex-end } .reseaux a { display: inline-block; padding: 4px; color: #ffffff }
+.f { background: #3b5998 } .t { background: #1da1f2 } .panneau { position: fixed; left: -300px; visibility: hidden }
+.haut { background: #ffffff url(fleche.gif); color: #ffffff } .haut a { color: #ffffff }
+.banniere { background: url("dessin.gif") repeat-x 0 0 / auto 100%; height: 48px }
+.icone { background: #e0f0ff url(icone.png) no-repeat right center }
+</style></head>
+<body>
+<div class="page">
+<header>
+<div class="haut">
+<div><button class="nav-toggle" aria-label="menu"><span></span></button> <img src="transparente.png" alt="Logo"></div>
+<div><a href="suite.html">Accueil</a> <a href="essai.html">Essai</a></div>
+<div class="reseaux"><ul class="liens"><li><a class="f" href="#f" aria-label="Facebook"><i></i></a></li><li><a class="t"
+ href="#t" title="Twitter"><i></i></a></li></ul></div>
+</div>
+<div class="panneau"><nav><ul><li><a href="petite.html">Une petite page</a></li><li><a href="essai.html">Un essai</a></li></ul></nav></div>
+<div class="bande"><div></div><div>Une bande au milieu</div><div></div></div>
+</header>
+<div class="corps">
+<h1>Un en-tête à image</h1>
+<p>Le fond du haut est une image répétée ; le bouton montre le menu.</p>
+<div class="banniere"></div>
+<div class="icone">Une image de fond à droite, une seule fois.</div>
+<p>Fin.</p>
+</div>
+</div>
+</body></html>

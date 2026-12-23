@@ -1,0 +1,3 @@
+.cache-i { display: none }
+.liste { list-style: none }
+.liste > li:nth-child(2) { display: none }

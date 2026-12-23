@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Des images de fond</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h3 { color: #fff; margin: 0; }
+.article { overflow: hidden; margin-bottom: 12px; }
+.vignette { float: left; width: 96px; height: 64px; margin-right: 12px; }
+</style></head>
+<body>
+<div class="article"><a href="#"><div class="vignette" style="background-image: url('petite.jpg');"></div></a>
+<h3>Premier article</h3><p>La vignette est un bloc vide, flottant à largeur et à hauteur, l'image en fond dans son style :
+comme Chrome, Caravelle la peint à la taille de sa boîte.</p></div>
+<div class="article"><a href="#"><div class="vignette" style="background: #333 url(photo.jpg) center / cover no-repeat;"></div></a>
+<h3>Second article</h3><p>Ici, le raccourci background, avec une couleur et sa position.</p></div>
+<div style="background-image: url('petite.jpg');">Un bloc sans taille ne pose pas son image de fond.</div>
+</body></html>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>La casse du CSS</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h2 { color: #fff; text-transform: uppercase; }
+.initiales { text-transform: capitalize; }
+.bas { text-transform: lowercase; }
+nav { text-transform: uppercase; }
+nav span { text-transform: none; }
+</style></head>
+<body>
+<nav><a href="#">Accueil</a> <a href="#">Le blog</a> <a href="#">À propos</a> <span>(sans transformation)</span></nav>
+<h2>Un titre en majuscules : été, Noël, <b>A</b>miga</h2>
+<p class="initiales">chaque mot commence par une majuscule, même <i>c</i>oupé par une balise.</p>
+<p class="bas">CE PARAGRAPHE EST ÉCRIT EN MAJUSCULES, MONTRÉ EN MINUSCULES.</p>
+<ul style="text-transform: uppercase"><li>une liste en majuscules</li><li>sa puce ne change pas</li></ul>
+<p>Le texte ordinaire garde sa casse : ß et ÿ n'ont pas de majuscule en Latin-1.</p>
+</body></html>

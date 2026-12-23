@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fonds des blocs</title>
+<style>
+html { font-size: 16px; }
+body { margin: 0; background: #1a1a1a; color: #ddd; }
+.boite { background: #203040; margin: 0 0 3em 0; }
+.parent { background: #604020; }
+.carte { float: left; width: 200px; height: 220px; margin-right: 12px; background: #000; }
+.auteur { margin: 0 10px; }
+.pied { clear: both; background: #000; padding: 30px 0 20px 0; }
+.centre { max-width: 400px; margin: 0 auto; }
+</style></head>
+<body>
+<div class="boite">Une boîte (RF57) ; sous elle, une marge du fond de la page.</div>
+<div class="boite">Une autre boîte de même fond.</div>
+<div class="parent"><p>Un parent à fond.</p><div class="boite">Son enfant, dans son fond.</div></div>
+<div class="carte"><img src="transparente.png" width="180" height="120" alt="transparente"><h2>Carte</h2><span class="auteur">par quelqu'un</span></div>
+<div class="carte"><img src="transparente.png" width="180" height="120" alt="transparente"><h2>Autre</h2><span class="auteur">par un autre</span></div>
+<p style="clear: both">Sous les cartes.</p>
+<div class="pied"><div class="centre"><img src="transparente.png" width="90" height="60" alt="logo"> Le pied, noir d'un bord à l'autre.</div></div>
+</body></html>

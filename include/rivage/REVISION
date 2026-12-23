@@ -1,0 +1,4 @@
+Rivage UI 0.99.0, révision CANDIDATE (pas encore publiée) : branche feature/rivage-ui-099 de SPixs/Rivage,
+commit 07dbcb9 (code : 6a190e2, zone utile et outils inactifs ; guide d'intégration de Caravelle : c36f64b).
+Les 17 en-têtes viennent de `make export-ui` à 07dbcb9 (19/12/2026), importés ensemble. Dernière version publiée :
+Rivage UI 0.98.3 (ui-v0.98.3, f8ab377). Ne pas les modifier ici : les changer dans Rivage, puis exporter de nouveau.

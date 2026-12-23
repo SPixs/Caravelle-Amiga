@@ -1,0 +1,186 @@
+{
+  "catalog": "Caravelle.catalog",
+  "version": 1,
+  "strings": {
+    "PRET": {
+      "id": 2,
+      "en": "Ready",
+      "fr": "Prêt"
+    },
+    "CONNEXION": {
+      "id": 3,
+      "en": "Connecting to",
+      "fr": "Connexion à"
+    },
+    "CHARGEMENT": {
+      "id": 4,
+      "en": "Loading",
+      "fr": "Chargement"
+    },
+    "TERMINE": {
+      "id": 5,
+      "en": "Done",
+      "fr": "Terminé"
+    },
+    "LIGNES": {
+      "id": 6,
+      "en": "lines",
+      "fr": "lignes"
+    },
+    "KIO_MEMOIRE": {
+      "id": 7,
+      "en": "KiB of memory",
+      "fr": "Kio de mémoire"
+    },
+    "TRONQUEE": {
+      "id": 8,
+      "en": "page truncated: memory budget reached",
+      "fr": "page tronquée : budget de mémoire atteint"
+    },
+    "HTTPS": {
+      "id": 9,
+      "en": "HTTPS is not available yet in this draft",
+      "fr": "HTTPS n'est pas encore disponible dans cette ébauche"
+    },
+    "ADRESSE_INVALIDE": {
+      "id": 10,
+      "en": "Invalid address",
+      "fr": "Adresse invalide"
+    },
+    "SCHEMA": {
+      "id": 11,
+      "en": "Only http:// and https:// links can be opened",
+      "fr": "Seuls les liens http:// et https:// s'ouvrent"
+    },
+    "ERREUR": {
+      "id": 12,
+      "en": "The page could not be loaded",
+      "fr": "La page n'a pas pu être chargée"
+    },
+    "BIBLIOTHEQUE": {
+      "id": 13,
+      "en": "rivagehttp.library version 2 is missing",
+      "fr": "rivagehttp.library version 2 est absente"
+    },
+    "RESEAU": {
+      "id": 14,
+      "en": "No TCP/IP stack (bsdsocket.library version 4)",
+      "fr": "Pas de pile TCP/IP (bsdsocket.library version 4)"
+    },
+    "DNS": {
+      "id": 15,
+      "en": "Unknown server name",
+      "fr": "Nom de serveur inconnu"
+    },
+    "CONNEXION_IMPOSSIBLE": {
+      "id": 16,
+      "en": "Connection failed",
+      "fr": "Connexion impossible"
+    },
+    "LECTURE": {
+      "id": 17,
+      "en": "Network error while reading",
+      "fr": "Erreur du réseau pendant la lecture"
+    },
+    "PROTOCOLE": {
+      "id": 18,
+      "en": "Unexpected answer from the server",
+      "fr": "Réponse inattendue du serveur"
+    },
+    "LIMITE": {
+      "id": 19,
+      "en": "Limit of the HTTP transport reached",
+      "fr": "Limite du transport HTTP atteinte"
+    },
+    "MEMOIRE": {
+      "id": 20,
+      "en": "Not enough memory",
+      "fr": "Mémoire insuffisante"
+    },
+    "REDIRECTION": {
+      "id": 21,
+      "en": "The server sends this page elsewhere; this draft cannot follow redirections yet",
+      "fr": "Le serveur renvoie ailleurs ; cette ébauche ne suit pas encore les redirections"
+    },
+    "ACCUEIL": {
+      "id": 22,
+      "en": "Caravelle is a web browser for the Amiga. It shows pages as their server sends them, with their styles and images, without JavaScript.",
+      "fr": "Caravelle est un navigateur web pour l'Amiga. Elle montre les pages telles que leur serveur les envoie, avec leurs styles et leurs images, sans JavaScript."
+    },
+    "AIDE": {
+      "id": 23,
+      "en": "Ctrl-L: type an address, or words to search the web. Cursor keys and Space scroll; a click, or Tab then Return, opens a link; Left and Right arrows scroll sideways a page wider than the window, Alt + Left and Alt + Right go back and forward; Esc stops loading, or quits.",
+      "fr": "Ctrl-L : taper une adresse, ou des mots à chercher sur le web. Les flèches haut et bas et la barre d'espace font défiler ; un clic, ou Tab puis Entrée, ouvre un lien ; les flèches gauche et droite font défiler sur le côté une page plus large que la fenêtre, Alt + flèche gauche et Alt + flèche droite reviennent en arrière et en avant ; Échap arrête le chargement, ou quitte."
+    },
+    "ARRETE": {
+      "id": 24,
+      "en": "Stopped",
+      "fr": "Arrêté"
+    },
+    "CODE_HTTP": {
+      "id": 25,
+      "en": "HTTP code",
+      "fr": "code HTTP"
+    },
+    "ERREUR_INCONNUE": {
+      "id": 26,
+      "en": "Transport error",
+      "fr": "Erreur du transport"
+    },
+    "REDIRECTIONS": {
+      "id": 27,
+      "en": "Too many redirections",
+      "fr": "Trop de redirections"
+    },
+    "TLS": {
+      "id": 28,
+      "en": "Secure connection refused: certificate expired or for another name, unknown authority, or TLS failure",
+      "fr": "Connexion sécurisée refusée : certificat expiré ou pour un autre nom, autorité inconnue, ou échec de TLS"
+    },
+    "HORLOGE": {
+      "id": 29,
+      "en": "The Amiga clock is not set: HTTPS needs the current date to check certificates",
+      "fr": "L'horloge de l'Amiga n'est pas à l'heure : HTTPS a besoin de la date pour vérifier les certificats"
+    },
+    "ANCRES": {
+      "id": 30,
+      "en": "Trust anchors missing or unreadable (Caravelle.ancres)",
+      "fr": "Autorités de confiance absentes ou illisibles (Caravelle.ancres)"
+    },
+    "IMAGES": {
+      "id": 31,
+      "en": "Image",
+      "fr": "Image"
+    },
+    "IMAGES_TOUCHE": {
+      "id": 32,
+      "en": "press I to load the images",
+      "fr": "touche I pour charger les images"
+    },
+    "FORMULAIRE": {
+      "id": 33,
+      "en": "Form not sent (POST, or a field outside a form)",
+      "fr": "Formulaire non envoyé (POST, ou champ hors formulaire)"
+    },
+    "MISE_EN_FORME": {
+      "id": 34,
+      "en": "Formatting",
+      "fr": "Mise en forme"
+    },
+    "SUITE_DANS": {
+      "id": 35,
+      "en": "Next page in",
+      "fr": "Page suivante dans"
+    },
+    "KIO": {
+      "id": 36,
+      "en": "KiB",
+      "fr": "Kio"
+    },
+    "CHERCHER": {
+      "id": 37,
+      "en": "Search the web",
+      "fr": "Chercher sur le web"
+    }
+  }
+}

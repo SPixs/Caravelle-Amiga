@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Cases en colonnes</title></head>
+<body bgcolor="#203040" text="#e0e8f0" link="#ffd060">
+<table width="100%" cellspacing="8">
+<tr><td colspan="3"><table width="100%"><tr><td><b>Une en-tête faite d'un tableau</b></td>
+<td align="right">le tableau extérieur est déroulé</td></tr></table></td></tr>
+<tr>
+<td width="175" valign="top">
+<table width="100%" bgcolor="#405060"><tr><td align="center"><b>Rubriques</b></td></tr></table>
+<table width="100%" bgcolor="#304050"><tr><td align="center"><a href="essai.html">Actualité</a><br>
+<a href="essai.html">Dossiers</a><br><a href="essai.html">Tests</a><br><a href="essai.html">Quiz</a></td></tr></table>
+<table width="100%" bgcolor="#405060"><tr><td align="center"><b>Liens</b></td></tr></table>
+<table width="100%" bgcolor="#304050"><tr><td align="center"><a href="essai.html">Associations</a><br>
+<a href="essai.html">Logiciels</a></td></tr></table>
+</td>
+<td width="10"></td>
+<td valign="top">
+<table width="95%" bgcolor="#304050"><tr><td><b>Le contenu, à droite de la colonne de 175 pixels</b></td></tr>
+<tr><td>Une case de 175 pixels faite de tableaux, une case d'espace de 10 pixels, puis cette case sans largeur : elle
+contourne les deux premières, comme chez Chrome, et ses tableaux tiennent à côté d'elles.</td></tr></table>
+<p>Un paragraphe du contenu, sous son tableau, toujours à côté de la colonne de gauche tant qu'elle dure.</p>
+</td></tr>
+</table>
+<p>Après le tableau : sous la colonne de gauche.</p>
+<table width="100%"><tr><td colspan="3"><table><tr><td>Trois cases à largeur, côte à côte :</td></tr></table></td></tr>
+<tr><td width="200" bgcolor="#405060">la première, 200 pixels</td><td width="200">la deuxième</td>
+<td width="200" bgcolor="#405060">la troisième</td></tr></table>
+<table width="100%"><tr><td colspan="2"><table><tr><td>Une case à largeur après le contenu reste dessous :</td></tr></table></td></tr>
+<tr><td>le contenu d'abord, assez long pour ne pas être une colonne à gauche de son seul texte</td>
+<td width="150" bgcolor="#405060">puis la case de 150 pixels</td></tr></table>
+</body></html>

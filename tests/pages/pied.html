@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Flottants contenus et empilés</title>
+<style>
+body { background: #1a1a1a; color: #ddd; }
+a { color: #f3bf10; }
+h3 { color: #fff; }
+.article { overflow: hidden; margin-bottom: 10px; }
+.vignette { float: left; width: 120px; height: 80px; margin-right: 12px; background: #3a6ea5; }
+.une .image { float: right; width: 160px; height: 120px; margin-left: 20px; background: #6a3a3a; }
+.une h2 { overflow: hidden; color: #fff; }
+.logo { margin: 0 auto; float: left; width: 64px; margin-right: 40px; margin-right: 10px\9; }
+.menu { float: left; width: 200px; list-style: none; margin: 0; padding: 0; }
+</style></head>
+<body>
+<div class="une"><div class="image"></div><h2>L'article à la une, un titre qui contient ses flottants</h2>
+Son extrait reste à côté de l'image flottante qui précède le titre : le titre ne termine pas un flottant né avant lui.</div>
+<div class="article"><div class="vignette"></div><h3>Premier article</h3><p>Court.</p></div>
+<div class="article"><div class="vignette"></div><h3>Second article</h3><p>Chaque article contient sa vignette :
+le suivant commence dessous.</p></div>
+<div><img class="logo" src="petite.png" alt="Logo"><ul class="menu"><li><a href="#">Accueil</a></li>
+<li><a href="#">Blog</a></li><li><a href="#">Contact</a></li></ul></div>
+<p style="clear: both">Le menu flotte à droite du logo, une image flottante de 64 pixels (sa marge de 40 pixels, pas
+celle en \9).</p>
+</body></html>
