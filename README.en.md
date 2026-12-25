@@ -44,9 +44,6 @@ You need a 68020 or better, AmigaOS 3.0, 4 MiB of Fast RAM, a TCP/IP stack (`bsd
 2. Copy `Libs/rivagehttp.library` to `LIBS:`. It does the networking.
 3. Copy the `Caravelle` drawer wherever you like, open it and double-click the icon.
 
-The archive is version 0.1: **it has neither JavaScript nor the tree engine on an ordinary Workbench yet**. To get them, build this repository (see below) and keep the
-`rivagehttp.library` of the archive.
-
 Main keys: Ctrl-L for the address bar, Ctrl-O to open a page from a disk (no network needed), Tab then Return to follow a link, Space to scroll, I to load the large pictures, Alt + Left to go back, Esc to stop or quit. The full
 [guide](docs/fr/Caravelle.md) is in French. Caravelle was developed in an emulator: **reports from real machines matter a lot.**
 

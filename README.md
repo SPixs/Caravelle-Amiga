@@ -48,9 +48,6 @@ Il faut un 68020 ou mieux, AmigaOS 3.0, 4 Mio de mémoire Fast, une pile TCP/IP 
 2. Copiez `Libs/rivagehttp.library` dans `LIBS:`. C'est elle qui parle au réseau.
 3. Copiez le tiroir `Caravelle` où vous voulez, puis ouvrez-le et cliquez deux fois sur l'icône.
 
-L'archive est celle de la version 0.1 : **elle n'a encore ni JavaScript, ni rendu fidèle sur un Workbench ordinaire**. Pour les avoir, compilez ce dépôt (plus bas) et gardez la
-`rivagehttp.library` de l'archive.
-
 La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle a été mis au point dans un émulateur : **vos retours sur de vraies machines comptent beaucoup.**
 
 ## L'essayer sur un PC, sans Amiga

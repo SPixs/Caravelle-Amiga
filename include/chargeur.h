@@ -25,7 +25,7 @@
 #include "cookies.h"
 #include "icone.h"
 
-#define CARAVELLE_VERSION "0.2.1"   /* la même dans app.json */
+#define CARAVELLE_VERSION "0.3"   /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
