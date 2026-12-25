@@ -1751,9 +1751,54 @@ static void essais_recherche(void)
     for (k = 1; k < 30; k++) VERIFIER(url_recherche("http://a/?q=%s", "amiga \xE9t\xE9", s, (int)k) == -1 || k > 29);
 }
 
+/* S167 : les pages du disque. */
+static void essais_fichiers(void)
+{
+    static const struct { const char *nom, *adresse; } noms[] = {
+        {"Work:Docs/page.html", "file:///Work:Docs/page.html"}, {"Work:page.html", "file:///Work:page.html"}, {"Work:", "file:///Work:"},
+        {"Ram Disk:Mes pages/50% #1 ?.html", "file:///Ram%20Disk:Mes%20pages/50%25%20%231%20%3F.html"}, {"DH0:\xE9t\xE9/\xFF", "file:///DH0:%C3%A9t%C3%A9/%C3%BF"}};
+    struct Url u, v;
+    char t[1024], n[256];
+    unsigned k;
+    for (k = 0; k < sizeof(noms) / sizeof(noms[0]); k++) {
+        VERIFIER(url_fichier(noms[k].nom, &u) == URL_OK && u.schema == SCHEMA_FICHIER && !u.hote[0]);
+        VERIFIER(url_ecrire(&u, t, sizeof(t)) == (int)strlen(noms[k].adresse) && !strcmp(t, noms[k].adresse));
+        VERIFIER(url_lire(&v, t) == URL_OK && !strcmp(u.chemin, v.chemin));
+        VERIFIER(url_nom_fichier(u.chemin, n, sizeof(n)) == (int)strlen(noms[k].nom) && !strcmp(n, noms[k].nom));
+    }
+    VERIFIER(url_lire(&u, "file:///") == URL_OK && !strcmp(u.chemin, "/") && url_nom_fichier(u.chemin, n, sizeof(n)) == 0);
+    VERIFIER(url_lire(&u, "FILE://localhost/Work:/a//b/./c.html?x=1:2#f") == URL_OK && url_nom_fichier(u.chemin, n, sizeof(n)) > 0 && !strcmp(n, "Work:a/b/c.html"));
+    VERIFIER(url_lire(&u, "file://nas/Work:a") == URL_INVALIDE && url_lire(&u, "file:///usr/lib") == URL_INVALIDE && url_lire(&u, "file:///usr") == URL_INVALIDE);
+    VERIFIER(url_nom_fichier("/Work:/a%2Fb", n, sizeof(n)) == -1 && url_nom_fichier("/Work:/a%00b", n, sizeof(n)) == -1 && url_nom_fichier("/Work:/a:b", n, sizeof(n)) == -1);
+    VERIFIER(url_nom_fichier("/Work:/abcdef", n, 8) == -1 && url_nom_fichier("/Work:/a%zz", n, sizeof(n)) == 9);
+    VERIFIER(resoudre("file:///Work:a/b/c.html", "../d_files/e%20f.css", t) == URL_OK && !strcmp(t, "file:///Work:a/d_files/e%20f.css"));
+    VERIFIER(resoudre("file:///Work:a/b.html", "../../../x.html", t) == URL_OK && !strcmp(t, "file:///Work:x.html"));   /* pas plus haut que le volume */
+    VERIFIER(resoudre("file:///Work:c.html", "d.html#e", t) == URL_OK && !strcmp(t, "file:///Work:d.html"));
+    VERIFIER(resoudre("file:///Work:a/b/c.html?x", "/img/i.png", t) == URL_OK && !strcmp(t, "file:///Work:img/i.png"));
+    VERIFIER(resoudre("file:///Work:a/c.html?x", "?y=1", t) == URL_OK && !strcmp(t, "file:///Work:a/c.html?y=1"));
+    VERIFIER(resoudre("file:///Work:a/c.html", "#z", t) == URL_FRAGMENT && !strcmp(t, "file:///Work:a/c.html"));
+    VERIFIER(resoudre("file:///Work:a/c.html", "https://x.org/y", t) == URL_OK && !strcmp(t, "https://x.org/y"));
+    VERIFIER(resoudre("file:///Work:a/c.html", "file:///DH0:z", t) == URL_OK && !strcmp(t, "file:///DH0:z"));
+    VERIFIER(resoudre("file:///Work:a/c.html", "//x.org/y", t) == URL_SCHEMA && resoudre("file:///Work:a", "javascript:x", t) == URL_SCHEMA);
+    VERIFIER(resoudre("http://a.b/", "file:///Work:a", t) == URL_SCHEMA && resoudre("https://a.b/", " FILE:/Work:a", t) == URL_SCHEMA);   /* PD5 */
+    url_lire(&u, "file:///Work:a");
+    url_lire(&v, "http://a.b/");
+    VERIFIER(url_referent(&u, &v, t, sizeof(t)) == 0 && !t[0] && url_referent(&v, &u, t, sizeof(t)) == 0);
+    for (k = 0; k < 700; k++) t[k] = 'a';                /* trop long : refusé, sans déborder */
+    memcpy(t, "Work:", 5);
+    t[700] = 0;
+    VERIFIER(url_fichier(t, &u) == URL_TROP_LONGUE);
+    for (k = 0; k < 400; k++) t[k] = '\xE9';
+    memcpy(t, "Work:", 5);
+    t[400] = 0;
+    VERIFIER(url_fichier(t, &u) == URL_TROP_LONGUE);
+    VERIFIER(!url_a_chercher("file:///Work:a b.html"));
+}
+
 static void essais_url(void)
 {
     essais_recherche();
+    essais_fichiers();
     struct Url u;
     char t[1024];
     VERIFIER(url_lire(&u, "  http://Exemple.ORG ") == URL_OK && !strcmp(u.hote, "exemple.org") &&

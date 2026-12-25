@@ -22,12 +22,32 @@ Sur Rivage, Caravelle s'installe comme les autres applications et apparaît dans
 ## Ouvrir une page
 
 - **Par l'icône** : Caravelle ouvre sa page d'accueil. Tapez Ctrl-L, puis une adresse, puis Entrée.
+- **Avec les boutons** en haut de la fenêtre : précédent, suivant, recharger (ou arrêter, pendant un chargement), accueil. À côté, le champ d'adresse.
 - **Depuis un Shell** : `Caravelle https://aminet.net/`. Sans `https://`, Caravelle essaie `http://`. Mettez des guillemets autour d'une adresse qui contient un signe « = ».
 
 La page s'affiche pendant qu'elle arrive. La barre d'état, en bas, compte ce qui est reçu, puis donne le code du serveur, la taille et la mémoire prise.
 
 La **première connexion** à un site sécurisé demande du calcul : quelques secondes sur un 68020 à 28 MHz, davantage sur une machine plus lente. Les pages suivantes du même site
 s'ouvrent plus vite.
+
+## Ouvrir une page du disque
+
+Pas besoin de réseau, ni de pile TCP/IP. Trois façons :
+
+- **Ctrl-O**, puis choisissez le fichier.
+- **Tapez son nom** dans le champ d'adresse : `Work:Docs/page.html`. Un tiroir s'ouvre aussi : `Work:Docs` montre ce qu'il contient, et `file:///` montre tous les disques. Le
+  lien « Parcourir les disques » de la page d'accueil y mène.
+- **Depuis un Shell** : `Caravelle Work:Docs/page.html`, ou `Caravelle page.html` depuis son tiroir. Une icône de fichier dont l'outil par défaut est Caravelle marche aussi.
+
+Caravelle montre les pages HTML avec leurs feuilles de styles et leurs images, les images seules et les textes. Pour lire hors ligne une page du web, enregistrez-la sur un PC avec
+Chrome (« Page web, complète ») et copiez le fichier et son tiroir sur l'Amiga. Attention à la longueur des noms : 30 caractères au plus sur un disque FFS ordinaire.
+
+Une page du réseau ne peut ni ouvrir ni lire un fichier de vos disques.
+
+## Signaler un problème
+
+Le lien « À propos de cette machine » de la page d'accueil (ou `about:` dans le champ d'adresse) montre l'écran, la bibliothèque graphique, la mémoire, le rendu choisi et la
+vitesse. Une photo de cette page suffit pour décrire une machine ; Caravelle n'envoie rien. Si l'écran est illisible, `Caravelle INFOS` écrit la même chose dans le Shell.
 
 ## Chercher sur le web
 
@@ -47,6 +67,7 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | Action | Effet |
 |---|---|
 | Ctrl-L | aller dans la barre d'adresse |
+| Ctrl-O | ouvrir une page, une image ou un texte d'un disque |
 | Flèches haut et bas ; Maj + flèches, ou barre d'espace | une ligne ; une page |
 | Flèches gauche et droite | sur le côté, quand la page est plus large que la fenêtre |
 | Clic sur un lien, ou Tab jusqu'à lui puis Entrée | l'ouvrir |
@@ -57,11 +78,11 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | C | passer des couleurs de la page à celles du bureau, et retour |
 | Échap | arrêter le chargement ; sans chargement, quitter |
 
-Sur le bureau Rivage s'ajoute une barre d'outils : précédent, suivant, recharger ou arrêter, accueil.
+Un bouton à plat, sans relief, n'a rien à faire pour l'instant : « précédent » au début, par exemple.
 
-## Sur le Workbench et sur Rivage Classic ou Studio
+## Sur un écran de 256 couleurs ou moins
 
-Caravelle emploie ici son **moteur en flux** : il affiche la page à mesure qu'elle arrive, et la simplifie.
+C'est le cas du Workbench en AGA, de Rivage Classic et de Rivage Studio. Caravelle emploie ici son **moteur en flux** : il affiche la page à mesure qu'elle arrive, et la simplifie.
 
 - **Texte** : une police livrée avec le programme, CaravelleA, en trois tailles. Le petit texte est à la taille normale, car il serait illisible.
 - **Couleurs** : celles de la page, tant que l'écran a des couleurs libres ; sinon, la plus proche. Un écran de 256 couleurs change beaucoup le résultat ; sur 16 couleurs, un gris
@@ -71,10 +92,13 @@ Caravelle emploie ici son **moteur en flux** : il affiche la page à mesure qu'e
   déborde, et la page défile sur le côté.
 - **Positions absolues, ombres, coins arrondis, polices du site** : non.
 
-## Sur Rivage Horizon
+## Sur l'écran d'une carte graphique
 
-Horizon est le bureau en couleurs vraies de Rivage, sur Picasso96. Caravelle y emploie son **moteur en arbre**, qui suit Chrome au pixel près sur la plupart des pages sans
-JavaScript.
+Sur un écran de 16 bits ou plus géré par Picasso96 ou CyberGraphX (PiStorm, THEA1200, carte RTG, bureau Rivage Horizon), Caravelle emploie son **moteur en arbre**, qui suit Chrome au
+pixel près sur la plupart des pages sans JavaScript. Rien à régler : choisissez un tel mode dans les préférences ScreenMode du Workbench, puis relancez Caravelle.
+
+Il faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et 10 Mio en 1920 × 1080 ; avec moins, Caravelle revient d'elle-même au rendu simplifié. Une machine lente affichera la page
+avec beaucoup de patience.
 
 - **Mise en page** : blocs, flottants, positions, colonnes, `flex`, grilles, tableaux, listes, contenus ajoutés par les styles, compteurs, variables, `calc()`, `@media`,
   `@supports`, `@layer`.
@@ -88,7 +112,7 @@ JavaScript.
 - **JavaScript** : les menus qui s'ouvrent, les contenus chargés après coup et les carrousels manquent. Un site construit entièrement ainsi reste vide.
 - **Formulaires** : envoyés en GET seulement. Un formulaire en POST, une connexion à un forum par exemple, ne part pas, et la barre d'état le dit. Les cases à cocher et les menus
   déroulants sont dessinés, mais ne changent pas.
-- **Images** : JPEG, PNG, GIF (la première image d'une animation) et WebP, jusqu'à 1 Mio par fichier, 4 Mio sur Horizon. Pas d'AVIF.
+- **Images** : JPEG, PNG, GIF (la première image d'une animation) et WebP, jusqu'à 1 Mio par fichier, 4 Mio sur une carte graphique. Pas d'AVIF.
 - **Cookies** : gardés en mémoire jusqu'à la fermeture du programme, jamais écrits sur le disque.
 - **Redirections** : cinq de suite au plus.
 - **Page très grosse** : au-delà de 1 Mio de mémoire, la page est coupée, et la barre d'état l'indique.

@@ -137,10 +137,10 @@ static int essayer(struct Https *t, const char *hote, int port, int tout, const 
     unsigned char graine[32];
     if (!hasard(graine) || !connecter(&t->lien, hote, port)) return -1;
     br_ssl_client_init_full(&t->client, &t->certificats, autorites, nb_autorites);
-    br_x509_minimal_set_ecdsa(&t->certificats, br_ec_get_default(), sigmemo_ecdsa);    /* 25 s par signature P-384 avec BearSSL seul, 1 s ainsi, à 28 MHz */
+    br_x509_minimal_set_ecdsa(&t->certificats, br_ec_get_default(), sigmemo_ecdsa);    /* 35 s par signature P-384 avec BearSSL seul, 2 s ainsi, à 28 MHz */
     br_x509_minimal_set_rsa(&t->certificats, sigmemo_rsa);
     br_ssl_engine_set_ecdsa(moteur, echange);
-    if (!tout) {                                         /* un échange P-384 prend 18 s à 28 MHz ; X25519, une seconde */
+    if (!tout) {                                         /* un échange P-384 prend 35 s à 28 MHz ; X25519, 2 s */
         t->courbes = *br_ec_get_default();
         t->courbes.supported_curves &= (uint32_t)1 << BR_EC_secp256r1 | (uint32_t)1 << BR_EC_curve25519;
         br_ssl_engine_set_ec(moteur, &t->courbes);

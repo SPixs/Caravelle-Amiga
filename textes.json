@@ -181,6 +181,151 @@
       "id": 37,
       "en": "Search the web",
       "fr": "Chercher sur le web"
+    },
+    "ABSENT": {
+      "id": 38,
+      "en": "No file, drawer or disk of that name",
+      "fr": "Pas de fichier, de tiroir ni de disque de ce nom"
+    },
+    "ILLISIBLE": {
+      "id": 39,
+      "en": "This file is not a page, a picture or a text",
+      "fr": "Ce fichier n'est ni une page, ni une image, ni un texte"
+    },
+    "DISQUES": {
+      "id": 40,
+      "en": "Browse the disks of this Amiga",
+      "fr": "Parcourir les disques de cet Amiga"
+    },
+    "AIDE_DISQUE": {
+      "id": 41,
+      "en": "Ctrl-O opens a page, a picture or a text from a disk. Its name can also be typed in the address field: Work:Docs/page.html.",
+      "fr": "Ctrl-O ouvre une page, une image ou un texte d'un disque. Son nom peut aussi se taper dans le champ d'adresse : Work:Docs/page.html."
+    },
+    "OUVRIR": {
+      "id": 42,
+      "en": "Open a page from a disk",
+      "fr": "Ouvrir une page d'un disque"
+    },
+    "A_PROPOS": {
+      "id": 43,
+      "en": "About this machine",
+      "fr": "À propos de cette machine"
+    },
+    "A_PROPOS_AIDE": {
+      "id": 44,
+      "en": "Nothing is sent: a photo of this page is enough to describe a test.",
+      "fr": "Rien n'est envoyé : une photo de cette page suffit pour décrire un essai."
+    },
+    "PROCESSEUR": {
+      "id": 45,
+      "en": "Processor",
+      "fr": "Processeur"
+    },
+    "SANS_FPU": {
+      "id": 46,
+      "en": "no FPU",
+      "fr": "sans FPU"
+    },
+    "SYSTEME": {
+      "id": 47,
+      "en": "System",
+      "fr": "Système"
+    },
+    "MEMOIRE_LIBRE": {
+      "id": 48,
+      "en": "Memory, free / total",
+      "fr": "Mémoire, libre / totale"
+    },
+    "ECRAN": {
+      "id": 49,
+      "en": "Screen",
+      "fr": "Écran"
+    },
+    "GRAPHIQUE": {
+      "id": 50,
+      "en": "Graphics",
+      "fr": "Graphisme"
+    },
+    "PUCES_AMIGA": {
+      "id": 51,
+      "en": "screen of the Amiga chips",
+      "fr": "écran des puces de l'Amiga"
+    },
+    "RENDU": {
+      "id": 52,
+      "en": "Rendering",
+      "fr": "Rendu"
+    },
+    "RENDU_FIDELE": {
+      "id": 53,
+      "en": "faithful",
+      "fr": "fidèle"
+    },
+    "RENDU_PLANS": {
+      "id": 54,
+      "en": "simplified: a screen of 256 colours or fewer",
+      "fr": "simplifié : un écran de 256 couleurs ou moins"
+    },
+    "RENDU_BIBLIOTHEQUE": {
+      "id": 55,
+      "en": "simplified: neither Picasso96 nor CyberGraphX",
+      "fr": "simplifié : ni Picasso96 ni CyberGraphX"
+    },
+    "RENDU_MEMOIRE": {
+      "id": 56,
+      "en": "simplified: not enough free memory",
+      "fr": "simplifié : pas assez de mémoire libre"
+    },
+    "RENDU_POLICES": {
+      "id": 57,
+      "en": "simplified: Caravelle's Fonts drawer is missing",
+      "fr": "simplifié : le tiroir Fonts de Caravelle manque"
+    },
+    "VITESSE": {
+      "id": 58,
+      "en": "Speed",
+      "fr": "Vitesse"
+    },
+    "CALCUL": {
+      "id": 59,
+      "en": "computing",
+      "fr": "calcul"
+    },
+    "COPIE": {
+      "id": 60,
+      "en": "copy of the window to the screen",
+      "fr": "copie de la fenêtre à l'écran"
+    },
+    "RESEAU_NOM": {
+      "id": 61,
+      "en": "Network",
+      "fr": "Réseau"
+    },
+    "ABSENTE": {
+      "id": 62,
+      "en": "missing",
+      "fr": "absente"
+    },
+    "HORLOGE_NOM": {
+      "id": 63,
+      "en": "Clock",
+      "fr": "Horloge"
+    },
+    "ROUGE": {
+      "id": 64,
+      "en": "red",
+      "fr": "rouge"
+    },
+    "VERT": {
+      "id": 65,
+      "en": "green",
+      "fr": "vert"
+    },
+    "BLEU": {
+      "id": 66,
+      "en": "blue",
+      "fr": "bleu"
     }
   }
 }

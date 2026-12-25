@@ -30,7 +30,7 @@ static int nettoyer(const char *t, char *sortie, int taille)
 }
 
 /* Retire les segments « . » et « .. » de la partie chemin (avant « ? »), sur place. */
-static void normaliser(char *chemin)
+static void normaliser(char *chemin, int garde)            /* garde : les premiers segments que « .. » ne retire pas (le volume d'un fichier) */
 {
     char resultat[URL_CHEMIN];
     short debuts[64];                          /* début de chaque segment gardé, pour remonter avec « .. » */
@@ -45,7 +45,7 @@ static void normaliser(char *chemin)
         if (l == 1 && seg[0] == '.') {
             if (dernier) resultat[n++] = '/';
         } else if (l == 2 && seg[0] == '.' && seg[1] == '.') {
-            if (nb) n = debuts[--nb];
+            if (nb > garde) n = debuts[--nb];
             if (dernier) resultat[n++] = '/';
         } else {
             if (n + 1 + l >= URL_CHEMIN - 1) break;
@@ -130,8 +130,96 @@ static int lire_complete(struct Url *u, const char *t)
     for (p = fin; *p && *p != '#'; p++)
         if (!ajouter(u->chemin, &n, (unsigned char)*p)) return URL_TROP_LONGUE;
     u->chemin[n] = 0;
-    normaliser(u->chemin);
+    normaliser(u->chemin, 0);
     return URL_OK;
+}
+
+/* « file:///Work:Docs/page.html », « file://localhost/… » ou « file:/… », déjà nettoyée. */
+static int lire_fichier(struct Url *u, const char *t)
+{
+    int n = 0, volume = 0;
+    t += 5;
+    if (t[0] == '/' && t[1] == '/') {
+        t += 2;
+        if (commence(t, "localhost/")) t += 9;
+        if (*t != '/') return URL_INVALIDE;              /* le disque d'une autre machine */
+    }
+    u->schema = SCHEMA_FICHIER;
+    u->hote[0] = 0;
+    u->port = 0;
+    u->chemin[n++] = '/';
+    while (*t == '/') t++;
+    for (; *t && *t != '#'; t++) {
+        if (!ajouter(u->chemin, &n, (unsigned char)*t)) return URL_TROP_LONGUE;
+        if (*t == '?') volume = 1;                       /* plus de volume à trouver */
+        if (*t == ':' && !volume) {
+            volume = 1;
+            if (!ajouter(u->chemin, &n, '/')) return URL_TROP_LONGUE;
+            while (t[1] == '/') t++;
+        } else if (*t == '/' && !volume) {
+            return URL_INVALIDE;                         /* « file:///usr/x » : pas de volume */
+        }
+    }
+    u->chemin[n] = 0;
+    if (n > 1 && !volume) return URL_INVALIDE;
+    normaliser(u->chemin, 1);
+    return URL_OK;
+}
+
+int url_fichier(const char *nom, struct Url *u)
+{
+    static const char hexa[] = "0123456789ABCDEF";
+    char t[3 * URL_CHEMIN];
+    const char *p = "file:///";
+    int n = 0;
+    while (*p) t[n++] = *p++;
+    for (; *nom; nom++) {
+        char c = *nom;
+        if (n + 4 > (int)sizeof(t)) return URL_TROP_LONGUE;
+        if (c == '%' || c == '#' || c == '?') {          /* des caractères comme les autres dans un nom */
+            t[n++] = '%';
+            t[n++] = hexa[c >> 4];
+            t[n++] = hexa[c & 15];
+        } else {
+            t[n++] = c;
+        }
+    }
+    t[n] = 0;
+    return lire_fichier(u, t);
+}
+
+static int chiffre_hexa(char c)
+{
+    c = minuscule(c);
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+int url_nom_fichier(const char *chemin, char *nom, int taille)
+{
+    int n = 0, volume = 0;
+    while (*chemin && *chemin != '?') {
+        unsigned char c = (unsigned char)*chemin++;
+        if (c == '/' && (!n || nom[n - 1] == '/' || nom[n - 1] == ':')) continue;   /* « // » remonterait d'un tiroir */
+        if (c == '%' && chiffre_hexa(chemin[0]) >= 0 && chiffre_hexa(chemin[1]) >= 0) {
+            c = (unsigned char)(chiffre_hexa(chemin[0]) << 4 | chiffre_hexa(chemin[1]));
+            chemin += 2;
+            if ((c == 0xC2 || c == 0xC3) && chemin[0] == '%' && chiffre_hexa(chemin[1]) >= 8 && chiffre_hexa(chemin[1]) < 12 && chiffre_hexa(chemin[2]) >= 0) {
+                c = (unsigned char)((c & 3) << 6 | (chiffre_hexa(chemin[1]) & 3) << 4 | chiffre_hexa(chemin[2]));   /* UTF-8 vers Latin-1 */
+                chemin += 3;
+            }
+            if (!c || c == '/') return -1;               /* un nom AmigaDOS n'en a pas */
+        }
+        if (c == ':') {
+            if (volume) return -1;
+            volume = 1;
+        }
+        if (n >= taille - 1) return -1;
+        nom[n++] = (char)c;
+    }
+    while (n && nom[n - 1] == '/') n--;
+    if (n >= taille || (n && !volume)) return -1;
+    nom[n] = 0;
+    return n;
 }
 
 /* « lettres: » au début, avant tout « / », « ? » ou « # » */
@@ -148,6 +236,7 @@ int url_lire(struct Url *u, const char *texte)
 {
     char t[TAMPON];
     if (nettoyer(texte, t, TAMPON) <= 0) return URL_INVALIDE;
+    if (commence(t, "file:")) return lire_fichier(u, t);
     if (a_un_schema(t) && (commence(t, "http:") || commence(t, "https:"))) return lire_complete(u, t);
     if (a_un_schema(t)) {
         /* « localhost:8080/x » n'a pas de schéma : ce qui suit les deux-points est un port */
@@ -173,7 +262,21 @@ int url_resoudre(const struct Url *base, const char *ref, struct Url *u)
         *u = *base;
         return URL_FRAGMENT;
     }
+    if (commence(t, "file:")) return base->schema == SCHEMA_FICHIER ? lire_fichier(u, t) : URL_SCHEMA;   /* PD5 (S167) */
     if (a_un_schema(t)) return lire_complete(u, t);
+    if (base->schema == SCHEMA_FICHIER) {
+        int n = 0, i, dernier = 0;
+        if (t[0] == '/' && t[1] == '/') return URL_SCHEMA;   /* comme Chrome : le disque d'une autre machine */
+        *u = *base;
+        for (i = 0; u->chemin[i] && u->chemin[i] != '?'; i++) if (u->chemin[i] == '/') dernier = i;
+        if (t[0] == '?') n = i;
+        else if (t[0] != '/') n = dernier + 1;
+        else for (n = 1; u->chemin[n] && u->chemin[n] != '/'; n++) {}   /* la racine : celle du volume */
+        for (i = 0; t[i] && t[i] != '#'; i++) if (!ajouter(u->chemin, &n, (unsigned char)t[i])) return URL_TROP_LONGUE;
+        u->chemin[n] = 0;
+        normaliser(u->chemin, 1);
+        return URL_OK;
+    }
     char complete[TAMPON + URL_HOTE + URL_CHEMIN + 16];
     int k = 0, i;
     if (t[0] == '/' && t[1] == '/') {
@@ -206,8 +309,8 @@ int url_resoudre(const struct Url *base, const char *ref, struct Url *u)
 
 int url_ecrire(const struct Url *u, char *sortie, int taille)
 {
-    const char *s = u->schema == SCHEMA_HTTPS ? "https://" : "http://";
-    int n = 0, i;
+    const char *s = u->schema == SCHEMA_FICHIER ? "file://" : u->schema == SCHEMA_HTTPS ? "https://" : "http://";
+    int n = 0, i, volume = u->schema == SCHEMA_FICHIER;
     char port[8];
     int np = 0;
     if (u->port) {
@@ -221,7 +324,14 @@ int url_ecrire(const struct Url *u, char *sortie, int taille)
     for (i = 0; s[i]; i++) { if (n >= taille - 1) return -1; sortie[n++] = s[i]; }
     for (i = 0; u->hote[i]; i++) { if (n >= taille - 1) return -1; sortie[n++] = u->hote[i]; }
     for (i = 0; i < np; i++) { if (n >= taille - 1) return -1; sortie[n++] = port[i]; }
-    for (i = 0; u->chemin[i]; i++) { if (n >= taille - 1) return -1; sortie[n++] = u->chemin[i]; }
+    for (i = 0; u->chemin[i]; i++) {
+        if (volume && i && u->chemin[i] == '/' && u->chemin[i - 1] == ':') {   /* « Work:Docs » */
+            volume = 0;
+            continue;
+        }
+        if (n >= taille - 1) return -1;
+        sortie[n++] = u->chemin[i];
+    }
     sortie[n] = 0;
     return n;
 }
@@ -267,6 +377,7 @@ int url_referent(const struct Url *page, const struct Url *cible, char *sortie, 
     struct Url o;
     int i, n;
     if (taille > 0) sortie[0] = 0;
+    if (page->schema == SCHEMA_FICHIER || cible->schema == SCHEMA_FICHIER) return 0;
     if (page->schema == SCHEMA_HTTPS && cible->schema != SCHEMA_HTTPS) return 0;
     for (i = 0; page->hote[i] && page->hote[i] == cible->hote[i]; i++) {}
     if (page->schema == cible->schema && page->port == cible->port && page->hote[i] == cible->hote[i]) {

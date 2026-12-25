@@ -23,6 +23,8 @@
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 #include <proto/gadtools.h>
+#include <proto/asl.h>
+#include <workbench/startup.h>
 #include "alea.h"
 #include "ancres.h"
 #include "application.h"
@@ -37,7 +39,9 @@
 #include "ressources.h"
 #include "rivagehttp.h"
 #include "url.h"
+#include "machine.h"
 #include "mesure.h"
+#include "rvb.h"
 #include "piege.h"
 #include "vue.h"
 
@@ -45,6 +49,7 @@ struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *GadToolsBase;          /* la barre d'adresse ; sans elle Caravelle marche quand même */
 struct Library *DiskfontBase;          /* l'option POLICE (S29) ; sans elle, la police de l'écran */
+struct Library *AslBase;               /* Ctrl-O (S167), ouverte au premier besoin */
 struct Library *LayersBase;            /* la ligne coupée au bas de la vue (S48) ; sans elle, pas dessinée */
 extern struct WBStartup *_WBenchMsg;   /* libnix : le message du Workbench, ou NULL depuis le Shell */
 
@@ -123,7 +128,7 @@ struct Navigateur {
     int sortie_faite, nb_sorties;
     char etat[200];
     unsigned etat_sans_touche;     /* longueur de etat avant « touche I pour charger les images », 0 sans */
-    char html[1536];                /* les pages internes */
+    char html[5120];                /* les pages internes */
     struct Ancres ancres;           /* chargées au premier lien HTTPS */
     const char *fichier_ancres;
     /* Les images de la page (S21) : une à la fois, quand la page est arrivée. */
@@ -234,7 +239,7 @@ struct Navigateur {
 /* Les octets d'une image décodée : un stylo par pixel en rangées de WritePixelArray8, ou trois sur Horizon (S81). */
 static ULONG octets_image(const struct Navigateur *n, int largeur, int hauteur)
 {
-    return (n->vue.horizon ? (ULONG)IMAGE_RANGEE_RVB(largeur) : (ULONG)IMAGE_RANGEE(largeur)) * (ULONG)hauteur;
+    return (n->vue.rvb ? (ULONG)IMAGE_RANGEE_RVB(largeur) : (ULONG)IMAGE_RANGEE(largeur)) * (ULONG)hauteur;
 }
 
 static void *cache_allouer(void *ctx, unsigned long n)
@@ -403,7 +408,7 @@ static int sur_ce_fond(const struct Navigateur *n, unsigned numero, const UBYTE 
     const struct ImagePage *im = page_image(n->page, numero);
     const UBYTE *cle;
     UBYTE f[3];
-    if (!n->vue.horizon || !im || !pixels || im->sur) return 1;
+    if (!n->vue.rvb || !im || !pixels || im->sur) return 1;
     cle = pixels + octets_image(n, im->largeur, im->hauteur);
     if (cle[0] != 2) return 1;
     vue_fond_image(&n->vue, n->page, numero, f);
@@ -523,7 +528,7 @@ static int chargeur_image_pret(struct Navigateur *n, const struct Url *u)
         vue_palette_images(&n->vue, n->palette);
     }
     n->image_ch->palette = n->palette;
-    n->image_ch->img_rvb = (UBYTE)(n->vue.horizon != 0);   /* Horizon : couleurs vraies, sans trame (S81) */
+    n->image_ch->img_rvb = (UBYTE)(n->vue.rvb != 0);   /* Horizon : couleurs vraies, sans trame (S81) */
     if (!n->a_url || !url_referent(&n->url, u, n->image_ch->referent, sizeof(n->image_ch->referent)))
         n->image_ch->referent[0] = 0;                    /* RC2 : le Referer, comme les navigateurs */
     vue_fond_image(&n->vue, n->page, 0, n->image_ch->img_fond);
@@ -1199,10 +1204,108 @@ static void accueil(struct Navigateur *n)
     ajouter_echappe(n->html, sizeof(n->html), TEXTE(CHERCHER));
     ajouter(n->html, sizeof(n->html), "</button></p></form><p>");
     ajouter_echappe(n->html, sizeof(n->html), TEXTE(AIDE));
+    ajouter(n->html, sizeof(n->html), "</p><p><a href=\"file:///\">");   /* S167 */
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(DISQUES));
+    ajouter(n->html, sizeof(n->html), "</a></p><p>");
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(AIDE_DISQUE));
+    ajouter(n->html, sizeof(n->html), "</p><p><a href=\"about:\">");   /* S168 */
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(A_PROPOS));
+    ajouter(n->html, sizeof(n->html), "</a></p>");
+    n->a_url = 0;
+    page_interne(n);
+    vue_securite(&n->vue, 0);
+    etat(n, TEXTE(PRET));
+}
+
+/* --- la page « À propos de cette machine » (S168) --- */
+
+static void attendre_fin(struct Navigateur *n);
+static void refresh_annuler(struct Navigateur *n);
+static void empiler(char pile[][ADRESSE], int *nb, const char *adresse);
+
+static int est_a_propos(const char *t)                   /* « about: », et ce qui suit */
+{
+    static const char mot[] = "about:";
+    int k;
+    while (*t == ' ') t++;
+    for (k = 0; mot[k]; k++) if ((t[k] | 32) != (mot[k] | 32)) return 0;
+    return 1;
+}
+
+static const char *rendu(const struct Navigateur *n)
+{
+    if (n->page->moteur) return TEXTE(RENDU_FIDELE);
+    if (n->vue.rvb) return n->gabarit.lisse ? TEXTE(RENDU_MEMOIRE) : TEXTE(RENDU_POLICES);
+    return rvb_raison() == RVB_PLANS ? TEXTE(RENDU_PLANS) : rvb_raison() == RVB_MEMOIRE ? TEXTE(RENDU_MEMOIRE) : TEXTE(RENDU_BIBLIOTHEQUE);
+}
+
+static void ligne_page(void *ctx, const char *nom, const char *valeur)
+{
+    struct Navigateur *n = ctx;
+    ajouter(n->html, sizeof(n->html), "<tr><td><b>");
+    ajouter_echappe(n->html, sizeof(n->html), nom);
+    ajouter(n->html, sizeof(n->html), "</b></td><td>");
+    ajouter_echappe(n->html, sizeof(n->html), valeur);
+    ajouter(n->html, sizeof(n->html), "</td></tr>");
+}
+
+static void ligne_shell(void *ctx, const char *nom, const char *valeur)
+{
+    (void)ctx;
+    PutStr((CONST_STRPTR)nom);
+    PutStr((CONST_STRPTR)" : ");
+    PutStr((CONST_STRPTR)valeur);
+    PutStr((CONST_STRPTR)"\n");
+}
+
+static void decrire_machine(struct Navigateur *n, void (*ligne)(void *, const char *, const char *))
+{
+    struct Machine m = {0};
+    m.fenetre = n->vue.fenetre;
+    m.horloge = n->minuterie_ouverte ? n->minuterie->tr_node.io_Device : NULL;
+    m.rendu = rendu(n);
+    m.copier = n->vue.rvb ? vue_copier : NULL;
+    m.copie = &n->vue;
+    m.ligne = ligne;
+    m.ctx = n;
+    ligne(n, "Caravelle", CARAVELLE_VERSION);
+    machine_decrire(&m);
+}
+
+static void a_propos(struct Navigateur *n)
+{
+    const char *couleurs[3] = {TEXTE(ROUGE), TEXTE(VERT), TEXTE(BLEU)};
+    static const char *const codes[3] = {"ff0000", "00ff00", "0000ff"};
+    char actuelle[ADRESSE];
+    int k;
+    attendre_fin(n);
+    refresh_annuler(n);
+    if (n->a_url && url_ecrire(&n->url, actuelle, ADRESSE) > 0) {
+        empiler(n->histoire, &n->nb_histoire, actuelle);
+        n->nb_suivantes = 0;
+    }
+    n->html[0] = 0;
+    ajouter(n->html, sizeof(n->html), "<meta charset=iso-8859-1><title>");
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(A_PROPOS));
+    ajouter(n->html, sizeof(n->html), "</title><h1>");
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(A_PROPOS));
+    ajouter(n->html, sizeof(n->html), "</h1><table cellpadding=3>");
+    decrire_machine(n, ligne_page);
+    ajouter(n->html, sizeof(n->html), "</table><p><table cellpadding=8><tr>");
+    for (k = 0; k < 3; k++) {
+        ajouter(n->html, sizeof(n->html), "<td width=80 bgcolor=#");
+        ajouter(n->html, sizeof(n->html), codes[k]);
+        ajouter(n->html, sizeof(n->html), ">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</td><td>");
+        ajouter_echappe(n->html, sizeof(n->html), couleurs[k]);
+        ajouter(n->html, sizeof(n->html), "</td>");
+    }
+    ajouter(n->html, sizeof(n->html), "</tr></table><p>");
+    ajouter_echappe(n->html, sizeof(n->html), TEXTE(A_PROPOS_AIDE));
     ajouter(n->html, sizeof(n->html), "</p>");
     n->a_url = 0;
     page_interne(n);
     vue_securite(&n->vue, 0);
+    vue_adresse(&n->vue, "about:");
     etat(n, TEXTE(PRET));
 }
 
@@ -1210,6 +1313,8 @@ static const char *raison(LONG statut)
 {
     switch (statut) {
     case CHARGEUR_SANS_BIBLIOTHEQUE: return TEXTE(BIBLIOTHEQUE);
+    case CHARGEUR_ABSENT: return TEXTE(ABSENT);
+    case CHARGEUR_ILLISIBLE: return TEXTE(ILLISIBLE);
     case RH_MEMORY: return TEXTE(MEMOIRE);
     case RH_STACK: return TEXTE(RESEAU);
     case RH_DNS: return TEXTE(DNS);
@@ -1230,7 +1335,11 @@ static void page_erreur(struct Navigateur *n, const char *pourquoi)
     ajouter(n->html, sizeof(n->html), "</title><h1>");
     ajouter_echappe(n->html, sizeof(n->html), TEXTE(ERREUR));
     ajouter(n->html, sizeof(n->html), "</h1><p>");
-    ajouter_echappe(n->html, sizeof(n->html), n->url.hote);
+    {
+        char nom[URL_CHEMIN];
+        int fichier = n->url.schema == SCHEMA_FICHIER && url_nom_fichier(n->url.chemin, nom, sizeof(nom)) > 0;
+        ajouter_echappe(n->html, sizeof(n->html), fichier ? nom : n->url.hote);
+    }
     ajouter(n->html, sizeof(n->html), "</p><p>");
     ajouter_echappe(n->html, sizeof(n->html), pourquoi);
     ajouter(n->html, sizeof(n->html), "</p>");
@@ -1480,9 +1589,13 @@ static void aller(struct Navigateur *n, const struct Url *u, int memoriser)
     vue_titre(&n->vue, adresse);
     vue_adresse(&n->vue, adresse);
     n->etat[0] = 0;
-    ajouter(n->etat, sizeof(n->etat), TEXTE(CONNEXION));
-    ajouter(n->etat, sizeof(n->etat), " ");
-    ajouter(n->etat, sizeof(n->etat), u->hote);
+    if (u->schema == SCHEMA_FICHIER) {
+        ajouter(n->etat, sizeof(n->etat), TEXTE(CHARGEMENT));
+    } else {
+        ajouter(n->etat, sizeof(n->etat), TEXTE(CONNEXION));
+        ajouter(n->etat, sizeof(n->etat), " ");
+        ajouter(n->etat, sizeof(n->etat), u->hote);
+    }
     ajouter(n->etat, sizeof(n->etat), "...");
     vue_etat(&n->vue, n->etat);
     if (chargeur_lancer(n->chargement, n->port, u)) n->en_cours = 1;
@@ -1496,10 +1609,12 @@ static void etat_page(struct Navigateur *n)
     n->etat[0] = 0;
     ajouter(n->etat, sizeof(n->etat), c->annuler ? TEXTE(ARRETE) : TEXTE(TERMINE));
     ajouter(n->etat, sizeof(n->etat), " - ");
-    ajouter(n->etat, sizeof(n->etat), TEXTE(CODE_HTTP));
-    ajouter(n->etat, sizeof(n->etat), " ");
-    ajouter_nombre(n->etat, sizeof(n->etat), (ULONG)c->statut);
-    ajouter(n->etat, sizeof(n->etat), " - ");
+    if (c->schema != SCHEMA_FICHIER) {
+        ajouter(n->etat, sizeof(n->etat), TEXTE(CODE_HTTP));
+        ajouter(n->etat, sizeof(n->etat), " ");
+        ajouter_nombre(n->etat, sizeof(n->etat), (ULONG)c->statut);
+        ajouter(n->etat, sizeof(n->etat), " - ");
+    }
     ajouter_nombre(n->etat, sizeof(n->etat), (c->octets + 1023) / 1024);
     ajouter(n->etat, sizeof(n->etat), " ");
     ajouter(n->etat, sizeof(n->etat), TEXTE(KIO));
@@ -1845,7 +1960,7 @@ static void taille_demander(struct Navigateur *n)
         n->image_ch->attr_hauteur = t->attr_hauteur;
         n->image_ch->img_max = (WORD)n->gabarit.largeur;
         n->image_ch->img_petite = PETITE;
-        n->image_ch->img_fonds = (UBYTE)(n->vue.horizon && n->page->nb_fonds_images);   /* RF81 */
+        n->image_ch->img_fonds = (UBYTE)(n->vue.rvb && n->page->nb_fonds_images);   /* RF81 */
         n->image_ch->img_hp = (WORD)hp;
         if (!chargeur_lancer(n->image_ch, n->port, &u)) {
             t->largeur = -1;
@@ -2656,7 +2771,11 @@ static void suivre_lien(struct Navigateur *n, unsigned numero)
         soumettre(n, 0, href);
         return;
     }
-    if (!n->a_url) return;
+    if (!n->a_url) {                                     /* la page d'accueil : son lien vers les disques (S167) */
+        if (est_a_propos(href)) a_propos(n);
+        else if (url_lire(&u, href) == URL_OK) naviguer(n, &u);
+        return;
+    }
     if (memes(href, PAGE_MENU)) {
         menus_basculer(n);
         return;
@@ -2691,12 +2810,86 @@ static void parcourir(struct Navigateur *n, int vers)
     aller(n, &u, 0);
 }
 
+/* --- les pages du disque (S167) --- */
+
+/* L'adresse du fichier ou du tiroir de ce nom, s'il existe ; dans : le tiroir d'où il est nommé, 0 pour le courant. Aucune requête « Insérez le volume ». */
+static int fichier_nomme(const char *nom, BPTR dans, struct Url *u)
+{
+    struct Process *moi = (struct Process *)FindTask(NULL);
+    APTR fenetre = moi->pr_WindowPtr;
+    char complet[URL_CHEMIN];
+    BPTR verrou, avant = 0;
+    int trouve = 0;
+    moi->pr_WindowPtr = (APTR)-1;
+    if (dans) avant = CurrentDir(dans);
+    if ((verrou = Lock((CONST_STRPTR)nom, ACCESS_READ))) {
+        trouve = NameFromLock(verrou, (STRPTR)complet, sizeof(complet)) && url_fichier(complet, u) == URL_OK;
+        UnLock(verrou);
+    }
+    if (dans) CurrentDir(avant);
+    moi->pr_WindowPtr = fenetre;
+    return trouve;
+}
+
+/* « Work:Docs/page.html » : un nom AmigaDOS plutôt qu'une adresse (« nas:8080 », « http://… ») : 1, et l'adresse du fichier, même s'il n'existe pas (la
+   page le dira) ; un nom à espaces doit exister, sinon ce sont des mots à chercher. */
+static int nom_amigados(const char *t, struct Url *u)
+{
+    int k, espace = 0;
+    char nom[URL_CHEMIN];
+    while (*t == ' ') t++;
+    for (k = 0; t[k] && k < (int)sizeof(nom) - 1; k++) {
+        nom[k] = t[k];
+        espace |= t[k] == ' ';
+    }
+    while (k && nom[k - 1] == ' ') k--;
+    nom[k] = 0;
+    for (k = 0; nom[k] && nom[k] != ':' && nom[k] != '/'; k++) {}
+    if (!k || nom[k] != ':' || nom[k + 1] == '/' || (nom[k + 1] >= '0' && nom[k + 1] <= '9')) return 0;
+    if (k == 4 && (nom[0] | 32) == 'f' && (nom[1] | 32) == 'i' && (nom[2] | 32) == 'l' && (nom[3] | 32) == 'e') return 0;   /* « file: » */
+    if (fichier_nomme(nom, 0, u)) return 1;
+    return !espace && url_fichier(nom, u) == URL_OK;
+}
+
+/* Ctrl-O : le sélecteur d'asl.library ; sans elle, la liste des volumes. */
+static void ouvrir_fichier(struct Navigateur *n)
+{
+    static char tiroir[URL_CHEMIN];
+    struct Url u;
+    struct FileRequester *q;
+    struct Screen *s;
+    LONG l, h;
+    if (!AslBase) AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 39);   /* rendue en quittant */
+    if (!AslBase) {
+        if (url_lire(&u, "file:///") == URL_OK) naviguer(n, &u);
+        return;
+    }
+    s = n->vue.fenetre->WScreen;                         /* au milieu de l'écran, assez grand pour s'y retrouver */
+    l = s->Width / 3 < 320 ? 320 : s->Width / 3;
+    h = s->Height * 2 / 3;
+    q = AllocAslRequestTags(ASL_FileRequest, ASLFR_Window, (ULONG)n->vue.fenetre, ASLFR_SleepWindow, TRUE, ASLFR_TitleText, (ULONG)TEXTE(OUVRIR),
+                            ASLFR_InitialLeftEdge, (s->Width - l) / 2, ASLFR_InitialTopEdge, (s->Height - h) / 2, ASLFR_InitialWidth, l, ASLFR_InitialHeight, h,
+                            ASLFR_RejectIcons, TRUE, ASLFR_InitialDrawer, (ULONG)tiroir, TAG_END);
+    if (!q) return;
+    if (AslRequest(q, NULL)) {
+        char nom[URL_CHEMIN];
+        int k;
+        for (k = 0; q->fr_Drawer[k] && k < (int)sizeof(nom) - 1; k++) nom[k] = tiroir[k] = q->fr_Drawer[k];
+        nom[k] = tiroir[k] = 0;
+        if (AddPart((STRPTR)nom, q->fr_File, sizeof(nom)) && nom[0] && fichier_nomme(nom, 0, &u)) naviguer(n, &u);
+        else etat(n, TEXTE(ABSENT));
+    }
+    FreeAslRequest(q);
+}
+
 /* L'adresse tapée dans la barre d'adresse (I1), GadTools ou Rivage UI. */
 static void adresse_tapee(struct Navigateur *n)
 {
     struct Url u;
     const char *tape = vue_texte_adresse(&n->vue);
-    if (url_a_chercher(tape)) chercher(n, tape);
+    if (est_a_propos(tape)) a_propos(n);
+    else if (nom_amigados(tape, &u)) naviguer(n, &u);
+    else if (url_a_chercher(tape)) chercher(n, tape);
     else if (tape[0] && url_lire(&u, tape) == URL_OK) naviguer(n, &u);
     else if (tape[0]) etat(n, TEXTE(ADRESSE_INVALIDE));
 }
@@ -2893,6 +3086,8 @@ static void boucle(struct Navigateur *n, LONG secondes)
                     parcourir(n, -1);
                 } else if (code == 12) {                /* Ctrl-L */
                     vue_activer_adresse(&n->vue);
+                } else if (code == 15) {                /* Ctrl-O */
+                    ouvrir_fichier(n);
                 } else if (code == 9) {                 /* Tab */
                     lien_suivant(n);
                 } else if (code == 13 && n->vue.lien_choisi) {
@@ -2955,7 +3150,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
                 }
                 break;
             case IDCMP_REFRESHWINDOW:
-                if (n->vue.horizon) {                     /* les pixels gardés, présentés (G5) */
+                if (n->vue.rvb) {                         /* les pixels gardés, présentés (G5, S166) */
                     vue_presenter(&n->vue);
                     break;
                 }
@@ -3009,7 +3204,7 @@ static const char *const grandes_c18[6] = {"CaravelleC/23", "CaravelleC/30", "Ca
 
 int main(void)
 {
-    LONG secondes = 0, rivage = 0, toutes_images = 0;
+    LONG secondes = 0, rivage = 0, toutes_images = 0, infos = 0;
     /* La police de la page : CaravelleA (DejaVu Sans 9 rendue lisible, sondes S29 et S30), livrée
        dans PROGDIR:Fonts, ou CaravelleC en couleurs vraies (G3) ; POLICE=nom/hauteur en impose une ;
        POLICE=ECRAN : celle de l'écran. */
@@ -3017,8 +3212,8 @@ int main(void)
     int police_donnee = 0;
     struct RDArgs *rd = NULL;
     if (!_WBenchMsg) {
-        LONG args[7] = {0, 0, 0, 0, 0, 0, 0};
-        rd = ReadArgs("URL,SORTIE/K,SECONDES/N/K,ANCRES/K,RIVAGE/S,POLICE/K,IMAGES/S", args, NULL);
+        LONG args[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        rd = ReadArgs("URL,SORTIE/K,SECONDES/N/K,ANCRES/K,RIVAGE/S,POLICE/K,IMAGES/S,INFOS/S", args, NULL);
         if (!rd) return RETURN_FAIL;
         adresse = (const char *)args[0];
         sortie = (const char *)args[1];
@@ -3026,6 +3221,7 @@ int main(void)
         ancres = (const char *)args[3];
         rivage = args[4];
         toutes_images = args[6];
+        infos = args[7];
         if (args[5]) {
             police = (const char *)args[5];
             police_donnee = 1;
@@ -3082,8 +3278,8 @@ int main(void)
                                              IDCMP_MOUSEBUTTONS | IDCMP_REFRESHWINDOW | IDCMP_INTUITICKS |
                                              IDCMP_GADGETUP | IDCMP_MOUSEMOVE | IDCMP_INACTIVEWINDOW, police,
                    grandes)) {
-        if (n->vue.horizon) n->cache.budget = 3 * BUDGET_IMAGES;   /* RVB24 : autant de pixels gardés (S81) */
-        if (n->vue.horizon && n->gabarit.lisse && FindTask(NULL)->tc_Node.ln_Type == NT_PROCESS) {   /* S160 */
+        if (n->vue.rvb) n->cache.budget = 3 * BUDGET_IMAGES;   /* RVB24 : autant de pixels gardés (S81) */
+        if (n->vue.rvb && n->gabarit.lisse && FindTask(NULL)->tc_Node.ln_Type == NT_PROCESS) {   /* S160 */
             ULONG libre = AvailMem(MEMF_ANY);
             n->moteur = (struct Moteur *)AllocMem(sizeof(struct Moteur), MEMF_ANY | MEMF_CLEAR);
             n->res = n->moteur ? (struct Ressources *)AllocMem(sizeof(struct Ressources), MEMF_ANY | MEMF_CLEAR) : NULL;
@@ -3095,14 +3291,29 @@ int main(void)
             if (n->res) n->chargement->priorite = 1;     /* la page elle-même : comme les chargeurs de ressources.c */
             if (n->res) n->cache.budget = libre / 4 > 32UL * 1024UL * 1024UL ? 32UL * 1024UL * 1024UL : libre / 4;
         }
-        if (n->vue.horizon && n->image_ch) n->image_ch->img_max_octets = 4UL * CHARGEUR_IMAGE_MAX;   /* S87 */
+        if (n->vue.rvb && n->image_ch) n->image_ch->img_max_octets = 4UL * CHARGEUR_IMAGE_MAX;   /* S87 */
         page_ouvrir(n->page, &n->gabarit, allouer, liberer, NULL, BUDGET_PAGE);
         css_ouvrir(&n->css, &n->reserve_css, n->gabarit.largeur);   /* RF1 */
         page_css(n->page, &n->css, 0);
         moteur_commencer(n);
         couleurs(n, rivage == 0);                     /* les couleurs de la page par défaut (S27) */
         struct Url u;
-        if (adresse && url_lire(&u, adresse) == URL_OK) {
+        int a_ouvrir = 0;
+        if (_WBenchMsg && _WBenchMsg->sm_NumArgs > 1) {  /* une icône de fichier ou de tiroir (S167) */
+            const struct WBArg *w = &_WBenchMsg->sm_ArgList[1];
+            a_ouvrir = fichier_nomme((const char *)w->wa_Name, w->wa_Lock, &u);
+            if (!a_ouvrir) adresse = (const char *)w->wa_Name;
+        } else if (adresse && !est_a_propos(adresse)) {
+            int k;
+            for (k = 0; adresse[k] && !(adresse[k] == ':' && adresse[k + 1] == '/' && adresse[k + 2] == '/'); k++) {}
+            a_ouvrir = (!adresse[k] && fichier_nomme(adresse, 0, &u)) || nom_amigados(adresse, &u) || url_lire(&u, adresse) == URL_OK;
+        }
+        if (infos) {                                     /* S168 : dans le Shell, puis la fin */
+            decrire_machine(n, ligne_shell);
+        } else if (adresse && est_a_propos(adresse)) {
+            a_propos(n);
+            if (n->sortie) ecrire_sortie(n);
+        } else if (a_ouvrir) {
             aller(n, &u, 0);
         } else {
             accueil(n);
@@ -3111,7 +3322,7 @@ int main(void)
         }
         if (n->sortie) noter_idcmp(n, "debut");           /* le masque IDCMP avant et après (essais, S61) */
         if (n->sortie) noter_fenetre(n);
-        boucle(n, secondes);
+        if (!infos) boucle(n, secondes);
         if (n->sortie && n->sortie_faite) ecrire_vue(n, ".fin.vue");
         if (n->sortie) noter_idcmp(n, "fin");
         attendre_fin(n);
@@ -3150,6 +3361,7 @@ int main(void)
     ecran_fermer(&e);
     if (GadToolsBase) CloseLibrary(GadToolsBase);
     if (LayersBase) CloseLibrary(LayersBase);
+    if (AslBase) CloseLibrary(AslBase);
     if (DiskfontBase) CloseLibrary(DiskfontBase);
     if (GfxBase) CloseLibrary((struct Library *)GfxBase);
     if (IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);

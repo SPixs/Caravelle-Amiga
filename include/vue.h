@@ -98,6 +98,7 @@ struct Vue {
        (et pour le géant, [5]) : le gras décalé de graphics.library. À fermer. */
     struct TextFont *gras[7];
     int couleurs_page;
+    int rvb;                        /* la page peinte en RVB par le cœur, en vraies couleurs : sous Horizon, ou par rvb.h (S165) */
     int horizon;                    /* la fenêtre de Rivage Horizon (G5, S78) plutôt qu'une fenêtre d'Intuition */
     ULONG h_teintes[8];             /* en Horizon : fond, texte, lien, titre, trait, choix, texte choisi, champ (0xRRVVBB) */
     char etat_texte[160];           /* le dernier texte d'état, pour repeindre la bande d'Horizon */
@@ -107,6 +108,7 @@ struct Vue {
        d'outils, le champ d'adresse édité par Caravelle, la bande d'état. Sinon (rivage à 0), les gadgets d'Intuition
        d'avant. */
     int rivage;
+    const UWORD *boutons;           /* S166 : ni l'un ni l'autre : les outils à gauche du gadget d'adresse, à ces stylos (dri_Pens) ; NULL sans */
     struct TextFont *ui_police;     /* Rivage.font, 8 × 8·échelle, à fermer */
     struct RastPort ui_rp;          /* une copie du RastPort de la fenêtre, à cette police */
     WORD ui_x, ui_outils;           /* le bord gauche, et le haut des outils, en unités logiques */
@@ -142,6 +144,8 @@ struct IntuiMessage *vue_message(struct Vue *v, int *suite);
 void vue_rendre(struct Vue *v, struct IntuiMessage *m);
 /* En Horizon, après la vidange des messages : la surface renouvelée ; 1 si tout est à repeindre (taille changée). */
 int vue_surface_changee(struct Vue *v);
+/* Toute la fenêtre donnée de nouveau à la carte (S168 : le temps que cela prend) ; en vraies couleurs seulement. */
+void vue_copier(void *v);
 /* IDCMP_REFRESHWINDOW en Horizon : les pixels gardés, présentés entre BeginRefresh et EndRefresh. */
 void vue_presenter(struct Vue *v);
 /* Les couleurs de la page (S26) : affichées (page non nul) ou celles de Rivage ; palette : celle des images, où

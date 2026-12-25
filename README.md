@@ -16,6 +16,7 @@ complet et le cas du Macintosh 68k.
 - **HTML et CSS** : feuilles externes, sélecteurs, variables, colonnes, tableaux, grilles, formulaires.
 - **Images** JPEG, PNG, GIF, WebP et SVG simples, tramées vers les couleurs de l'écran.
 - **Recherche** : des mots tapés dans la barre d'adresse partent vers DuckDuckGo.
+- **Pages du disque**, sans réseau : HTML avec styles et images, textes, contenu d'un tiroir (Ctrl-O, ou `Work:Docs/page.html`).
 - **Mémoire bornée** : une page trop grosse est coupée et le dit ; elle n'emporte pas la machine.
 - En français et en anglais.
 
@@ -26,13 +27,12 @@ les téléchargements ; les signets.
 
 Caravelle a deux façons de mettre une page en forme :
 
-1. **Le moteur en flux** sert sur le Workbench. Il affiche la page pendant qu'elle arrive et tient dans peu de mémoire. Il simplifie : trois tailles de texte,
-   des marges arrondies à la ligne.
-2. **Le moteur en arbre** vise les écrans en couleurs vraies et suit Chrome, au pixel près sur la plupart des pages qui n'ont pas besoin de JavaScript.
-   **Sur l'Amiga, il ne sert aujourd'hui que sur Rivage Horizon**, un bureau Picasso96 du même auteur, qui n'est pas encore publié. Sur un autre écran Picasso96,
-   Caravelle emploie le moteur en flux.
+1. **Le moteur en arbre** sert sur les écrans d'une carte graphique (Picasso96 ou CyberGraphX) en 16 bits ou plus : PiStorm, THEA1200, carte RTG. Il suit Chrome, au pixel
+   près sur la plupart des pages qui n'ont pas besoin de JavaScript. Il lui faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et un processeur rapide.
+2. **Le moteur en flux** sert partout ailleurs : écrans AGA ou ECS, 256 couleurs ou moins, peu de mémoire. Il affiche la page pendant qu'elle arrive, et il simplifie : trois
+   tailles de texte, des marges arrondies à la ligne.
 
-Vous pouvez voir le second à l'œuvre dès maintenant, sur un PC. Voici la page « Amiga » de Wikipédia, calculée par le code de ce dépôt :
+Vous pouvez aussi voir le premier à l'œuvre sur un PC. Voici la page « Amiga » de Wikipédia, calculée par le code de ce dépôt :
 
 ![La page Amiga de Wikipédia par le moteur en arbre](docs/images/wikipedia-moteur.png)
 

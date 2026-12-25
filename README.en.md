@@ -22,12 +22,12 @@ What it does not do: JavaScript, hence no Google, webmail or video; forms sent w
 
 ## Two engines: read this before you try it
 
-1. **The streaming engine** runs on the Workbench. It shows the page while it arrives and needs little memory. It simplifies: three text sizes, margins rounded to whole
-   lines.
-2. **The tree engine** is made for true-colour screens and follows Chrome, to the pixel on most pages that work without JavaScript. **On the Amiga it currently runs only on
-   Rivage Horizon**, a Picasso96 desktop by the same author, not yet released. On any other Picasso96 screen, Caravelle uses the streaming engine.
+1. **The tree engine** runs on the screens of a graphics card (Picasso96 or CyberGraphX) with 16 bits or more: PiStorm, THEA1200, RTG cards. It follows Chrome, to the pixel on
+   most pages that work without JavaScript. It needs about 7 MiB of free Fast RAM at 1280 × 720, and a fast processor.
+2. **The streaming engine** runs everywhere else: AGA or ECS screens, 256 colours or fewer, little memory. It shows the page while it arrives, and it simplifies: three text
+   sizes, margins rounded to whole lines.
 
-You can see the second one at work today, on a PC. This is Wikipedia's French page about the Amiga, computed by the code in this repository:
+You can also see the first one at work on a PC. This is Wikipedia's French page about the Amiga, computed by the code in this repository:
 
 ![Wikipedia's Amiga page by the tree engine](docs/images/wikipedia-moteur.png)
 
@@ -39,7 +39,7 @@ You need a 68020 or better, AmigaOS 3.0, 4 MiB of Fast RAM, a TCP/IP stack (`bsd
 2. Copy `Libs/rivagehttp.library` to `LIBS:`. It does the networking.
 3. Copy the `Caravelle` drawer wherever you like, open it and double-click the icon.
 
-Main keys: Ctrl-L for the address bar, Tab then Return to follow a link, Space to scroll, I to load the large pictures, Alt + Left to go back, Esc to stop or quit. The full
+Main keys: Ctrl-L for the address bar, Ctrl-O to open a page from a disk (no network needed), Tab then Return to follow a link, Space to scroll, I to load the large pictures, Alt + Left to go back, Esc to stop or quit. The full
 [guide](docs/fr/Caravelle.md) is in French. Caravelle was developed in an emulator: **reports from real machines matter a lot.**
 
 ## Try it on a PC, without an Amiga

@@ -18,8 +18,8 @@ Une vérification de signature sur un 68020 à 28 MHz, mesurée dans un émulate
 
 | Courbe | BearSSL 0.6 | `ecfast.c` en C | avec l'assembleur |
 |---|---:|---:|---:|
-| P-384 | 25,3 s | 2,8 s | 1,0 s |
-| P-256 | 3,0 s | 1,2 s | 0,4 s |
+| P-384 | 34,9 s | 5,5 s | 2,0 s |
+| P-256 | 4,4 s | 2,3 s | 0,7 s |
 
 Une chaîne de certificats en demande souvent deux ou trois.
 

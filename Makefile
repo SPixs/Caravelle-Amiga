@@ -61,6 +61,11 @@ $(TEXTES): textes.json
 $(OUT)/include/alize.h: outils/alize.py
 	mkdir -p $(OUT)/include
 	"$(PYTHON)" $< $@
+$(OUT)/include/icones_cadre.h: outils/icones_cadre.py
+	mkdir -p $(OUT)/include
+	"$(PYTHON)" $< $@
+
+$(OUT)/cadre.o: $(OUT)/include/icones_cadre.h
 $(OUT)/vue.o: $(OUT)/include/alize.h
 $(OUT)/%.o: src/%.c Makefile $(TEXTES)
 	mkdir -p $(OUT)

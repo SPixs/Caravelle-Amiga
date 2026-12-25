@@ -75,7 +75,11 @@ par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbr
 | `src/main.c` | la boucle des événements, la navigation, l'ordre des chargements |
 | `src/chargeur.c` | un processus par connexion ; garde la connexion ouverte entre deux demandes ; décode les images |
 | `src/vue.c` | la fenêtre, le clavier, le défilement, les couleurs de l'écran, le dessin |
-| `src/horizon.c` | la fenêtre sur Rivage Horizon |
+| `src/rvb.c` | la fenêtre en vraies couleurs, donnée à la carte graphique par Picasso96 ou CyberGraphX |
+| `src/horizon.c` | le cadre en vraies couleurs autour de la page : où sont les boutons, le champ, la bande d'état ; sur Rivage Horizon, la fenêtre aussi |
+| `src/cadre.c` | le dessin de ce cadre hors de Rivage Horizon : boutons, champ, barres, jauge (icônes : `outils/icones_cadre.py`) |
+| `src/disque.c` | les adresses `file:` : fichiers, textes, listes des tiroirs et des volumes |
+| `src/machine.c` | la page « À propos de cette machine » (`about:`) et `Caravelle INFOS` |
 | `src/ressources.c` | les images et les polices du moteur en arbre : dans quel ordre les demander |
 | `src/ancres.c`, `src/alea.c` | les autorités de confiance ; l'heure et l'imprévisible pour HTTPS |
 | `src/langue.c` | les textes, en anglais ou en français |

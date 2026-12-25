@@ -77,16 +77,68 @@ static int rivage_conforme(struct Screen *s, int echelle)
     return 1;
 }
 
+/* --- Les outils et la bande d'état aux stylos de l'écran (S166), à côté du gadget d'adresse : écrans de 8 plans ou moins, ou mémoire courte. En pixels de
+   la fenêtre. --- */
+enum { BOUTON_L = 26, BOUTON_PAS = 28 };
+
+/* Un cadre en relief, ou en creux, d'un pixel ; deux sur les côtés, comme les gadgets de GadTools en haute résolution. */
+static void relief(const UWORD *s, Rect r, int creux, int fond)
+{
+    int haut = s[creux ? SHADOWPEN : SHINEPEN], bas = s[creux ? SHINEPEN : SHADOWPEN];
+    gui_pixels(&ui, r.x, r.y, r.w, r.h, fond);
+    gui_pixels(&ui, r.x, r.y, r.w, 1, haut);
+    gui_pixels(&ui, r.x, r.y, 2, r.h, haut);
+    gui_pixels(&ui, r.x + r.w - 2, r.y, 2, r.h, bas);
+    gui_pixels(&ui, r.x, r.y + r.h - 1, r.w, 1, bas);
+}
+
+/* Un pictogramme de Rivage UI (rivage_tools.h), une rangée valant vue_echelle lignes. */
+static void glyphe_poser(int x, int y, int glyphe, int stylo)
+{
+    int j, i, k;
+    for (j = 0; j < UI_GLYPH_H; j++)
+        for (i = 0; i < UI_GLYPH_W; i = k) {
+            unsigned bits = ui_glyph_rows[glyphe][j];
+            for (k = i + 1; k < UI_GLYPH_W && !(bits & (0x2000 >> k)) == !(bits & (0x2000 >> i)); k++) {}
+            if (bits & (0x2000 >> i)) gui_pixels(&ui, x + i, y + j * vue_echelle, k - i, vue_echelle, stylo);
+        }
+}
+
+static void bouton_dessiner(struct Vue *v, Rect r, int glyphe, int presse, int actif)
+{
+    const UWORD *s = v->boutons;
+    int gx = r.x + (r.w - UI_GLYPH_W) / 2, gy = r.y + (r.h - UI_GLYPH_H * vue_echelle) / 2;
+    presse = presse && actif;
+    if (actif) relief(s, r, presse, s[presse ? FILLPEN : BACKGROUNDPEN]);
+    else gui_pixels(&ui, r.x, r.y, r.w, r.h, s[BACKGROUNDPEN]);   /* rien à faire : à plat, comme sur Horizon */
+    glyphe_poser(gx, gy, glyphe, s[presse ? FILLTEXTPEN : actif ? TEXTPEN : SHINEPEN]);
+}
+
+/* La jauge au bout de la bande d'état ; sans total connu, un segment qui avance. */
+static void bouton_jauge(struct Vue *v)
+{
+    const UWORD *s = v->boutons;
+    int h = 5 * vue_echelle, x = v->gauche + v->cadre_largeur - JAUGE - 8, l = JAUGE - 4, d = 0;
+    Rect r = {(short)x, (short)(v->etat_haut + (v->etat_hauteur + 1 - h) / 2), JAUGE, (short)h};
+    relief(s, r, 1, s[BACKGROUNDPEN]);
+    if (!v->progres_total) return;
+    if (v->progres_total > 0) l = ui_meter_width(l, v->progres, v->progres_total);
+    else d = (int)((ULONG)v->progres * 6 % (ULONG)(l - 16)), l = 16;
+    if (l > 0) gui_pixels(&ui, x + 2 + d, r.y + 1, l, h - 2, s[FILLPEN]);
+}
+
 static Rect outil_rect(const struct Vue *v, int id)
 {
-    if (v->horizon) return horizon_outil(id - VUE_OUTIL_PRECEDENT);
+    if (v->rvb) return horizon_outil(id - VUE_OUTIL_PRECEDENT);
+    if (v->boutons) return (Rect){(short)(v->gauche + 4 + BOUTON_PAS * (id - VUE_OUTIL_PRECEDENT)), (short)(v->fenetre->BorderTop + 2), BOUTON_L,
+                                  (short)(v->haut - v->fenetre->BorderTop - 4)};
     Rect r = {(short)(v->ui_x + 6 + OUTIL_PAS * (id - VUE_OUTIL_PRECEDENT)), v->ui_outils, UI_TOOL_W, UI_TOOL_H};
     return r;
 }
 
 static Rect champ_rect(const struct Vue *v)
 {
-    if (v->horizon) return horizon_champ();
+    if (v->rvb) return horizon_champ();
     short x = (short)(v->ui_x + 6 + OUTIL_PAS * OUTILS + 4);
     Rect r = {x, v->ui_outils, (short)(v->gauche + v->cadre_largeur - 6 - x), UI_TOOL_H};
     return r;
@@ -94,7 +146,7 @@ static Rect champ_rect(const struct Vue *v)
 
 static void outil_dessiner(struct Vue *v, int id)
 {
-    if (v->horizon) {                                    /* Horizon : la rangée entière, ses cartes et ses icônes */
+    if (v->rvb) {                                    /* Horizon : la rangée entière, ses cartes et ses icônes */
         horizon_outils(v->outil_presse ? v->outil_presse - VUE_OUTIL_PRECEDENT + 1 : 0, v->peut_reculer,
                        v->peut_avancer, v->en_cours);
         return;
@@ -102,12 +154,16 @@ static void outil_dessiner(struct Vue *v, int id)
     int glyphe = id == VUE_OUTIL_PRECEDENT ? UI_GLYPH_BACK : id == VUE_OUTIL_SUIVANT ? UI_GLYPH_FORWARD
                  : id == VUE_OUTIL_ACCUEIL ? UI_GLYPH_HOME : v->en_cours ? UI_GLYPH_STOP : UI_GLYPH_RELOAD;
     int actif = id == VUE_OUTIL_PRECEDENT ? v->peut_reculer : id == VUE_OUTIL_SUIVANT ? v->peut_avancer : 1;
+    if (v->boutons) {
+        bouton_dessiner(v, outil_rect(v, id), glyphe, v->outil_presse == id, actif);
+        return;
+    }
     ui_crystal_tool(&crystal, &ui, outil_rect(v, id), glyphe, v->outil_presse == id, actif, 0);
 }
 
 static void champ_dessiner(struct Vue *v)
 {
-    if (v->horizon) {
+    if (v->rvb) {
         horizon_champ_dessiner(&edition, v->saisie, v->saisie_active);
         return;
     }
@@ -118,10 +174,15 @@ static void champ_dessiner(struct Vue *v)
 static void cadre_dessiner(struct Vue *v)
 {
     int id;
-    if (v->horizon) {                                    /* le titre, la rangée d'outils et le champ */
+    if (v->rvb) {                                    /* le titre, la rangée d'outils et le champ */
         horizon_titre(v->titre[0] ? v->titre : "Caravelle");
         outil_dessiner(v, VUE_OUTIL_PRECEDENT);
         champ_dessiner(v);
+        return;
+    }
+    if (v->boutons) {                                    /* le gadget d'adresse se redessine lui-même */
+        gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, 4 + BOUTON_PAS * OUTILS, v->haut - v->fenetre->BorderTop, v->boutons[BACKGROUNDPEN]);
+        for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_ACCUEIL; id++) outil_dessiner(v, id);
         return;
     }
     gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, v->cadre_largeur, v->haut - v->fenetre->BorderTop, MIST_BASE);
@@ -141,7 +202,7 @@ static int etat_ligne(const struct Vue *v)
    sinon. entiere : tout redessiner (la bande vient d'être repeinte, ou la jauge change de sorte). */
 static void jauge_dessiner(struct Vue *v, int entiere)
 {
-    if (v->horizon) {                                    /* Horizon : la bande entière, texte, cadenas et jauge */
+    if (v->rvb) {                                    /* Horizon : la bande entière, texte, cadenas et jauge */
         horizon_etat(v->etat_texte, v->https, v->progres, v->progres_total, (int)v->progres);
         return;
     }
@@ -255,7 +316,7 @@ static void couleur_titres(struct Vue *v, struct Screen *s)
    (ouverture, rafraîchissement) est redessinée en entier à son prochain dessin. */
 static void barres_effacer(struct Vue *v)
 {
-    if (v->horizon) {                                    /* le coin ; les rails en entier au prochain dessin */
+    if (v->rvb) {                                    /* le coin ; les rails en entier au prochain dessin */
         horizon_remplir(disposition.corner, horizon_pixels()->paper);
         horizon_presenter(disposition.corner);
         barre_v.painted = barre_h.painted = 0;
@@ -277,11 +338,9 @@ static LONG barres_total(const struct Vue *v, LONG max_v)
    glissement, la barre garde la place du pointeur. */
 static void barres_regler(struct Vue *v, LONG max_v, LONG large, LONG haut, LONG gauche)
 {
-    if (v->horizon) {                                    /* les rails de 24 pixels d'Horizon, même modèle */
-        ui_horizon_scroll_set(&barre_v, disposition.vertical, UI_SCROLL_VERTICAL, (int)haut, v->hauteur,
-                              (int)barres_total(v, max_v), v->hligne);
-        ui_horizon_scroll_set(&barre_h, disposition.horizontal, UI_SCROLL_HORIZONTAL, (int)gauche, v->g->largeur,
-                              (int)large, 40);
+    if (v->rvb) {                                    /* les rails de 24 pixels d'Horizon, même modèle */
+        horizon_barre_regler(&barre_v, disposition.vertical, UI_SCROLL_VERTICAL, (int)haut, v->hauteur, (int)barres_total(v, max_v), v->hligne);
+        horizon_barre_regler(&barre_h, disposition.horizontal, UI_SCROLL_HORIZONTAL, (int)gauche, v->g->largeur, (int)large, 40);
         return;
     }
     ui_scroll_set(&barre_v, disposition.vertical, UI_SCROLL_VERTICAL, (int)haut, v->hauteur,
@@ -293,7 +352,7 @@ static void barres_regler(struct Vue *v, LONG max_v, LONG large, LONG haut, LONG
 /* Les deux barres, en entier après barres_effacer, sinon seulement ce qui a changé. */
 static void barres_dessiner(struct Vue *v)
 {
-    if (v->horizon) {                                    /* force 1 : dessinées puis présentées ; 0 : ce qui change */
+    if (v->rvb) {                                    /* force 1 : dessinées puis présentées ; 0 : ce qui change */
         int fv = !barre_v.painted, fh = !barre_h.painted;
         horizon_barre(&barre_v, fv);
         horizon_barre(&barre_h, fh);
@@ -350,14 +409,18 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->brouillon_taille = 0;
     /* Rivage Horizon (G5, S78) : sa fenêtre si le bureau offre un service compatible ; sinon Intuition (L5). */
     v->horizon = 0;
+    v->boutons = NULL;
+    v->outil_presse = v->peut_reculer = v->peut_avancer = v->en_cours = v->https = 0;
+    v->progres = v->progres_total = 0;
     v->fenetre = horizon_ouvrir(idcmp, s->Width * 9 / 10, s->Height - 44 - 150);   /* le Dock reste dégagé */
-    if (v->fenetre) v->horizon = 1;
-    else v->fenetre = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Left, 0, WA_Top, dessus,
+    v->rvb = v->horizon = v->fenetre != NULL;
+    if (!v->horizon) v->fenetre = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Left, 0, WA_Top, dessus,
                                 WA_Width, s->Width, WA_Height, s->Height - dessus, WA_Title, (ULONG)"Caravelle",
                                 WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE, WA_SmartRefresh, TRUE,
                                 WA_Activate, TRUE, WA_IDCMP, idcmp, TAG_END);
     if (!v->fenetre) return FALSE;
     struct Window *f = v->fenetre;
+    if (!v->horizon) v->rvb = horizon_dans(f);           /* un écran RTG : la page (S165) et le cadre (S166) en vraies couleurs */
     v->rp = f->RPort;
     /* Le texte préformaté garde la police de l'écran (S31) : une seule hauteur de ligne et une seule ligne de base
        pour les deux, assez pour le plus haut dessin au-dessus et au-dessous de la ligne de base. */
@@ -366,7 +429,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->pre_police = pre;
     SetFont(v->rp, pre);
     v->pre_styles = AskSoftStyle(v->rp);
-    if (v->horizon && v->police && grandes && grandes[4]) {   /* RF40 : le géant, en quatre parties */
+    if (v->rvb && v->police && grandes && grandes[4]) {   /* RF40 : le géant, en quatre parties */
         char nom[64];
         const char *g = grandes[4], *barre = g;
         int n;
@@ -389,7 +452,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
                 v->geantes[t] = NULL;
             }
     }
-    if (v->horizon && v->police)                         /* RF62 : le vrai gras de chaque taille */
+    if (v->rvb && v->police)                             /* RF62 : le vrai gras de chaque taille */
         for (t = 0; t < 7; t++) v->gras[t] = police_grasse(!t ? demande : grandes ? grandes[t - 1] : NULL);
     for (t = 0; t < 6; t++)
         if (v->grandes[t]) {
@@ -407,12 +470,12 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
        celle que demande la page (RF11). */
     v->hligne = v->base + (dessous > dessous_pre ? dessous : dessous_pre) + (vraies ? 0 : 1);
     WORD interieur = 0;
-    if (v->horizon) {                                    /* le cadre de Rivage UI 0.99 : outils, champ, bande */
+    if (v->rvb) {                                        /* le cadre de Rivage UI 0.99, ou le nôtre (S166) : outils, champ, bande */
         vue_echelle = 1;                                 /* tout y est en pixels */
         v->rivage = 1;                                   /* la vue gère ses outils, son champ et sa bande */
         v->ui_police = NULL;
         v->gadgets = v->adresse = NULL;
-        v->visuel = NULL;
+        v->visuel = !v->horizon && GadToolsBase ? GetVisualInfo(s, TAG_END) : NULL;   /* un champ de page sans le moteur en arbre */
         v->saisie[0] = v->adresse_page[0] = 0;
         v->saisie_active = v->outil_presse = 0;
         v->peut_reculer = v->peut_avancer = v->en_cours = v->https = 0;
@@ -469,9 +532,10 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     } else if (v->visuel) {
         struct NewGadget ng = {0};
         struct Gadget *g = CreateContext(&v->gadgets);
-        ng.ng_LeftEdge = f->BorderLeft + 4;
+        int bords = 4 + BOUTON_PAS * OUTILS + 4;
+        ng.ng_LeftEdge = f->BorderLeft + bords;
         ng.ng_TopEdge = f->BorderTop + 2;
-        ng.ng_Width = v->cadre_largeur - 8;
+        ng.ng_Width = v->cadre_largeur - bords - 4;
         ng.ng_Height = police->tf_YSize + 6;
         ng.ng_TextAttr = s->Font;
         ng.ng_VisualInfo = v->visuel;
@@ -482,6 +546,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
             RefreshGList(v->gadgets, f, NULL, -1);
             GT_RefreshWindow(f, NULL);
             barre = ng.ng_Height + 4;
+            v->boutons = e->dri->dri_Pens;
         }
     }
     v->haut = f->BorderTop + barre;
@@ -513,7 +578,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->champ_lien = 0;
     couleur_titres(v, s);
     v->etat_texte[0] = 0;
-    if (v->horizon) {                                    /* les couleurs de ses stylos, peintes en RVB */
+    if (v->rvb) {                                        /* les couleurs de ses stylos, peintes en RVB */
         v->h_teintes[0] = rvb_stylo(v, v->fond);
         v->h_teintes[1] = rvb_stylo(v, v->texte);
         v->h_teintes[2] = rvb_stylo(v, v->lien);
@@ -565,7 +630,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
         }
     }
     g->lisse = NULL;                                     /* RF85 : avec les polices de Caravelle, pas une police demandée */
-    if (v->horizon && v->police && demande && demande[0] == 'C' && demande[9] == 'C' && demande[10] == '/' &&
+    if (v->rvb && v->police && demande && demande[0] == 'C' && demande[9] == 'C' && demande[10] == '/' &&
         lisse_ouvrir(&lisse, face_lire, lisse_allouer, lisse_liberer, NULL))
     {
         g->lisse = &lisse;
@@ -575,8 +640,9 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     gabarit_symboles(g);                                 /* RF2 : les symboles dessinés, à la chasse du « 0 » */
     SetFont(v->rp, v->texte_police);
     SetSoftStyle(v->rp, 0, v->styles);
-    if (v->horizon) {                                    /* le cadre, la zone vide, les rails, la bande */
+    if (v->rvb) {                                        /* le cadre, la zone vide, les rails, la bande */
         Rect zone = {v->gauche, v->haut, v->largeur, v->page_hauteur};
+        if (!v->horizon) horizon_lettres(g, v->pre_police);
         cadre_dessiner(v);
         horizon_remplir(zone, v->h_teintes[0]);
         horizon_presenter(zone);
@@ -588,7 +654,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     }
     SetAPen(v->rp, v->fond);
     RectFill(v->rp, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + interieur - 1);
-    if (v->rivage) cadre_dessiner(v);
+    if (v->rivage || v->boutons) cadre_dessiner(v);
     barres_effacer(v);                                   /* les barres, vides avant la première page (S69) */
     barres_regler(v, 0, 0, 0, 0);
     barres_dessiner(v);
@@ -626,9 +692,9 @@ void vue_fermer(struct Vue *v)
     vue_champ_fermer(v);
     if (v->fenetre) barres_lacher(v);                /* une barre tenue rend la souris et les ticks (S69) */
     if (v->fenetre && v->adresse) RemoveGList(v->fenetre, v->gadgets, -1);
-    if (v->fenetre && v->horizon) horizon_fermer();   /* Rivage UI ferme sa fenêtre (G5) */
-    else if (v->fenetre) CloseWindow(v->fenetre);
-    v->horizon = 0;
+    if (v->fenetre && v->rvb) horizon_fermer();          /* Rivage UI ferme sa fenêtre (G5) */
+    if (v->fenetre && !v->horizon) CloseWindow(v->fenetre);
+    v->horizon = v->rvb = 0;
     if (v->police) CloseFont(v->police);
     v->police = NULL;
     ui_crystal_close(&crystal);
@@ -708,17 +774,17 @@ const char *vue_texte_adresse(const struct Vue *v)
 
 int vue_outil_a(const struct Vue *v, WORD x, WORD y)
 {
-    int id, ly = widget_y(y);
-    if (!v->rivage) return 0;
+    int id, ly = v->boutons ? y : widget_y(y);
+    if (!v->rivage && !v->boutons) return 0;
     for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_ACCUEIL; id++)
         if (inside(outil_rect(v, id), x, ly)) return id;
-    return inside(champ_rect(v), x, ly) ? VUE_OUTIL_CHAMP : 0;
+    return !v->boutons && inside(champ_rect(v), x, ly) ? VUE_OUTIL_CHAMP : 0;
 }
 
 void vue_outil_presser(struct Vue *v, int id)
 {
     int avant = v->outil_presse;
-    if (!v->rivage || avant == id) return;
+    if ((!v->rivage && !v->boutons) || avant == id) return;
     v->outil_presse = id;
     if (avant) outil_dessiner(v, avant);
     if (id) outil_dessiner(v, id);
@@ -730,7 +796,7 @@ void vue_outils(struct Vue *v, int peut_reculer, int peut_avancer, int en_cours)
     v->peut_reculer = peut_reculer;
     v->peut_avancer = peut_avancer;
     v->en_cours = en_cours;
-    if (!v->rivage) return;
+    if (!v->rivage && !v->boutons) return;
     if (r) outil_dessiner(v, VUE_OUTIL_PRECEDENT);
     if (a) outil_dessiner(v, VUE_OUTIL_SUIVANT);
     if (c) outil_dessiner(v, VUE_OUTIL_RECHARGER);
@@ -740,7 +806,7 @@ void vue_adresse_clic(struct Vue *v, WORD x)
 {
     if (!v->rivage) return;
     v->saisie_active = 1;
-    if (v->horizon) horizon_champ_pointer(&edition, v->saisie, x);
+    if (v->rvb) horizon_champ_pointer(&edition, v->saisie, x);
     else ui_crystal_point(&crystal, champ_rect(v), &edition, x, taille(v->saisie));
     champ_dessiner(v);
 }
@@ -760,7 +826,7 @@ int vue_adresse_touche(struct Vue *v, ULONG classe, UWORD code, UWORD qualif)
     if (classe == IDCMP_RAWKEY) {                        /* ← et → : le curseur ; avec Maj, le choix s'étend */
         if (code != 0x4F && code != 0x4E) return VUE_SAISIE_NON;
         ui_move(&edition, n, code == 0x4E, (qualif & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) != 0);
-        if (v->horizon) champ_dessiner(v);
+        if (v->rvb) champ_dessiner(v);
         else ui_field(&ui, ui_crystal_entry(&crystal, champ_rect(v)), v->saisie, n, &edition);
         return VUE_SAISIE_GARDEE;
     }
@@ -773,9 +839,13 @@ int vue_adresse_touche(struct Vue *v, ULONG classe, UWORD code, UWORD qualif)
         vue_adresse_quitter(v);
         return VUE_SAISIE_FINIE;
     }
+    if (code == 15) {                                    /* Ctrl-O (S167) : pour la fenêtre */
+        vue_adresse_quitter(v);
+        return VUE_SAISIE_NON;
+    }
     if (code == 12) code = 1;                            /* Ctrl-L dans le champ : tout choisir */
     if (ui_edit(&edition, v->saisie, n, VUE_ADRESSE_MAX, code) != UI_IGNORED) {
-        if (v->horizon) champ_dessiner(v);
+        if (v->rvb) champ_dessiner(v);
         else ui_field(&ui, ui_crystal_entry(&crystal, champ_rect(v)), v->saisie, taille(v->saisie), &edition);
     }
     return VUE_SAISIE_GARDEE;
@@ -783,7 +853,7 @@ int vue_adresse_touche(struct Vue *v, ULONG classe, UWORD code, UWORD qualif)
 
 void vue_cadre(struct Vue *v)
 {
-    if (v->rivage) cadre_dessiner(v);
+    if (v->rivage || v->boutons) cadre_dessiner(v);
     v->bande = -1;                                       /* et la bande d'état, au prochain vue_etat (S68) */
     barres_effacer(v);                                   /* et les barres, en entier au prochain dessin (S69) */
 }
@@ -801,6 +871,7 @@ void vue_progres(struct Vue *v, LONG fait, LONG total)
     v->progres = fait;
     v->progres_total = total;
     if (v->rivage) jauge_dessiner(v, sorte);
+    else if (v->boutons) bouton_jauge(v);
 }
 
 void vue_fond_rvb(const struct Vue *v, unsigned char *rvb)
@@ -817,7 +888,7 @@ void vue_fond_image(const struct Vue *v, const struct Page *p, unsigned numero, 
     const struct ImagePage *im = p && numero ? page_image(p, numero) : NULL;
     ULONG c;
     long k;
-    if (!v->horizon) {
+    if (!v->rvb) {
         vue_fond_rvb(v, rvb);
         return;
     }
@@ -970,7 +1041,7 @@ void vue_decrire(const struct Vue *v, const struct Page *p, void (*ecrire)(void 
         d_police(&d, "GEANTE3", v->geantes[2]);
         d_police(&d, "GEANTE4", v->geantes[3]);
     }
-    if (v->horizon) {                                    /* Horizon : les couleurs peintes, exactes (S78) */
+    if (v->rvb) {                                        /* les couleurs peintes, exactes (S78) */
         static const char *const noms[8] = {"TEINTE FOND", "TEINTE ENCRE", "TEINTE LIEN", "TEINTE TITRE",
                                             "TEINTE TRAIT", "TEINTE CHOIX_FOND", "TEINTE CHOIX_TEXTE",
                                             "TEINTE CHAMP_FOND"};
@@ -1569,13 +1640,13 @@ static const char *champ_saisie_texte(int *debut, int *curseur);
 static void peintre_horizon(struct Vue *v, const struct Page *p, struct Peintre *pt)
 {
     static const struct Peintre zero;
-    const UiHorizonSurface *s = horizon_pixels();
+    const UiHorizonSurface *t = horizon_pixels();
     int k;
     *pt = zero;
-    pt->s.pixels = s->pixels;
-    pt->s.largeur = (int)s->width;
-    pt->s.hauteur = (int)s->height;
-    pt->s.pas = s->stride;
+    pt->s.pixels = t->pixels;
+    pt->s.largeur = (int)t->width;
+    pt->s.hauteur = (int)t->height;
+    pt->s.pas = t->stride;
     pt->gauche = pt->decoupe_x = v->gauche;
     pt->haut = pt->decoupe_y = v->haut;
     pt->largeur = pt->decoupe_l = v->largeur;
@@ -1661,19 +1732,19 @@ static void horizon_ligne(struct Vue *v, const struct Page *p, const struct Lign
     horizon_presenter(r);
 }
 
-/* La géométrie d'Horizon : la zone de la page entre la rangée d'outils et la bande d'état, moins les rails. */
+/* La géométrie du cadre en vraies couleurs : la zone de la page entre la rangée d'outils et la bande d'état, moins les rails. */
 static void horizon_disposer(struct Vue *v)
 {
     const UiHorizonSurface *s = horizon_pixels();
     disposition = horizon_disposition();
     v->gauche = disposition.page.x;
     v->haut = disposition.page.y;
-    v->cadre_largeur = (WORD)s->width;
+    v->cadre_largeur = (WORD)(s->width - (v->horizon ? 0 : v->gauche));
     v->largeur = disposition.page.w;
     v->page_hauteur = disposition.page.h;
     v->hauteur = v->page_hauteur / v->hligne * v->hligne;
-    v->etat_hauteur = 40;
-    v->etat_haut = (WORD)(s->height - 40);
+    v->etat_hauteur = (WORD)horizon_bande();
+    v->etat_haut = (WORD)(s->height - v->etat_hauteur);
 }
 
 static ULONG rvb_stylo(const struct Vue *v, LONG stylo)
@@ -1690,7 +1761,7 @@ static void dessiner_dans_vue(struct Vue *v, const struct Page *p, const struct 
     struct Region *r, *avant;
     struct Rectangle zone;
     LONG bas = l->y + (l->hauteur ? l->hauteur : v->hligne);
-    if (v->horizon) {
+    if (v->rvb) {
         horizon_ligne(v, p, l);
         return;
     }
@@ -1839,7 +1910,7 @@ void vue_peindre_images(struct Vue *v, const struct Page *p)
         LONG y0 = plus_grand(sales[k].y0 - v->defilement, 0), y1 = plus_petit(sales[k].y1 - v->defilement, v->page_hauteur);
         if (x0 >= x1 || y0 >= y1) continue;
         peintre_horizon(v, p, &pt);
-        pt.decoupe_x = v->gauche + x0;
+        pt.decoupe_x += x0;
         pt.decoupe_l = x1 - x0;
         peindre_zone(&pt, p, v->defilement + y0, v->defilement + y1);
         Rect r = {(short)(v->gauche + x0), (short)(v->haut + y0), (short)(x1 - x0), (short)(y1 - y0)};
@@ -1889,7 +1960,7 @@ void vue_images_visibles(struct Vue *v, const struct Page *p)
    lignes visibles. */
 static void page_dessiner(struct Vue *v, const struct Page *p)
 {
-    if (v->horizon) {
+    if (v->rvb) {
         horizon_page(v, p);
         return;
     }
@@ -1909,7 +1980,7 @@ void vue_dessiner(struct Vue *v, const struct Page *p)
 void vue_dessiner_lignes(struct Vue *v, const struct Page *p, unsigned long de, unsigned long a)
 {
     unsigned long i;
-    if (v->horizon && page_au_pixel(p)) {                /* RF90 : de ce qui est déjà peint au bas de la page, vides et fonds compris */
+    if (v->rvb && page_au_pixel(p)) {                    /* RF90 : de ce qui est déjà peint au bas de la page, vides et fonds compris */
         LONG y0 = de && v->inserees == page_inserees(p) ? v->peint_bas - 8 : 0, y1 = page_hauteur(p), r0, r1;
         struct Peintre pt;
         v->peint_bas = y1;
@@ -1957,16 +2028,16 @@ static void page_aller(struct Vue *v, const struct Page *p, LONG n)
 {
     LONG d = n - v->defilement;
     if (!d) return;
-    if (v->horizon && p->moteur && d < v->page_hauteur && -d < v->page_hauteur) {   /* S160 : les rangées déplacées, la bande découverte peinte */
-        const UiHorizonSurface *s = horizon_pixels();
+    if (v->rvb && p->moteur && d < v->page_hauteur && -d < v->page_hauteur) {   /* S160 : les rangées déplacées, la bande découverte peinte */
+        const UiHorizonSurface *t = horizon_pixels();
         LONG h = v->page_hauteur - (d > 0 ? d : -d), k, octets = (LONG)v->largeur * 3;
-        UBYTE *haut = s->pixels + (LONG)v->haut * s->stride + (LONG)v->gauche * 3;
+        UBYTE *haut = t->pixels + (LONG)v->haut * t->stride + (LONG)v->gauche * 3;
         struct Peintre pt;
         Rect tout = {v->gauche, v->haut, v->largeur, v->page_hauteur};
         for (k = 0; k < h; k++) {
             LONG i = d > 0 ? k : h - 1 - k;
-            UBYTE *a = haut + (d > 0 ? i : i - d) * s->stride;
-            CopyMem(haut + (d > 0 ? i + d : i) * s->stride, a, octets);
+            UBYTE *a = haut + (d > 0 ? i : i - d) * t->stride;
+            CopyMem(haut + (d > 0 ? i + d : i) * t->stride, a, octets);
         }
         v->defilement = n;
         peintre_horizon(v, p, &pt);
@@ -1974,7 +2045,7 @@ static void page_aller(struct Vue *v, const struct Page *p, LONG n)
         horizon_presenter(tout);
         return;
     }
-    if (v->horizon || d >= v->hauteur || -d >= v->hauteur) {   /* Horizon : la page repeinte */
+    if (v->rvb || d >= v->hauteur || -d >= v->hauteur) {   /* en RVB : la page repeinte */
         v->defilement = n;
         page_dessiner(v, p);
         return;
@@ -2015,7 +2086,7 @@ static int page_decaler(struct Vue *v, const struct Page *p, LONG delta)
     decalage_borner(v, p);
     d = v->decalage - avant;
     if (!d) return 0;
-    if (v->horizon || !LayersBase || v->rafraichissement || d >= v->largeur || -d >= v->largeur || !(r = NewRegion())) {
+    if (v->rvb || !LayersBase || v->rafraichissement || d >= v->largeur || -d >= v->largeur || !(r = NewRegion())) {
         page_dessiner(v, p);
         return 1;
     }
@@ -2253,7 +2324,7 @@ void vue_etat(struct Vue *v, const char *texte)
     for (n = 0; texte[n] && n < (WORD)sizeof(v->etat_texte) - 1; n++) v->etat_texte[n] = texte[n];
     v->etat_texte[n] = 0;
     n = 0;
-    if (v->horizon) {
+    if (v->rvb) {
         jauge_dessiner(v, 1);
         return;
     }
@@ -2271,15 +2342,20 @@ void vue_etat(struct Vue *v, const char *texte)
         gui_text(&ui, x + 26, ly, texte, 2, cases);
         return;
     }
+    int x = v->gauche + MARGE + (v->boutons && v->https ? UI_GLYPH_W + 6 : 0), place = v->gauche + v->cadre_largeur - MARGE - x - (v->boutons ? JAUGE + 8 : 0);
     while (texte[n]) n++;
-    while (n > 0 && TextLength(rp, (CONST_STRPTR)texte, n) > v->largeur - 2 * MARGE) n--;
+    while (n > 0 && TextLength(rp, (CONST_STRPTR)texte, n) > place) n--;
     SetAPen(rp, v->fond);
-    RectFill(rp, v->gauche, v->etat_haut, v->gauche + v->largeur - 1, v->etat_haut + v->etat_hauteur - 1);
+    RectFill(rp, v->gauche, v->etat_haut, v->gauche + v->cadre_largeur - 1, v->etat_haut + v->etat_hauteur - 1);
     SetAPen(rp, v->trait);
     Move(rp, v->gauche, v->etat_haut);
-    Draw(rp, v->gauche + v->largeur - 1, v->etat_haut);
+    Draw(rp, v->gauche + v->cadre_largeur - 1, v->etat_haut);
+    if (v->boutons) {
+        if (v->https) glyphe_poser(v->gauche + MARGE, v->etat_haut + (v->etat_hauteur + 1 - UI_GLYPH_H * vue_echelle) / 2, UI_GLYPH_LOCK, v->boutons[TEXTPEN]);
+        bouton_jauge(v);
+    }
     SetAPen(rp, v->texte);
-    Move(rp, v->gauche + MARGE, v->etat_haut + 2 + v->base);
+    Move(rp, x, v->etat_haut + 2 + v->base);
     Text(rp, (CONST_STRPTR)texte, n);
 }
 
@@ -2399,7 +2475,7 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
 {
     unsigned long i;
     vue_champ_fermer(v);
-    if (v->horizon && p->moteur) {
+    if (v->rvb && p->moteur) {
         int n;
         for (n = 0; valeur && valeur[n] && n < max && n < CHAMP_MAX; n++) champ_saisi.texte[n] = valeur[n];
         champ_saisi.texte[n] = 0;
@@ -2521,9 +2597,14 @@ int vue_surface_changee(struct Vue *v)
     return 1;
 }
 
+void vue_copier(void *v)
+{
+    if (((struct Vue *)v)->rvb) horizon_tout_presenter();
+}
+
 void vue_presenter(struct Vue *v)
 {
-    if (!v->horizon) return;
+    if (!v->rvb) return;
     BeginRefresh(v->fenetre);
     horizon_tout_presenter();
     EndRefresh(v->fenetre, TRUE);

@@ -1,29 +1,30 @@
 /* chargeur.c : un chargement HTTP dans un processus à part (chargeur.h).
  *
- * Le processus n'utilise que exec.library et rivagehttp.library, qu'il ouvre lui-même : une session de
- * rivagehttp appartient à la tâche qui l'a ouverte. Il ne touche ni à la libc ni à libnix. */
+ * Le processus n'utilise que exec.library, dos.library (les pages du disque : disque.c) et rivagehttp.library, qu'il ouvre lui-même : une session
+ * de rivagehttp appartient à la tâche qui l'a ouverte. Il ne touche ni à la libc ni à libnix. */
 #include <exec/memory.h>
 #include <dos/dostags.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include "alea.h"
 #include "chargeur.h"
+#include "disque.h"
 #include "image.h"
 #include "mesure.h"
 #include "piege.h"
 #include "rivagehttp.h"
 
 /* Les champs envoyés avec chaque demande. Wikipédia refuse une demande sans User-Agent. */
-static const char champs[] = "User-Agent: Caravelle/0.1 (AmigaOS; Rivage)\r\n"
+static const char champs[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                              "Accept: text/html, */*;q=0.5\r\n"
                              "Accept-Language: fr, en;q=0.8\r\n";
-static const char champs_image[] = "User-Agent: Caravelle/0.1 (AmigaOS; Rivage)\r\n"
+static const char champs_image[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                    "Accept: image/webp, image/jpeg, image/png, image/gif\r\n";   /* RC4 */
 
-static const char champs_police[] = "User-Agent: Caravelle/0.1 (AmigaOS; Rivage)\r\n"
+static const char champs_police[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                     "Accept: application/font-woff, font/woff, font/ttf, */*;q=0.5\r\n";   /* RF87 */
 
-static const char champs_feuille[] = "User-Agent: Caravelle/0.1 (AmigaOS; Rivage)\r\n"
+static const char champs_feuille[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                      "Accept: text/css, */*;q=0.1\r\n";   /* S160 */
 
 /* Content-Length (S68) : un nombre décimal d'au plus 2 147 483 647, la limite de ui_meter ; 0 sinon (champ absent,
@@ -141,8 +142,16 @@ static void decoder(struct Chargement *c)
     if (travail) FreeVec(travail);
 }
 
+/* D'où viennent les octets d'une demande : une session de rivagehttp, ou un disque (S167). */
+struct Source { struct Library *lib; struct RHSession *session; struct Disque *disque; };
+
+static LONG lire(const struct Source *q, void *t, ULONG n)
+{
+    return q->disque ? disque_lire(q->disque, t, n) : RH_Read(q->lib, q->session, t, n);
+}
+
 /* S160 : le corps entier de la réponse, dans fichier. */
-static void lire_brut(struct Library *lib, struct Chargement *c, struct RHSession *session)
+static void lire_brut(const struct Source *q, struct Chargement *c)
 {
     ULONG max = c->img_max_octets ? c->img_max_octets : CHARGEUR_IMAGE_MAX, taille = c->longueur ? c->longueur + 1 : 32768, plein = 0;
     UBYTE *f = taille <= max ? AllocVec(taille, MEMF_ANY) : NULL;
@@ -155,7 +164,7 @@ static void lire_brut(struct Library *lib, struct Chargement *c, struct RHSessio
             if (!(f = g)) break;
             taille *= 2;
         }
-        n = RH_Read(lib, session, f + plein, taille - plein);
+        n = lire(q, f + plein, taille - plein);
         if (n <= 0) {
             c->erreur_lecture = n;
             break;
@@ -211,12 +220,14 @@ static LONG ouvrir(struct Library *lib, struct Chargement *c, struct RHSession *
 
 /* Une demande sur une session ouverte : les champs de la réponse, puis le corps (image entière, ou paquets envoyés
    à l'interface). Rend le code HTTP, ou une erreur RH_. Les paquets sont tous revenus quand elle rend la main. */
-static LONG demander(struct Library *lib, struct Chargement *c, struct RHSession *session, struct MsgPort *port)
+static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPort *port)
 {
+    struct Library *lib = q->lib;
+    struct RHSession *session = q->session;
     LONG statut;
     ULONG libres = 3;                            /* bit i : le paquet i est chez nous */
-    statut = RH_Request(lib, session, c->chemin, c->champs);
-    if (statut > 0) {
+    statut = q->disque ? 200 : RH_Request(lib, session, c->chemin, c->champs);
+    if (statut > 0 && !q->disque) {
         if (RH_Header(lib, session, "content-type", c->type, sizeof(c->type)) < 0) c->type[0] = 0;
         /* Les cookies et le refresh de toute réponse, redirections comprises (RC1) : trop longs, ignorés. */
         if (RH_Header(lib, session, "set-cookie", c->set_cookie, sizeof(c->set_cookie)) < 0)
@@ -229,11 +240,11 @@ static LONG demander(struct Library *lib, struct Chargement *c, struct RHSession
     }
     int i = 0;
     if (c->brut) {                       /* S160 */
-        if (statut == 200) lire_brut(lib, c, session);
+        if (statut == 200) lire_brut(q, c);
         else if (statut > 0) {           /* le corps d'un refus ou d'une redirection : la connexion resservira */
             char jete[256];
             int reste = 64;
-            while (reste-- > 0 && RH_Read(lib, session, jete, sizeof(jete)) > 0) {}
+            while (reste-- > 0 && lire(q, jete, sizeof(jete)) > 0) {}
         }
         return statut;
     }
@@ -257,7 +268,7 @@ static LONG demander(struct Library *lib, struct Chargement *c, struct RHSession
                 fichier = nouveau;
                 taille = t;
             }
-            LONG n = RH_Read(lib, session, fichier + plein, taille - plein);
+            LONG n = lire(q, fichier + plein, taille - plein);
             if (n <= 0) {
                 if (n < 0) c->erreur_lecture = n;
                 else if (assez) c->img_code = CHARGEUR_IMAGE_TAILLE;
@@ -325,7 +336,7 @@ static LONG demander(struct Library *lib, struct Chargement *c, struct RHSession
             while ((rendu = (struct Paquet *)GetMsg(port))) libres |= 1UL << (rendu - c->paquets);
         }
         struct Paquet *p = &c->paquets[i];
-        LONG n = RH_Read(lib, session, p->donnees, PAQUET_OCTETS);
+        LONG n = lire(q, p->donnees, PAQUET_OCTETS);
         if (n <= 0) {
             if (n < 0) c->erreur_lecture = n;
             break;
@@ -366,6 +377,7 @@ static void entree(void)
     char hote[URL_HOTE];
     UWORD port_session = 0, schema_session = 0;
     struct Chargement *c;
+    moi->pr_WindowPtr = (APTR)-1;                /* un volume absent est une erreur, pas une requête « Insérez le volume » */
     piege_poser();
     garde_pile(1);
     hote[0] = 0;
@@ -390,6 +402,15 @@ static void entree(void)
             c->reprise = session != NULL;
             icone_rendre(c);
             statut = 200;
+        } else if (c->schema == SCHEMA_FICHIER) {        /* S167 : la connexion gardée attend */
+            struct Disque d;
+            c->reprise = session != NULL;
+            c->relie = 1;
+            if (c->liaison) statut = 0;
+            else if (port && (statut = disque_ouvrir(&d, c->chemin, c->brut || c->palette, &c->longueur, c->type)) == 200) {
+                statut = demander(&(struct Source){NULL, NULL, &d}, c, port);
+                disque_fermer(&d);
+            }
         } else if (lib) {
             if (session && !meme_origine(c, hote, port_session, schema_session)) {
                 RH_Close(lib, session);
@@ -399,12 +420,12 @@ static void entree(void)
             if (session) c->relie = 1;
             statut = session ? 0 : ouvrir(lib, c, &session);
             if (statut == 0 && !c->annuler && !c->liaison) {
-                statut = demander(lib, c, session, port);
+                statut = demander(&(struct Source){lib, session, NULL}, c, port);
                 if (statut < 0 && c->reprise && !c->annuler && !c->octets) {   /* fermée par le serveur : une fois */
                     RH_Close(lib, session);
                     c->reprise = 0;
                     statut = ouvrir(lib, c, &session);
-                    if (statut == 0 && !c->annuler) statut = demander(lib, c, session, port);
+                    if (statut == 0 && !c->annuler) statut = demander(&(struct Source){lib, session, NULL}, c, port);
                 }
             }
             /* RC5 : la taille n'est pas dans ce début (un JPEG à gros en-tête), ou le serveur refuse Range : sans lui */
@@ -423,7 +444,7 @@ static void entree(void)
                     session = NULL;
                     statut = ouvrir(lib, c, &session);
                 } else statut = 0;
-                if (statut == 0) statut = demander(lib, c, session, port);
+                if (statut == 0) statut = demander(&(struct Source){lib, session, NULL}, c, port);
             }
             if (session && !(c->liaison && !statut && !c->annuler) && (!c->garder || c->annuler || statut <= 0 || c->erreur_lecture ||
                             RH_Reusable(lib, session) != 1)) {
@@ -487,7 +508,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
             n++;
         }
         c->champs[n] = 0;
-        if (c->jar) n += cookies_entete(c->jar, u->hote, u->chemin, u->schema == SCHEMA_HTTPS, heure_unix(),
+        if (c->jar && u->schema != SCHEMA_FICHIER) n += cookies_entete(c->jar, u->hote, u->chemin, u->schema == SCHEMA_HTTPS, heure_unix(),
                                         c->champs + n, CHARGEUR_CHAMPS - n);
         /* Le Referer (RC2 : des sites ne servent leurs images qu'avec lui), après les cookies et seulement s'il tient
            en entier. */

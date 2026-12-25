@@ -207,8 +207,8 @@ static int condition_supports(struct Cascade *c, const char *t, int n)
 /* url("…") en adresse, à partir de celle de la feuille ; un dégradé reste tel quel. */
 static const char *adresse_de(struct Cascade *c, const char *base, const char *t, int n)
 {
-    char b[1024];
-    int d = 0, k = 0, m;
+    char b[1024], volume[1024];
+    int d = 0, k = 0, m, racine = 0;                     /* racine : S167, dans « file:///Work:/a/b.css », la longueur jusqu'au volume et sa barre */
     if (!debute(t, n, "url(")) {
         if (debute(t, n, "image-set(") || debute(t, n, "-webkit-image-set("))
             for (d = 0; d < n; d++) if (debute(t + d, n - d, "url(")) return adresse_de(c, base, t + d, parenthese(t, n, d + 4) + 1 - d);
@@ -222,7 +222,19 @@ static const char *adresse_de(struct Cascade *c, const char *base, const char *t
     if (n > 1 && (t[0] == '"' || t[0] == '\'')) t++, n -= 2;
     if (n <= 0) return 0;
     if (debute(t, n, "data:")) return arbre_interner(c->arbre, t, n);
-    if (base && t[0] != '/' && t[0] != '#' && !debute(t, n, "http:") && !debute(t, n, "https:")) {
+    if (base && debute(base, 8, "file:///")) {           /* une feuille du disque : une barre après son volume, comme dans url.c */
+        for (m = k = 0; base[m] && k < (int)sizeof(volume) - 2; m++) {
+            volume[k++] = base[m];
+            if (m > 7 && base[m] == ':' && !racine) {
+                if (base[m + 1] != '/') volume[k++] = '/';
+                racine = base[m + 1] == '/' ? k + 1 : k;
+            }
+        }
+        volume[k] = 0;
+        base = volume;
+        k = 0;
+    }
+    if (base && t[0] != '/' && t[0] != '#' && !debute(t, n, "http:") && !debute(t, n, "https:") && !debute(t, n, "file:")) {
         for (m = 0; base[m] && base[m] != '?' && base[m] != '#'; m++) if (base[m] == '/') d = m + 1;
         for (k = 0; k < d && k < 700; k++) b[k] = base[k];
         for (;;) {
@@ -231,13 +243,16 @@ static const char *adresse_de(struct Cascade *c, const char *base, const char *t
                 n -= 2;
             } else if (n > 2 && t[0] == '.' && t[1] == '.' && t[2] == '/') {
                 for (m = k - 1; m > 0 && b[m - 1] != '/'; m--) {}
-                if (m > 1 && b[m - 2] != '/' && b[m - 2] != ':') k = m;   /* pas au-delà de l'hôte */
+                if (racine) k = m < racine ? k : m;
+                else if (m > 1 && b[m - 2] != '/' && b[m - 2] != ':') k = m;   /* pas au-delà de l'hôte */
                 t += 3;
                 n -= 3;
             } else {
                 break;
             }
         }
+    } else if (racine && t[0] == '/' && n > 1 && t[1] != '/') {
+        for (k = 0; k < racine - 1; k++) b[k] = base[k];
     } else if (base && t[0] == '/' && n > 1 && t[1] != '/' && (debute(base, 7, "http://") || debute(base, 8, "https://"))) {
         for (m = 8; base[m] && base[m] != '/'; m++) {}
         for (k = 0; k < m && k < 700; k++) b[k] = base[k];

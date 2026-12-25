@@ -23,9 +23,12 @@
 #include "cookies.h"
 #include "icone.h"
 
+#define CARAVELLE_VERSION "0.2"     /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
+#define CHARGEUR_ABSENT (-101)              /* S167 : pas de fichier ni de disque de ce nom ; ni page, ni image, ni texte */
+#define CHARGEUR_ILLISIBLE (-102)
 #define CHARGEUR_ADRESSE (URL_HOTE + URL_CHEMIN + 16)
 #define CHARGEUR_CHAMPS 1024        /* les champs d'une demande : la limite de RH_Request (rivagehttp v2) */
 #define CHARGEUR_COOKIES 4096       /* les Set-Cookie d'une réponse : les 4 Kio d'en-têtes gardés par rivagehttp */
