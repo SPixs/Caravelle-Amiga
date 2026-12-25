@@ -60,7 +60,7 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 | `brotli.c`, `woff2.c` | les polices WOFF 2 des pages, dépliées en TrueType (dictionnaire : `ressources/Brotli.mots`) |
 | `echelle.c`, `trame.c` | réduction (deux façons : la moyenne, et celle de Chrome en couleurs vraies) ; passage aux couleurs de l'écran |
 | `cache.c` | les images décodées, gardées sous un budget |
-| `url.c`, `cookies.c`, `sha256.c` | adresses et recherche, cookies, imprévisible pour HTTPS |
+| `url.c`, `cookies.c`, `fraicheur.c`, `sha256.c` | adresses et recherche, cookies, combien de temps une réponse peut resservir, imprévisible pour HTTPS |
 | `reserve.c` | la mémoire : une réserve grandit par blocs et se rend d'un coup |
 | `description.c` | la mise en page écrite en texte, pour comparer deux machines |
 
@@ -82,6 +82,7 @@ par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbr
 | `src/disque.c` | les adresses `file:` : fichiers, textes, listes des tiroirs et des volumes |
 | `src/machine.c` | la page « À propos de cette machine » (`about:`) et `Caravelle INFOS` |
 | `src/ressources.c` | les images et les polices du moteur en arbre : dans quel ordre les demander |
+| `src/depot.c` | les fichiers des pages gardés sur le disque : leur index, à l'interface ; leur lecture et leur écriture, dans les chargeurs |
 | `src/scripts_page.c` | les scripts de la page affichée : lance `Caravelle.js`, lui donne la page, ses fichiers et les clics (`include/scripts_js.h`) |
 | `src/ancres.c`, `src/alea.c` | les autorités de confiance ; l'heure et l'imprévisible pour HTTPS |
 | `src/langue.c` | les textes, en anglais ou en français |

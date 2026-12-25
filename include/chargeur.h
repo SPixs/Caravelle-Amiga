@@ -18,6 +18,7 @@
 #define CHARGEUR_H
 #include <exec/ports.h>
 #include <exec/tasks.h>
+#include "depot.h"
 #include "url.h"
 #include "trame.h"
 #include "echelle.h"
@@ -56,6 +57,8 @@ struct Chargement {
     /* Champs de la réponse, écrits par le chargeur avant le premier paquet (ou avant la fin s'il n'y en a pas). */
     char type[96];                  /* Content-Type */
     ULONG longueur;                 /* Content-Length (S68) ; 0 s'il manque ou n'est pas un seul nombre */
+    LONG frais;                     /* brut (S178) : combien de secondes cette réponse peut resservir (fraicheur.h) */
+    UBYTE a_garder;                 /* et si elle peut aller sur le disque */
     char location[CHARGEUR_ADRESSE];/* Location d'une redirection */
     char set_cookie[CHARGEUR_COOKIES]; /* les Set-Cookie, joints par « , » (RC1) ; vide sans */
     char refresh[1024];   /* l'en-tête Refresh (RC1) ; vide sans, ou s'il ne tenait pas */
@@ -108,6 +111,15 @@ struct Chargement {
     UBYTE liaison;                  /* seulement ouvrir la connexion : elle servira à la demande suivante */
     volatile UBYTE relie;           /* écrit par le chargeur : la connexion de cette demande est ouverte ; l'interface est réveillée */
     UBYTE brut, accepte, opacite;   /* accepte : 0 une image, 1 une feuille, 2 une police, 3 un script ou des données */
+    /* S178 (depot.h). depot, écrit par l'interface : le fichier du disque à lire à la place du réseau, vide sans ; du_depot, écrit par le
+       chargeur : il en vient. deposer : au contraire, écrire ces octets là, après avoir effacé ces fichiers-ci ; fait : écrit. adresse : celle
+       du fichier, à l'interface jusqu'au retour. */
+    char depot[DEPOT_NOM], effacer[DEPOT_EFFACER][DEPOT_NOM];
+    WORD nb_effacer;
+    const UBYTE *deposer;
+    ULONG deposer_n, jusque, tics;   /* tics : ce que la lecture a pris */
+    const char *adresse;
+    UBYTE du_depot, fait;
     const UBYTE *donne;
     ULONG donne_n;
     UBYTE *fichier;

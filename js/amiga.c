@@ -45,6 +45,9 @@ static unsigned long horloge(void)
 }
 static unsigned long heure(void *ctx) { (void)ctx; return horloge() - attendu; }
 
+static UBYTE *donnes;                                    /* BESOIN_COMPILE */
+static ULONG donnes_n;
+static int compile;                                      /* la prochaine demande d'un script le prend compilé */
 static void demander(int genre, const char *adresse)
 {
     struct BesoinJs *b = &lien->besoin;
@@ -53,9 +56,10 @@ static void demander(int genre, const char *adresse)
     b->adresse = adresse;
     b->statut = 0;
     b->type[0] = b->finale[0] = 0;
-    b->octets = NULL;
-    b->n = 0;
+    b->octets = donnes;
+    b->n = donnes_n;
     b->prete = 0;
+    b->compile = (WORD)compile;
     b->l = b->h = b->r = 0;
     b->msg.mn_Node.ln_Type = NT_MESSAGE;
     b->msg.mn_Length = sizeof(*b);
@@ -73,12 +77,15 @@ static int lire(void *ctx, const char *adresse, const char *methode, const char 
     struct BesoinJs *b = &lien->besoin;
     (void)ctx, (void)corps;
     if (lien->arret || strcmp(methode, "GET")) return 0;
-    demander(!strcmp(genre, "script") ? BESOIN_SCRIPT : BESOIN_DONNEES, adresse);
+    compile = !strcmp(genre, "script");
+    demander(compile || !strcmp(genre, "module") ? BESOIN_SCRIPT : BESOIN_DONNEES, adresse);
+    compile = 0;
     if (b->statut <= 0) return 0;
     r->etat = (int)b->statut;
     r->type = b->type;
     r->texte = (char *)b->octets;
     r->n = b->n;
+    r->compile = b->compile;
     return 1;
 }
 static void rendre(void *ctx, struct ReponseJs *r) { (void)ctx; if (r->texte) FreeVec(r->texte); r->texte = NULL; }
@@ -178,6 +185,21 @@ static const char *mesurer(void *ctx, const char *html, unsigned long n, const c
 
 static int nomme(void *ctx, const char *adresse, const char *nom) { (void)ctx; return !mesure || mesure_nomme(mesure, adresse, nom); }
 
+static void compiler(void *ctx, const char *adresse, const unsigned char *octets, unsigned long n)
+{
+    struct BesoinJs *b = &lien->besoin;
+    UBYTE *o = NULL;
+    (void)ctx;
+    if (lien->arret || (octets && !(o = (UBYTE *)AllocVec(n, MEMF_ANY)))) return;
+    if (o) CopyMem((APTR)octets, o, n);
+    donnes = o;
+    donnes_n = n;
+    demander(BESOIN_COMPILE, adresse);
+    donnes = NULL;
+    donnes_n = 0;
+    if (b->octets) FreeVec(b->octets);                   /* elle n'en a pas voulu */
+}
+
 /* --- les ordres --- */
 
 static void oublier(void)
@@ -233,6 +255,7 @@ static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'
     h.prevoir = prevoir;
     h.mesurer = mesure ? mesurer : NULL;
     h.nomme = nomme;
+    h.compile = compiler;
     h.journal = journal;
     h.heure = heure;
     h.arret = &lien->arret;

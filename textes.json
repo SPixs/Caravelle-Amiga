@@ -326,6 +326,21 @@
       "id": 66,
       "en": "blue",
       "fr": "bleu"
+    },
+    "CACHE": {
+      "id": 67,
+      "en": "Kept on the disk, to open pages faster",
+      "fr": "Gardés sur le disque, pour rouvrir les pages plus vite"
+    },
+    "FICHIERS": {
+      "id": 68,
+      "en": "files",
+      "fr": "fichiers"
+    },
+    "VIDER": {
+      "id": 69,
+      "en": "Empty",
+      "fr": "Vider"
     }
   }
 }

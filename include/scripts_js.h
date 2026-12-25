@@ -8,7 +8,7 @@
 #include <exec/ports.h>
 #include <exec/tasks.h>
 
-#define LIAISON_VERSION 4            /* un programme d'une autre version ne répond pas : rendu -2 */
+#define LIAISON_VERSION 5            /* un programme d'une autre version ne répond pas : rendu -2 */
 #define LIAISON_ADRESSE 4300
 enum { ORDRE_PAGE = 1, ORDRE_CLIC, ORDRE_VALEUR, ORDRE_ENTREE, ORDRE_TAILLE, ORDRE_OUBLIER, ORDRE_FIN };
 struct OrdreJs {
@@ -36,7 +36,7 @@ struct OrdreJs {
     ULONG ms_compile, utiles, tenue, tenue_max, feuilles;   /* et la mise en page comprise, au plus haut ; les feuilles et les polices gardées */
     WORD nb_mesures, erreurs;
 };
-enum { BESOIN_SCRIPT = 1, BESOIN_DONNEES, BESOIN_FEUILLE, BESOIN_POLICE, BESOIN_TAILLE, BESOIN_PREVOIR };
+enum { BESOIN_SCRIPT = 1, BESOIN_DONNEES, BESOIN_FEUILLE, BESOIN_POLICE, BESOIN_TAILLE, BESOIN_PREVOIR, BESOIN_COMPILE };
 struct BesoinJs {
     struct Message msg;
     UWORD genre;
@@ -46,6 +46,9 @@ struct BesoinJs {
     char finale[LIAISON_ADRESSE];    /* après une redirection */
     UBYTE *octets;
     ULONG n;
+    /* BESOIN_SCRIPT : compile, à la demande, veut dire « compilé, si tu l'as » ; au retour, il l'est. BESOIN_COMPILE : octets, un script de cette
+       adresse une fois compilé, passe à Caravelle ; NULL : celui qu'elle a rendu ne vaut rien. */
+    WORD compile;
     WORD prete;                      /* octets reste à Caravelle, bon jusqu'à ORDRE_OUBLIER */
     int l, h, r;                     /* BESOIN_TAILLE : res_taille */
 };

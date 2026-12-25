@@ -6,6 +6,7 @@
 #include <dos/dostags.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include "fraicheur.h"
 #include "alea.h"
 #include "brotli.h"
 #include "chargeur.h"
@@ -261,6 +262,19 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
         if (RH_Header(lib, session, "content-length", lu, sizeof(lu)) > 0) c->longueur = longueur_lue(lu);
         if (statut >= 300 && statut < 400 &&
             RH_Header(lib, session, "location", c->location, sizeof(c->location)) < 0) c->location[0] = 0;
+        c->frais = FRAIS_INCONNU;
+        c->a_garder = 0;
+        if (c->brut && statut == 200) {
+            char cc[256], expires[64], date[64], age[16], vary[200];
+            int garder;
+            if (RH_Header(lib, session, "cache-control", cc, sizeof(cc)) < 0) CopyMem((APTR)"no-store", cc, 9);   /* trop long : dans le doute */
+            if (RH_Header(lib, session, "vary", vary, sizeof(vary)) < 0) CopyMem((APTR)"*", vary, 2);
+            if (RH_Header(lib, session, "expires", expires, sizeof(expires)) < 0) expires[0] = 0;
+            if (RH_Header(lib, session, "date", date, sizeof(date)) < 0) date[0] = 0;
+            if (RH_Header(lib, session, "age", age, sizeof(age)) < 0) age[0] = 0;
+            c->frais = fraicheur(cc, expires, date, age, vary, heure_unix(), &garder);
+            c->a_garder = garder && !c->set_cookie[0] && c->frais > 0;
+        }
     }
     int i = 0;
     if (c->brut) {                       /* S160 */
@@ -392,6 +406,21 @@ static int meme_origine(const struct Chargement *c, const char *hote, UWORD port
    demandes et garde la connexion quand rivagehttp la dit réutilisable et que la demande suivante va à la même
    origine ; terminer l'arrête. Une demande refusée sur une connexion gardée (le serveur l'a fermée entre-temps) est
    refaite une fois sur une connexion neuve. */
+static int depot_ici(struct Chargement *c)               /* S178 : la réponse d'une autre fois, sur le disque */
+{
+    ULONG ici;
+    c->relie = 1;
+    if (!(c->fichier = depot_lire(c->depot, c->adresse, c->type, sizeof(c->type), &c->fichier_n, &c->jusque, &c->tics))) {
+        c->relie = 0;
+        return 0;
+    }
+    ici = heure_unix();
+    c->frais = c->jusque > ici ? (LONG)(c->jusque - ici) : 0;
+    c->a_garder = 0;
+    c->du_depot = 1;
+    return 1;
+}
+
 static void entree(void)
 {
     struct Process *moi = (struct Process *)FindTask(NULL);
@@ -418,7 +447,17 @@ static void entree(void)
         SetSignal(0, SIGBREAKF_CTRL_C);          /* une annulation d'avant ne vaut pas pour celle-ci */
         LONG statut = port ? CHARGEUR_SANS_BIBLIOTHEQUE : RH_MEMORY;
         c->reprise = 0;
-        if (c->donne) {                          /* S160 : sans réseau */
+        c->du_depot = c->fait = 0;
+        if (c->nb_effacer || c->deposer) {       /* S178 : le disque, sans réseau */
+            c->reprise = session != NULL;
+            c->relie = 1;
+            while (c->nb_effacer) DeleteFile((CONST_STRPTR)c->effacer[--c->nb_effacer]);
+            if (c->deposer) c->fait = (UBYTE)depot_ecrire(c->depot, c->adresse, c->type, c->deposer, c->deposer_n, c->jusque);
+            statut = 0;
+        } else if (c->depot[0] && depot_ici(c)) {
+            c->reprise = session != NULL;
+            statut = 200;
+        } else if (c->donne) {                   /* S160 : sans réseau */
             c->reprise = session != NULL;
             MESURER(M_DECODER, decoder(c));
             statut = 200;
@@ -516,7 +555,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
     c->statut = 0;
     c->erreur_lecture = 0;
     c->octets = 0;
-    c->type[0] = 0;
+    if (!c->deposer) c->type[0] = 0;
     c->longueur = 0;
     c->location[0] = 0;
     c->set_cookie[0] = 0;

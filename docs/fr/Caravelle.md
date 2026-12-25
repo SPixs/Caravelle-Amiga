@@ -67,6 +67,7 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | Action | Effet |
 |---|---|
 | Ctrl-L | aller dans la barre d'adresse |
+| Ctrl-R | recharger la page : tout est redemandé au site |
 | Ctrl-O | ouvrir une page, une image ou un texte d'un disque |
 | Flèches haut et bas ; Maj + flèches, ou barre d'espace | une ligne ; une page |
 | Flèches gauche et droite | sur le côté, quand la page est plus large que la fenêtre |
@@ -79,6 +80,22 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | Échap | arrêter le chargement ; sans chargement, quitter |
 
 Un bouton à plat, sans relief, n'a rien à faire pour l'instant : « précédent » au début, par exemple.
+
+## Ce que Caravelle garde sur le disque
+
+Sur l'écran d'une carte graphique, Caravelle garde les images, les styles, les polices et les scripts des pages, dans le tiroir `Cache` à côté du programme. Une page déjà vue se rouvre
+sans les redemander, même après un redémarrage. Chaque site dit combien de temps ses fichiers sont bons ; ceux qui interdisent de les garder ne le sont pas, et les pages elles-mêmes sont
+toujours redemandées.
+
+- **Taille** : 20 Mio au plus, et jamais plus de la moitié de ce que le volume a de libre. Les fichiers les moins récemment servis partent d'abord.
+- **Changer la taille** (en Mio ; 0 : rien sur le disque) :
+
+      SetEnv CaravelleCache 50
+      Copy ENV:CaravelleCache ENVARC:
+
+- **Voir et vider** : tapez `about:` dans la barre d'adresse, puis choisissez « Vider ».
+
+Un disque lent ne sert que ce qu'il rend plus vite que le réseau : Caravelle mesure sa vitesse.
 
 ## Sur un écran de 256 couleurs ou moins
 

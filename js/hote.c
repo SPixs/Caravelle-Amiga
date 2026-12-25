@@ -7,6 +7,7 @@
 #include "quickjs/quickjs.h"
 #include "dom.inc"                                       /* fait par outils/dom_inclus.py : dom_js, entites_js */
 
+struct Precompile { struct Precompile *suivant; struct ReponseJs r; char adresse[1]; };
 struct PageJs {
     struct HoteJs h;
     JSRuntime *rt;
@@ -16,6 +17,7 @@ struct PageJs {
     int nb_cadres;
     unsigned long total;                                 /* h.total avant les cadres */
     unsigned long compile;                               /* ms passées à compiler */
+    struct Precompile *precompiles;                      /* rendus par lire, pas encore exécutés */
     int arrete;                                          /* le temps est écoulé : plus rien ne s'exécute */
 };
 
@@ -81,7 +83,19 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
         a = JS_NewArray(c);
         JS_SetPropertyUint32(c, a, 0, JS_NewInt32(c, r.etat));
         JS_SetPropertyUint32(c, a, 1, JS_NewString(c, r.type ? r.type : ""));
-        JS_SetPropertyUint32(c, a, 2, JS_NewStringLen(c, r.texte ? r.texte : "", r.texte ? r.n : 0));
+        if (r.compile && !strcmp(s[3], "script")) {      /* S178 : son texte reste vide ; f_evaluer reconnaît l'adresse */
+            struct Precompile *q = (struct Precompile *)malloc(sizeof(*q) + strlen(s[0]));
+            JS_SetPropertyUint32(c, a, 2, JS_NewString(c, ""));
+            if (q) {
+                strcpy(q->adresse, s[0]);
+                q->r = r;
+                q->suivant = p->precompiles;
+                p->precompiles = q;
+                r.texte = 0;
+            }
+        } else {
+            JS_SetPropertyUint32(c, a, 2, JS_NewStringLen(c, r.texte ? r.texte : "", r.texte ? r.n : 0));
+        }
         if (p->h.rendre) p->h.rendre(p->h.ctx, &r);
     }
     for (k = 0; k < 4; k++) JS_FreeCString(c, s[k]);
@@ -381,28 +395,63 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 }
 
 /* __evaluer(texte, adresse, module) : l'exception revient à dom.js. */
+/* Le script de cette adresse, s'il est venu compilé. JS_UNDEFINED : non ; une exception : il ne vaut rien. */
+static JSValue precompile(JSContext *c, struct PageJs *p, const char *adresse)
+{
+    struct Precompile **q = &p->precompiles, *x;
+    JSValue r;
+    while (*q && strcmp((*q)->adresse, adresse)) q = &(*q)->suivant;
+    if (!(x = *q)) return JS_UNDEFINED;
+    *q = x->suivant;
+    r = JS_ReadObject(c, (const uint8_t *)x->r.texte, x->r.n, JS_READ_OBJ_BYTECODE);
+    if (p->h.rendre) p->h.rendre(p->h.ctx, &x->r);
+    free(x);
+    return r;
+}
+
+/* __evaluer(texte, adresse, module, extérieur) : le quatrième dit que le texte vient de cette adresse, qui le garde compilé. */
 static JSValue f_evaluer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
-    size_t l;
+    size_t l, k;
     const char *s, *u;
-    int module = n > 2 && JS_ToBool(c, v[2]) > 0;
-    JSValue r;
+    int module = n > 2 && JS_ToBool(c, v[2]) > 0, dehors = n > 3 && JS_ToBool(c, v[3]) > 0;
+    struct PageJs *p = page_de(c);
+    struct ReponseJs neuf;
+    unsigned long avant;
+    uint8_t *o;
+    JSValue r = JS_UNDEFINED;
     (void)t;
     if (n < 2 || !(s = JS_ToCStringLen(c, &l, v[0]))) return JS_EXCEPTION;
     if (!(u = JS_ToCString(c, v[1]))) {
         JS_FreeCString(c, s);
         return JS_EXCEPTION;
     }
-    page_de(c)->debut = page_de(c)->h.heure(page_de(c)->h.ctx);
+    p->debut = p->h.heure(p->h.ctx);
+    memset(&neuf, 0, sizeof(neuf));
+    avant = p->h.heure(p->h.ctx);
     if (module) {
         r = JS_Eval(c, s, l, u, JS_EVAL_TYPE_MODULE);
     } else {
-        struct PageJs *p = page_de(c);
-        unsigned long avant = p->h.heure(p->h.ctx);
-        r = JS_Eval(c, s, l, u, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (dehors && !l) {
+            r = precompile(c, p, u);
+            if (JS_IsException(r)) {                     /* d'une autre version : son texte, comme la première fois */
+                JS_FreeValue(c, JS_GetException(c));
+                r = JS_UNDEFINED;
+                if (p->h.compile) p->h.compile(p->h.ctx, u, 0, 0);
+                if (!p->h.lire || !p->h.lire(p->h.ctx, u, "GET", "", "module", &neuf)) neuf.texte = 0;
+            }
+        }
+        if (JS_IsUndefined(r)) {
+            r = JS_Eval(c, neuf.texte ? neuf.texte : s, neuf.texte ? neuf.n : l, u, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+            if (dehors && l + neuf.n > 2000 && p->h.compile && !JS_IsException(r) && (o = JS_WriteObject(c, &k, r, JS_WRITE_OBJ_BYTECODE)) != 0) {
+                p->h.compile(p->h.ctx, u, o, (unsigned long)k);
+                js_free(c, o);
+            }
+        }
         p->compile += p->h.heure(p->h.ctx) - avant;
         if (!JS_IsException(r)) r = JS_EvalFunction(c, r);
     }
+    if (neuf.texte && p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
     JS_FreeCString(c, s);
     JS_FreeCString(c, u);
     if (JS_IsException(r)) return r;
@@ -453,7 +502,7 @@ static JSModuleDef *module_lire(JSContext *c, const char *nom, void *v)
     char *t;
     (void)v;
     memset(&r, 0, sizeof(r));
-    if (!p->h.lire || !p->h.lire(p->h.ctx, nom, "GET", "", "script", &r) || r.etat >= 400 || !r.texte) {
+    if (!p->h.lire || !p->h.lire(p->h.ctx, nom, "GET", "", "module", &r) || r.etat >= 400 || !r.texte) {
         if (r.texte && p->h.rendre) p->h.rendre(p->h.ctx, &r);
         JS_ThrowTypeError(c, "Failed to fetch dynamically imported module: %s", nom);
         return 0;
@@ -497,7 +546,7 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     poser_f(c, g, "__journal", f_journal, 1);
     poser_f(c, g, "__lire", f_lire, 4);
     poser_f(c, g, "__coder", f_coder, 2);
-    poser_f(c, g, "__evaluer", f_evaluer, 3);
+    poser_f(c, g, "__evaluer", f_evaluer, 4);
     poser_f(c, g, "__microtaches", f_microtaches, 0);
     if (h->prevoir) poser_f(c, g, "__prevoir", f_prevoir, 1);
     if (h->mesurer) poser_f(c, g, "__mesurer", f_mesurer, 7);
@@ -688,6 +737,12 @@ unsigned long js_memoire(const struct PageJs *p)
 void js_fermer(struct PageJs *p)
 {
     if (!p) return;
+    while (p->precompiles) {
+        struct Precompile *q = p->precompiles;
+        p->precompiles = q->suivant;
+        if (p->h.rendre) p->h.rendre(p->h.ctx, &q->r);
+        free(q);
+    }
     while (p->nb_cadres) JS_FreeContext(p->cadres[--p->nb_cadres]);
     if (p->c) JS_FreeContext(p->c);
     JS_FreeRuntime(p->rt);

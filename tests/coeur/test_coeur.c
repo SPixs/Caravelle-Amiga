@@ -4,6 +4,7 @@
 #include <string.h>
 #include "caracteres.h"
 #include "cookies.h"
+#include "fraicheur.h"
 #include "css.h"
 #include "description.h"
 #include "jpeg.h"
@@ -2966,6 +2967,22 @@ static int date_est(const char *t, unsigned long attendu)
     return cookies_date(t, (int)strlen(t), &h) && h == attendu;
 }
 
+static void essais_fraicheur(void)                       /* S178 : ce qui peut resservir, et combien de temps */
+{
+    static const struct { const char *cc, *expires, *date, *age, *vary; long s; int garder; } e[] = {
+        {"public, max-age=31536000, immutable", 0, 0, 0, "Accept-Encoding", 31536000, 1}, {"max-age=600", 0, 0, "100", 0, 500, 1},
+        {"max-age=600", "Thu, 01 Jan 1970 00:00:00 GMT", 0, "700", 0, 0, 1}, {"no-store, max-age=600", 0, 0, 0, 0, 0, 0}, {"No-Cache", 0, 0, 0, 0, 0, 1},
+        {"private, max-age=60", 0, 0, 0, 0, 60, 0}, {"", "Thu, 24 Dec 2026 13:00:00 GMT", "Thu, 24 Dec 2026 12:00:00 GMT", 0, 0, 3600, 1},
+        {"", "Thu, 24 Dec 2026 13:00:00 GMT", 0, 0, 0, 1800, 1}, {"", "0", 0, 0, 0, 0, 1}, {0, 0, 0, 0, 0, FRAIS_INCONNU, 1}, {"public", 0, 0, 0, 0, FRAIS_INCONNU, 1},
+        {"max-age=\"90\"", 0, 0, 0, 0, 90, 1}, {"max-age=abc", 0, 0, 0, 0, 0, 1}, {"max-age=99999999999999", 0, 0, 0, 0, FRAIS_AN, 1}, {"s-maxage=5,max-age=7", 0, 0, 0, 0, 7, 1},
+        {"max-age=600", 0, 0, 0, "*", 0, 0}, {"max-age=600", 0, 0, 0, "Accept, Cookie", 0, 0}, {"x=\"no-store, y\", max-age=3", 0, 0, 0, 0, 3, 1}};
+    unsigned k;
+    for (k = 0; k < sizeof(e) / sizeof(e[0]); k++) {
+        int g = -1;
+        VERIFIER(fraicheur(e[k].cc, e[k].expires, e[k].date, e[k].age, e[k].vary, 1798115400UL, &g) == e[k].s && g == e[k].garder);
+    }
+}
+
 static void essais_cookies(void)
 {
     static struct Cookies j;
@@ -5012,6 +5029,7 @@ int main(void)
     essais_valign();
     essais_tableaux_chrome();
     essais_url();
+    essais_fraicheur();
     essais_cookies();
     essais_referent();
     essais_refresh();

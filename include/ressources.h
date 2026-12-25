@@ -20,7 +20,8 @@
 #define RES_PRIORITE 2
 #define RES_PRIORITE_ECRAN 1
 #define RES_PRIORITE_LOIN (-2)       /* après les scripts (-1, S173) */
-#define RES_FICHIERS_OCTETS (6UL * 1024UL * 1024UL)   /* les fichiers gardés, tels que reçus */
+#define RES_FICHIERS_OCTETS (6UL * 1024UL * 1024UL)   /* les fichiers gardés, tels que reçus : au moins ; un huitième de la Fast libre (S178) */
+#define RES_FICHIERS_MAX (24UL * 1024UL * 1024UL)
 
 enum { FICHIER_RIEN, FICHIER_EN_COURS, FICHIER_LA, FICHIER_ECHEC };
 struct Telecharge {
@@ -37,8 +38,13 @@ struct Telecharge {
     /* S173 : une feuille, un script, des données : ce qu'en disait la réponse. */
     UBYTE texte;                     /* TEXTE_… ; 0 : une image ou une police */
     UBYTE prevu;                     /* un script que la page va lire */
+    UBYTE module;                    /* demandé en texte */
+    UBYTE compile, gardable;         /* un script : octets, c'est lui compilé ; son site permet de le garder */
+    UBYTE a_deposer, depose;         /* S178 : à écrire sur le disque ; un chargeur l'écrit */
+    UBYTE perime;                    /* « recharger » l'a écarté, alors qu'on le lisait encore */
     UBYTE prete;                     /* le programme des scripts lit ce texte-là, sans copie (S177) */
     int visite;                      /* celle où il est venu */
+    ULONG jusque;                    /* heure Unix où il faudra le redemander (S178) ; 0 : le site n'en dit rien */
     WORD statut;
     char type[64];
     char *finale;                    /* son adresse après une redirection (AllocVec), NULL sans */
@@ -53,7 +59,11 @@ struct Renvoi {                      /* une adresse telle qu'écrite dans la pag
 };
 struct Ressources {
     struct Chargement *c[RES_CHARGEURS], *local;
-    struct { UBYTE genre, suites; void *objet; } t[RES_CHARGEURS];   /* 1 : une feuille ; 2 : un fichier ; 3 : une connexion d'avance */
+    struct { UBYTE genre, suites; void *objet; } t[RES_CHARGEURS];   /* 1 : une feuille ; 2 : un fichier ; 3 : une connexion d'avance ; 4 : le disque */
+    struct Depot depot;              /* S178 */
+    char ecrite[RES_CHARGEURS][CHARGEUR_ADRESSE + 8];   /* l'adresse que chacun lit, pour le disque */
+    int sans_depot;                  /* cette page a été « rechargée » : tout vient du réseau */
+    ULONG du_depot, deposes;         /* pour les essais */
     int local_actif, local_generation;
     unsigned local_numero;
     struct Telecharge *local_f;
@@ -67,7 +77,8 @@ struct Ressources {
     const struct Url *page;
     int prete;                       /* elle a une adresse */
     struct Telecharge *fichiers;
-    ULONG octets, horloge;
+    ULONG octets, plafond, horloge;
+    int recharger;                   /* écrit par l'appelant : la prochaine page redemande tout */
     struct Renvoi *renvois[256];
     struct Reserve reserve;          /* les renvois */
     struct ImageVue *vues;           /* par numéro d'image, moins un */
@@ -92,6 +103,8 @@ struct Ressources {
 enum { RES_PAS_A_MOI, RES_RIEN, RES_DISPOSER, RES_TAILLE, RES_LISTE, RES_LISTE_LOIN, RES_IMAGE };
 /* RES_TAILLE : celle d'une image dont la place des boîtes dépend ; RES_LISTE : seulement ce qui se peint en dépend, à l'écran ou loin de lui. */
 
+/* Rien ne presse : un fichier de plus sur le disque, ou l'index s'ils y sont tous. */
+void res_deposer(struct Ressources *r);
 int res_ouvrir(struct Ressources *r, struct Cache *cache, struct MsgPort *port, struct Ancres *ancres, const char *fichier_ancres, const struct Cookies *jar);
 /* Une nouvelle page, avec ce moteur ; page : son adresse (NULL : une page interne, sans réseau). */
 void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page);

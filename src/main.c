@@ -1047,7 +1047,12 @@ static void nouvelle_page(struct Navigateur *n)
 {
     champ_quitter(n);
     if (n->scripts) scripts_oublier(n->scripts, n->res);
-    if (n->res) cache_nouvelle_page(&n->cache);
+    if (n->res) {
+        ULONG budget = n->cache.budget;
+        if (n->res->recharger) n->cache.budget = 0;      /* « recharger » : les images aussi */
+        cache_nouvelle_page(&n->cache);
+        n->cache.budget = budget;
+    }
     else images_liberer(n, 0);
     source_liberer(n);
     valeurs_oublier(n);
@@ -1293,6 +1298,7 @@ static void noter_memoire(struct Navigateur *n, const char *quoi, ULONG a, ULONG
 }
 static void memoire_page(struct Navigateur *n, const char *quoi)   /* document, styles, boîtes, liste, fichiers, images, page */
 {
+    if (n->sortie && n->res) noter_instant(n, "reseau", n->res->demandes - n->res->du_depot), noter_instant(n, "disque", n->res->du_depot), noter_instant(n, "debit", n->res->depot.debit), noter_instant(n, "depot", n->res->depot.total);
     if (n->sortie && n->res) noter_memoire(n, quoi, n->moteur->doc.pris, n->moteur->styles.pris, n->moteur->boites.pris, n->moteur->liste.pris, n->res->octets, n->cache.total, n->page->reserve.pris);
 }
 
@@ -1448,7 +1454,7 @@ static void decrire_machine(struct Navigateur *n, void (*ligne)(void *, const ch
     machine_decrire(&m);
 }
 
-static void a_propos(struct Navigateur *n)
+static void a_propos(struct Navigateur *n, const char *demande)
 {
     const char *couleurs[3] = {TEXTE(ROUGE), TEXTE(VERT), TEXTE(BLEU)};
     static const char *const codes[3] = {"ff0000", "00ff00", "0000ff"};
@@ -1456,6 +1462,8 @@ static void a_propos(struct Navigateur *n)
     int k;
     attendre_fin(n);
     refresh_annuler(n);
+    while (*demande == ' ') demande++;
+    if (n->res && (demande[6] | 32) == 'v') depot_vider(&n->res->depot);   /* « about:vider » (S178) */
     if (n->a_url && url_ecrire(&n->url, actuelle, ADRESSE) > 0) {
         empiler(n->histoire, &n->nb_histoire, actuelle);
         n->nb_suivantes = 0;
@@ -1476,6 +1484,20 @@ static void a_propos(struct Navigateur *n)
         ajouter(n->html, sizeof(n->html), "</td>");
     }
     ajouter(n->html, sizeof(n->html), "</tr></table><p>");
+    if (n->res && n->res->depot.limite) {
+        ajouter_echappe(n->html, sizeof(n->html), TEXTE(CACHE));
+        ajouter(n->html, sizeof(n->html), ": ");
+        ajouter_nombre(n->html, sizeof(n->html), (ULONG)n->res->depot.nb);
+        ajouter(n->html, sizeof(n->html), " ");
+        ajouter_echappe(n->html, sizeof(n->html), TEXTE(FICHIERS));
+        ajouter(n->html, sizeof(n->html), ", ");
+        ajouter_nombre(n->html, sizeof(n->html), n->res->depot.total >> 10);
+        ajouter(n->html, sizeof(n->html), " / ");
+        ajouter_nombre(n->html, sizeof(n->html), n->res->depot.limite >> 10);
+        ajouter(n->html, sizeof(n->html), " KiB. <a href=\"about:vider\">");
+        ajouter_echappe(n->html, sizeof(n->html), TEXTE(VIDER));
+        ajouter(n->html, sizeof(n->html), "</a></p><p>");
+    }
     ajouter_echappe(n->html, sizeof(n->html), TEXTE(A_PROPOS_AIDE));
     ajouter(n->html, sizeof(n->html), "</p>");
     n->a_url = 0;
@@ -2984,7 +3006,7 @@ static void suivre_lien(struct Navigateur *n, unsigned lien)
         return;
     }
     if (!n->a_url) {                                     /* la page d'accueil : son lien vers les disques (S167) */
-        if (est_a_propos(href)) a_propos(n);
+        if (est_a_propos(href)) a_propos(n, href);
         else if (url_lire(&u, href) == URL_OK) naviguer(n, &u);
         return;
     }
@@ -2999,7 +3021,7 @@ static void suivre_lien(struct Navigateur *n, unsigned lien)
         if (y >= 0) vue_aller(&n->vue, n->page, y);
         return;
     }
-    if (r == URL_SCHEMA && n->url.schema == SCHEMA_FICHIER && est_a_propos(href)) { a_propos(n); return; }   /* une page du disque y mène, comme celle d'accueil */
+    if (r == URL_SCHEMA && n->url.schema == SCHEMA_FICHIER && est_a_propos(href)) { a_propos(n, href); return; }   /* une page du disque y mène, comme celle d'accueil */
     if (r == URL_SCHEMA) { etat(n, TEXTE(SCHEMA)); return; }
     if (r != URL_OK) { etat(n, TEXTE(ADRESSE_INVALIDE)); return; }
     naviguer(n, &u);
@@ -3100,7 +3122,7 @@ static void adresse_tapee(struct Navigateur *n)
 {
     struct Url u;
     const char *tape = vue_texte_adresse(&n->vue);
-    if (est_a_propos(tape)) a_propos(n);
+    if (est_a_propos(tape)) a_propos(n, tape);
     else if (nom_amigados(tape, &u)) naviguer(n, &u);
     else if (url_a_chercher(tape)) chercher(n, tape);
     else if (tape[0] && url_lire(&u, tape) == URL_OK) naviguer(n, &u);
@@ -3120,6 +3142,7 @@ static void outil(struct Navigateur *n, int id)
         } else if (n->a_url) {
             struct Url u = n->url;
             n->redirections = 0;
+            if (n->res) n->res->recharger = 1;
             aller(n, &u, 0);
         }
     } else if (id == VUE_OUTIL_ACCUEIL) {
@@ -3319,6 +3342,8 @@ static void boucle(struct Navigateur *n, LONG secondes)
                     parcourir(n, -1);
                 } else if (code == 12) {                /* Ctrl-L */
                     vue_activer_adresse(&n->vue);
+                } else if (code == 18) {                /* Ctrl-R */
+                    outil(n, VUE_OUTIL_RECHARGER);
                 } else if (code == 15) {                /* Ctrl-O */
                     ouvrir_fichier(n);
                 } else if (code == 9) {                 /* Tab */
@@ -3409,6 +3434,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
             barre_bouge = 0;
         }
         if (!quitter && n->page->moteur && n->res && n->dispositions && n->res->y0 != n->vue.defilement) horizon_avancer(n);   /* S170 : défiler demande les images qui viennent, même page finie */
+        if (!quitter && n->res && !n->en_cours && n->dispositions && !n->a_disposer && !n->res_actifs && !(n->scripts && n->scripts->occupe)) res_deposer(n->res);
         vue_outils(&n->vue, n->nb_histoire > 0, n->nb_suivantes > 0, n->en_cours);   /* redessinés s'ils changent */
     }
 }
@@ -3523,6 +3549,12 @@ int main(void)
                 n->res = NULL;
             }
             if (n->res) scripts_ouvrir(n);               /* S173 */
+            if (n->res) {                                /* S178 : ENV:CaravelleCache, en Mio ; 0 : rien sur le disque */
+                char quoi[12] = "";
+                LONG mio = DEPOT_DEFAUT;
+                if (GetVar((CONST_STRPTR)"CaravelleCache", (STRPTR)quoi, sizeof(quoi), 0) > 0 && StrToLong((CONST_STRPTR)quoi, &mio) <= 0) mio = DEPOT_DEFAUT;
+                depot_ouvrir(&n->res->depot, mio);
+            }
             if (n->res) n->chargement->priorite = 1;     /* la page elle-même : comme les chargeurs de ressources.c */
             if (n->res) n->cache.budget = libre / 4 > 32UL * 1024UL * 1024UL ? 32UL * 1024UL * 1024UL : libre / 4;
         }
@@ -3546,7 +3578,7 @@ int main(void)
         if (infos) {                                     /* S168 : dans le Shell, puis la fin */
             decrire_machine(n, ligne_shell);
         } else if (adresse && est_a_propos(adresse)) {
-            a_propos(n);
+            a_propos(n, adresse);
             if (n->sortie) ecrire_sortie(n);
         } else if (a_ouvrir) {
             aller(n, &u, 0);

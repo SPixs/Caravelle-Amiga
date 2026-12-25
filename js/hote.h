@@ -5,11 +5,13 @@
 #ifndef HOTE_H
 #define HOTE_H
 
-struct ReponseJs { int etat; const char *type; char *texte; unsigned long n; };   /* texte : à l'appelant, repris par rendre */
+struct ReponseJs { int etat; const char *type; char *texte; unsigned long n; int compile; };   /* texte : à l'appelant, repris par rendre ; compile : ce qu'il a reçu de compile */
 struct HoteJs {
-    /* Lit une adresse ; genre : "script", "fetch" ou "xhr". Rend 0 si rien ne viendra. */
+    /* Lit une adresse ; genre : "script" (il peut être rendu compilé), "module", "fetch" ou "xhr". Rend 0 si rien ne viendra. */
     int (*lire)(void *ctx, const char *adresse, const char *methode, const char *corps, const char *genre, struct ReponseJs *r);
     void (*rendre)(void *ctx, struct ReponseJs *r);
+    /* Un script de cette adresse, compilé : à garder à la place de son texte ; octets NULL : celui qui a été rendu ne vaut rien. NULL sans. */
+    void (*compile)(void *ctx, const char *adresse, const unsigned char *octets, unsigned long n);
     /* Des adresses que la page va lire, une par ligne : de quoi les demander d'avance ; NULL sans. */
     void (*prevoir)(void *ctx, const char *adresses);
     /* La géométrie de cette page (geometrie.h) ; NULL sans. Le texte est à l'appelant, bon jusqu'au prochain appel. */

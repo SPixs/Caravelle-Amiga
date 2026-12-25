@@ -153,7 +153,7 @@ static int nomme_ici(void *ctx, const char *adresse, const char *nom) { (void)ct
 
 int main(int argc, char **argv)
 {
-    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3", NULL, 0};
+    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3", NULL, 0};
     const char *adresse = "http://localhost/", *nom = NULL, *actes[64];
     int nb_actes = 0, i, fin;
     long avance = 3000;
