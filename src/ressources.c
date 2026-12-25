@@ -272,8 +272,8 @@ static int chargeur_pour(const struct Ressources *r, const struct Url *u)
     return neuf >= 0 ? neuf : autre;
 }
 
-/* Le nom, sur le disque, d'un script compilé. Le nombre change avec ce que QuickJS écrit. */
-#define COMPILE "js1:"
+/* Le nom, sur le disque, d'un script compilé. Le nombre change avec ce que QuickJS écrit (BC_VERSION, dans js/quickjs/quickjs.c) : ceux d'avant ne sont plus lus. */
+#define COMPILE "js2:"
 static void adresse_compilee(char *t, const char *adresse)
 {
     int k, i;

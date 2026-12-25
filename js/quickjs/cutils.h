@@ -149,6 +149,13 @@ static inline int ctz64(uint64_t a)
     return __builtin_ctzll(a);
 }
 
+/* Caravelle: the 68020 reads and writes any address in one go, but gcc splits a packed access into bytes */
+#ifdef __mc68020__
+#define UNALIGNED(bits, tab) (*(uint##bits##_t *)(tab))
+#else
+#define UNALIGNED(bits, tab) (((struct packed_u##bits *)(tab))->v)
+#endif
+
 struct __attribute__((packed)) packed_u64 {
     uint64_t v;
 };
@@ -163,47 +170,47 @@ struct __attribute__((packed)) packed_u16 {
 
 static inline uint64_t get_u64(const uint8_t *tab)
 {
-    return ((const struct packed_u64 *)tab)->v;
+    return UNALIGNED(64, tab);
 }
 
 static inline int64_t get_i64(const uint8_t *tab)
 {
-    return (int64_t)((const struct packed_u64 *)tab)->v;
+    return (int64_t)UNALIGNED(64, tab);
 }
 
 static inline void put_u64(uint8_t *tab, uint64_t val)
 {
-    ((struct packed_u64 *)tab)->v = val;
+    UNALIGNED(64, tab) = val;
 }
 
 static inline uint32_t get_u32(const uint8_t *tab)
 {
-    return ((const struct packed_u32 *)tab)->v;
+    return UNALIGNED(32, tab);
 }
 
 static inline int32_t get_i32(const uint8_t *tab)
 {
-    return (int32_t)((const struct packed_u32 *)tab)->v;
+    return (int32_t)UNALIGNED(32, tab);
 }
 
 static inline void put_u32(uint8_t *tab, uint32_t val)
 {
-    ((struct packed_u32 *)tab)->v = val;
+    UNALIGNED(32, tab) = val;
 }
 
 static inline uint32_t get_u16(const uint8_t *tab)
 {
-    return ((const struct packed_u16 *)tab)->v;
+    return UNALIGNED(16, tab);
 }
 
 static inline int32_t get_i16(const uint8_t *tab)
 {
-    return (int16_t)((const struct packed_u16 *)tab)->v;
+    return (int16_t)UNALIGNED(16, tab);
 }
 
 static inline void put_u16(uint8_t *tab, uint16_t val)
 {
-    ((struct packed_u16 *)tab)->v = val;
+    UNALIGNED(16, tab) = val;
 }
 
 static inline uint32_t get_u8(const uint8_t *tab)

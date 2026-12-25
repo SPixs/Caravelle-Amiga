@@ -49,6 +49,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
 int lre_get_alloc_count(const uint8_t *bc_buf);
 int lre_get_capture_count(const uint8_t *bc_buf);
 int lre_get_flags(const uint8_t *bc_buf);
+int lre_byte_swap(uint8_t *buf, size_t buf_len, BOOL native);
 const char *lre_get_groupnames(const uint8_t *bc_buf);
 int lre_exec(uint8_t **capture,
              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,

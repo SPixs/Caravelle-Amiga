@@ -42,7 +42,7 @@ static int demander(const char *adresse, struct ReponseJs *r)
     size_t place = 1 << 16, t = 0, l;
     FILE *f;
     if (strchr(adresse, '\'')) return 0;
-    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3' -w '\n%%{http_code} %%{content_type}' '%s'", adresse);
+    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.4' -w '\n%%{http_code} %%{content_type}' '%s'", adresse);
     if (!(f = popen(ligne, "r"))) return 0;
     r->texte = malloc(place + 1);
     while ((l = fread(r->texte + t, 1, place - t, f)) > 0) if ((t += l) == place) r->texte = realloc(r->texte, (place *= 2) + 1);
@@ -160,7 +160,7 @@ static int nomme_ici(void *ctx, const char *adresse, const char *nom) { (void)ct
 
 int main(int argc, char **argv)
 {
-    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3", NULL, 0, NULL, 0};
+    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.4", NULL, 0, NULL, 0};
     const char *adresse = "http://localhost/", *nom = NULL, *actes[64];
     int nb_actes = 0, i, fin;
     long avance = 3000;

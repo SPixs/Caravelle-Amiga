@@ -43,9 +43,11 @@ $(OUT)/hote/rendu: outils/rendu.c outils/police_fichier.c outils/police_fichier.
 # --- Les scripts des pages, sur le PC : QuickJS (js/quickjs), son DOM (js/dom.js) et la mise en page du cœur ---
 QUICKJS := quickjs libregexp libunicode cutils dtoa
 VERSION_QUICKJS := $(shell cat js/quickjs/VERSION)
-$(OUT)/js/dom.inc: js/dom.js js/entites.txt outils/dom_inclus.py
+$(OUT)/js/dom.inc: js/dom.js js/entites.txt outils/dom_inclus.py outils/dom_compile.c $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS))
 	mkdir -p $(OUT)/js
-	"$(PYTHON)" outils/dom_inclus.py js/dom.js js/entites.txt > $@
+	"$(PYTHON)" outils/dom_inclus.py js/dom.js js/entites.txt > $(OUT)/js/dom_texte.inc
+	$(CC_HOTE) -std=gnu99 -O1 -isystem js/quickjs -I$(OUT)/js -o $(OUT)/hote/dom_compile outils/dom_compile.c $(filter %.o,$^) -lm -lpthread
+	$(OUT)/hote/dom_compile > $@
 $(OUT)/hote/js/qjs-%.o: js/quickjs/%.c js/quickjs/quickjs.h
 	mkdir -p $(OUT)/hote/js
 	$(CC_HOTE) -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -w -D_GNU_SOURCE -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -c -o $@ $<

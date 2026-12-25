@@ -396,6 +396,11 @@ void JS_RunGC(JSRuntime *rt);
 void JS_Trim(JSRuntime *rt); /* Caravelle: between two calls only */
 size_t JS_MallocSize(JSRuntime *rt);
 size_t JS_StringToUTF8(JSValueConst val, char *buf);
+JSValue JS_WalkNodes(JSContext *ctx, const JSAtom *a, JSValueConst root, JSValueConst after, JSValueConst sel, int one);
+JSValue JS_MatchNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel);
+JSValueConst JS_OwnField(JSValueConst obj, JSAtom name);
+const void *JS_PrototypeOf(JSValueConst obj);
+JSValue JS_ReadTag(JSContext *ctx, JSValueConst text, uint32_t pos, int svg, JSValueConst out);
 JS_BOOL JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
 JSContext *JS_NewContext(JSRuntime *rt);

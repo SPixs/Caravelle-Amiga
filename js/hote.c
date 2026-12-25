@@ -5,7 +5,7 @@
 #include "hote.h"
 #include "scripts.h"
 #include "quickjs/quickjs.h"
-#include "dom.inc"                                       /* fait par outils/dom_inclus.py : dom_js, entites_js */
+#include "dom.inc"                                       /* fait par outils/dom_inclus.py puis outils/dom_compile.c : dom_js, entites_js */
 
 #define RANGER (16UL << 20)
 struct Attente { struct Attente *suivant; struct ReponseJs r; char adresse[1]; };
@@ -20,6 +20,7 @@ struct PageJs {
     unsigned long compile;                               /* ms passées à compiler */
     unsigned long range;                                 /* au-delà de cette taille, ranger à nouveau */
     struct Attente *attentes;                      /* rendus par lire, pas encore exécutés */
+    JSAtom noeud[10];                                    /* les champs d'un nœud de dom.js, dans l'ordre de JS_WalkNodes */
     int arrete;                                          /* le temps est écoulé : plus rien ne s'exécute */
 };
 
@@ -186,14 +187,17 @@ static JSValue f_nomme(JSContext *c, JSValueConst t, int n, JSValueConst *v)   /
     return JS_NewBool(c, r);
 }
 
-/* --- la page à mesurer, écrite d'après le DOM de dom.js : ce que ferait sa fonction rendre, dix fois plus vite (S177) --- */
+/* --- la page, à mesurer ou à montrer, écrite d'après le DOM de dom.js : ce que ferait sa fonction rendre, dix fois plus vite --- */
 
-enum { A_NOM, A_T, A_V, A_A, A_C, A_N, A_P, A_I, A_VAL, A_COCHE, A_CHOISI, A_F, A_SH, A_NB };
-static const char *const champs_dom[A_NB] = {"_nom", "_t", "_v", "_a", "_c", "_n", "_p", "_i", "_val", "_coche", "selected", "_f", "_sh"};
+enum { A_NOM, A_T, A_V, A_A, A_C, A_N, A_P, A_I, A_VAL, A_COCHE, A_CHOISI, A_F, A_SH, A_G, A_EV, A_ON, A_CLIC, A_APPUI, A_SURVOL, A_NB };
+static const char *const champs_dom[A_NB] = {"_nom", "_t", "_v", "_a", "_c", "_n", "_p", "_i", "_val", "_coche", "selected", "_f", "_sh", "_g", "_ev", "_on", "onclick", "onmousedown", "onmouseover"};
 struct Ecrit {
     JSContext *c;
     JSAtom a[A_NB];
     JSValueConst rendre, numeroter;                      /* dom.js : ce qui est rare ; le numéro d'un élément qui n'en a pas */
+    JSValueConst cliquable;                              /* la page à montrer : seul ce qui se clique porte un data-cvl */
+    int montrer, delegue;                                /* delegue : un ancêtre de tous écoute les clics */
+    const void *texte;                                   /* la classe des textes, une fois vue */
     const struct HoteJs *flot;                           /* par morceaux : mesure_suite ; NULL : tout dans t */
     char *t;
     size_t n, place;
@@ -262,7 +266,8 @@ static void ecrire_js(struct Ecrit *e, JSValueConst v, int code)   /* 0 : tel qu
     JS_FreeCString(e->c, s);
 }
 
-static JSValue champ(struct Ecrit *e, JSValueConst n, int k) { return JS_GetProperty(e->c, n, e->a[k]); }
+static JSValue champ(struct Ecrit *e, JSValueConst n, int k) { return JS_DupValue(e->c, JS_OwnField(n, e->a[k])); }
+static int a_champ(struct Ecrit *e, JSValueConst n, int k) { return !JS_IsUndefined(JS_OwnField(n, e->a[k])); }
 static int un_de(const char *t, const char *liste)       /* « |a|b|c| » */
 {
     size_t n = strlen(t);
@@ -276,6 +281,18 @@ static int un_de(const char *t, const char *liste)       /* « |a|b|c| » */
 
 static void ecrire_noeuds(struct Ecrit *e, JSValueConst premier, int brut, int prof);
 
+/* Se clique-t-il ? 0 : non, à coup sûr ; 1 : à dom.js de le dire. attributs : un de ses attributs peut le rendre cliquable. */
+static int peut_se_cliquer(struct Ecrit *e, JSValueConst n, const char *b, int attributs)
+{
+    return attributs || un_de(b, e->delegue ? "|input|select|textarea|summary|button|label|a|" : "|input|select|textarea|summary|button|") || a_champ(e, n, A_EV) ||
+           a_champ(e, n, A_ON) || a_champ(e, n, A_CLIC) || a_champ(e, n, A_APPUI) || a_champ(e, n, A_SURVOL);
+}
+static int attribut_clic(const struct Ecrit *e, const char *q)
+{
+    if (q[0] == 'o' && q[1] == 'n') return !strcmp(q, "onclick") || !strcmp(q, "onmousedown") || !strcmp(q, "onmouseover");
+    return e->delegue && (!strcmp(q, "style") || !strcmp(q, "role") || !strncmp(q, "data-", 5) || !strncmp(q, "aria-", 5));
+}
+
 static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int prof)
 {
     JSContext *c = e->c;
@@ -283,18 +300,14 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
     JSPropertyEnum *tab = 0;
     uint32_t nb = 0, k;
     char num[24];
+    int attributs = 0, numero = !e->montrer;
     if (un_de(b, "|script|noscript|template|")) return;
-    v = champ(e, n, A_SH);
-    w = champ(e, n, A_F);
-    k = !JS_IsUndefined(v) || !JS_IsUndefined(w) || un_de(b, "|slot|textarea|head|") || prof > 200;
-    JS_FreeValue(c, v);
-    JS_FreeValue(c, w);
-    if (k) {
-        JSValue z[2] = {JS_DupValue(c, n), JS_TRUE};
+    if (a_champ(e, n, A_SH) || (a_champ(e, n, A_F) && !strcmp(b, "style")) || (e->montrer && a_champ(e, n, A_G)) || un_de(b, "|slot|textarea|head|") || prof > 200) {
+        JSValue z[2] = {JS_DupValue(c, n), JS_NewBool(c, !e->montrer)};
         v = JS_Call(c, e->rendre, JS_UNDEFINED, 2, z);
         JS_FreeValue(c, z[0]);
         if (JS_IsException(v)) e->manque = 1;
-        else ecrire_js(e, v, 3);
+        else ecrire_js(e, v, e->montrer ? 0 : 3);
         JS_FreeValue(c, v);
         return;
     }
@@ -311,6 +324,7 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
             e->manque = 1;
             break;
         }
+        if (e->montrer && !attributs) attributs = attribut_clic(e, q);
         if (!(q[0] == 'o' && q[1] == 'n') && strcmp(q, "data-cvl") && strcmp(q, "srcdoc") && !(!strcmp(q, "value") && !JS_IsUndefined(v)) &&
             !(!strcmp(q, "checked") && !JS_IsUndefined(w)) && !(!strcmp(q, "selected") && !strcmp(b, "option"))) {
             ecrire(e, " ", 1);
@@ -333,12 +347,24 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         }
         if (JS_ToBool(c, w) > 0) ecrire(e, " checked", 8);
     } else if (!strcmp(b, "option")) {
-        JSValue x = champ(e, n, A_CHOISI);
+        JSValue x = JS_GetProperty(c, n, e->a[A_CHOISI]);
         if (JS_ToBool(c, x) > 0) ecrire(e, " selected", 9);
         JS_FreeValue(c, x);
     }
     JS_FreeValue(c, v);
     JS_FreeValue(c, w);
+    if (e->montrer && peut_se_cliquer(e, n, b, attributs)) {
+        JSValue z[1] = {JS_DupValue(c, n)};
+        v = JS_Call(c, e->cliquable, JS_UNDEFINED, 1, z);
+        JS_FreeValue(c, z[0]);
+        if (JS_IsException(v)) e->manque = 1;
+        numero = JS_ToBool(c, v) > 0;
+        JS_FreeValue(c, v);
+    }
+    if (!numero) {
+        ecrire(e, ">", 1);
+        goto dedans;
+    }
     v = champ(e, n, A_I);
     if (JS_IsUndefined(v)) {
         JSValue z[1] = {JS_DupValue(c, n)};
@@ -354,6 +380,7 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         ecrire(e, num, strlen(num));
     }
     JS_FreeValue(c, v);
+dedans:
     if (un_de(b, "|area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|")) return;
     v = champ(e, n, A_C);
     ecrire_noeuds(e, v, un_de(b, "|style|xmp|iframe|noembed|noframes|"), prof + 1);
@@ -375,10 +402,14 @@ static void ecrire_noeuds(struct Ecrit *e, JSValueConst premier, int brut, int p
             else e->manque = 1;
             JS_FreeCString(c, b);
         } else {
-            int32_t t = 0;
-            JSValue x = champ(e, n, A_T);
-            JS_ToInt32(c, &t, x);
-            JS_FreeValue(c, x);
+            int32_t t = 3;
+            JSValue x;
+            if (JS_PrototypeOf(n) != e->texte) {
+                x = JS_GetProperty(c, n, e->a[A_T]);
+                JS_ToInt32(c, &t, x);
+                JS_FreeValue(c, x);
+                if (t == 3) e->texte = JS_PrototypeOf(n);
+            }
             if (t == 3) {
                 x = champ(e, n, A_V);
                 ecrire_js(e, x, brut ? 0 : 1);
@@ -645,6 +676,92 @@ static void rejet(JSContext *c, JSValueConst promesse, JSValueConst raison, int 
     JS_FreeCString(c, s);
 }
 
+/* __parcours(racine, après, sélecteur, un) : les éléments sous racine qu'il désigne ; __convient(élément, sélecteur). Sa forme : JS_WalkNodes. */
+static JSValue f_parcours(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    (void)t;
+    return n < 4 ? JS_NULL : JS_WalkNodes(c, page_de(c)->noeud, v[0], v[1], v[2], JS_ToBool(c, v[3]));
+}
+
+static JSValue f_convient(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    (void)t;
+    return n < 2 ? JS_FALSE : JS_MatchNode(c, page_de(c)->noeud, v[0], v[1]);
+}
+
+/* __balise(texte, début du nom, svg, sortie) : ses attributs ; la suite, le nom… dans sortie (JS_ReadTag). */
+static JSValue f_balise(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    int32_t i = 0;
+    (void)t;
+    if (n < 4 || JS_ToInt32(c, &i, v[1]) < 0) return JS_EXCEPTION;
+    return JS_ReadTag(c, v[0], (uint32_t)i, JS_ToBool(c, v[2]), v[3]);
+}
+
+/* Ce que les scripts demandent sans cesse à un nœud, lu dans ses champs : parentNode, firstChild… (quoi : N_…). */
+enum { N_ENFANT, N_SUIVANT, N_PARENT, N_AVANT = 7, N_DERNIER, N_ELEMENT = 16 };   /* + N_ELEMENT : le premier élément de ce côté-là ; le parent, s'il en est un */
+static JSValue f_voisin(JSContext *c, JSValueConst t, int n, JSValueConst *v, int quoi)
+{
+    const JSAtom *a = page_de(c)->noeud;
+    int k = quoi & 15, suite = k == N_ENFANT ? N_SUIVANT : k == N_DERNIER ? N_AVANT : k;
+    JSValueConst r = JS_OwnField(t, a[k]);
+    (void)n, (void)v;
+    if (quoi & N_ELEMENT)
+        while (JS_IsObject(r) && !JS_IsString(JS_OwnField(r, a[3]))) r = k == N_PARENT ? JS_NULL : JS_OwnField(r, a[suite]);
+    return JS_IsObject(r) ? JS_DupValue(c, r) : JS_NULL;
+}
+
+/* getAttribute ; hasAttribute (vu) : le nom tel quel, puis, en HTML, en minuscules. */
+static JSValue f_attribut(JSContext *c, JSValueConst t, int n, JSValueConst *v, int vu)
+{
+    const JSAtom *a = page_de(c)->noeud;
+    JSValueConst tous = JS_OwnField(t, a[4]), r = JS_UNDEFINED;
+    JSAtom k = n ? JS_ValueToAtom(c, v[0]) : JS_ATOM_NULL;
+    if (k) r = JS_OwnField(tous, k);
+    if (k && JS_IsUndefined(r)) {
+        size_t l, i;
+        const char *s = JS_AtomToCStringLen(c, &l, k);
+        for (i = 0; s && i < l && !(s[i] >= 'A' && s[i] <= 'Z'); i++) {}
+        if (s && i < l && l < 64) {                      /* l'espace de noms : celui des éléments HTML, ou rien à essayer de plus */
+            const char *u = JS_ToCString(c, JS_OwnField(t, a[9]));
+            char m[64];
+            if (u && !strcmp(u, "http://www.w3.org/1999/xhtml")) {
+                JSAtom b;
+                for (i = 0; i < l; i++) m[i] = (char)(s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]);
+                b = JS_NewAtomLen(c, m, l);
+                r = JS_OwnField(tous, b);
+                JS_FreeAtom(c, b);
+            }
+            JS_FreeCString(c, u);
+        }
+        JS_FreeCString(c, s);
+    }
+    JS_FreeAtom(c, k);
+    return vu ? JS_NewBool(c, !JS_IsUndefined(r)) : JS_IsUndefined(r) ? JS_NULL : JS_DupValue(c, r);
+}
+
+/* __natifs(Node.prototype, Element.prototype) : ces fonctions à leur place. */
+static JSValue f_natifs(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    static const struct { const char *nom; int quoi, de; } z[] = {
+        {"parentNode", N_PARENT, 0}, {"parentElement", N_PARENT | N_ELEMENT, 0}, {"firstChild", N_ENFANT, 0}, {"lastChild", N_DERNIER, 0}, {"nextSibling", N_SUIVANT, 0},
+        {"previousSibling", N_AVANT, 0}, {"nextElementSibling", N_SUIVANT | N_ELEMENT, 1}, {"previousElementSibling", N_AVANT | N_ELEMENT, 1},
+        {"firstElementChild", N_ENFANT | N_ELEMENT, 1}, {"lastElementChild", N_DERNIER | N_ELEMENT, 1}};
+    int k;
+    (void)t;
+    if (n < 2) return JS_UNDEFINED;
+    for (k = 0; k < (int)(sizeof(z) / sizeof(z[0])); k++) {
+        JSAtom a = JS_NewAtom(c, z[k].nom);
+        JS_DefinePropertyGetSet(c, v[z[k].de], a, JS_NewCFunctionMagic(c, f_voisin, z[k].nom, 0, JS_CFUNC_generic_magic, z[k].quoi), JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+        JS_FreeAtom(c, a);
+    }
+    for (k = 0; k < 2; k++) {
+        const char *nom = k ? "hasAttribute" : "getAttribute";
+        JS_DefinePropertyValueStr(c, v[1], nom, JS_NewCFunctionMagic(c, f_attribut, nom, 1, JS_CFUNC_generic_magic, k), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue f_cadre(JSContext *c, JSValueConst t, int n, JSValueConst *v);
 static void poser_f(JSContext *c, JSValueConst g, const char *nom, JSCFunction *f, int n) { JS_SetPropertyStr(c, g, nom, JS_NewCFunction(c, f, nom, n)); }
 
@@ -662,6 +779,10 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     poser_f(c, g, "__texte", f_texte, 1);
     poser_f(c, g, "__evaluer", f_evaluer, 4);
     poser_f(c, g, "__microtaches", f_microtaches, 0);
+    poser_f(c, g, "__parcours", f_parcours, 4);
+    poser_f(c, g, "__convient", f_convient, 2);
+    poser_f(c, g, "__balise", f_balise, 4);
+    poser_f(c, g, "__natifs", f_natifs, 2);
     if (h->prevoir) poser_f(c, g, "__prevoir", f_prevoir, 1);
     if (h->mesurer || h->mesure_debut) poser_f(c, g, "__mesurer", f_mesurer, 7);
     if (h->nomme) poser_f(c, g, "__nomme", f_nomme, 2);
@@ -680,7 +801,8 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     JS_SetPropertyStr(c, o, "cadre", JS_NewInt32(c, cadre));
     JS_SetPropertyStr(c, g, "__options", o);
     JS_FreeValue(c, g);
-    r = JS_Eval(c, dom_js, sizeof(dom_js) - 1, "dom.js", JS_EVAL_TYPE_GLOBAL);
+    r = JS_ReadObject(c, dom_js, sizeof(dom_js), JS_READ_OBJ_BYTECODE);
+    if (!JS_IsException(r)) r = JS_EvalFunction(c, r);
     if (JS_IsException(r)) return 0;
     JS_FreeValue(c, r);
     return 1;
@@ -766,6 +888,11 @@ struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse)
         free(p);
         return 0;
     }
+    {
+        static const char *const noms[10] = {"_c", "_n", "_p", "_nom", "_a", "id", "class", "_b", "_d", "_u"};
+        int k;
+        for (k = 0; k < 10; k++) p->noeud[k] = JS_NewAtom(p->c, noms[k]);
+    }
     if (!installer(p, p->c, adresse, h->largeur, h->hauteur, JS_UNDEFINED, 0)) {
         dire_exception(p, "dom.js : ");
         js_fermer(p);
@@ -817,6 +944,41 @@ int js_evenement(struct PageJs *p, const char *genre, int numero, const char *va
     return p->arrete ? -1 : v;
 }
 
+/* La page à montrer, écrite ici ; NULL : la place manque. __montrer rend [doctype, <html>, rendre, numéroter, cliquable, delegue]. */
+static char *page_de_dom(struct PageJs *p, size_t *l, void *(*prendre)(unsigned long))
+{
+    struct Ecrit e;
+    JSContext *c = p->c;
+    JSValue r = appeler(p, "__montrer", 0, 0), v[6];
+    char *t = 0;
+    int k;
+    if (!JS_IsObject(r)) {
+        JS_FreeValue(c, r);
+        return 0;
+    }
+    memset(&e, 0, sizeof(e));
+    e.c = c;
+    e.montrer = 1;
+    for (k = 0; k < 6; k++) v[k] = JS_GetPropertyUint32(c, r, (uint32_t)k);
+    e.rendre = v[2];
+    e.numeroter = v[3];
+    e.cliquable = v[4];
+    e.delegue = JS_ToBool(c, v[5]) > 0;
+    for (k = 0; k < A_NB; k++) e.a[k] = JS_NewAtom(c, champs_dom[k]);
+    ecrire_js(&e, v[0], 0);
+    ecrire_noeuds(&e, v[1], 0, 0);
+    if (!e.manque && (t = (char *)prendre((unsigned long)e.n + 1)) != 0) {
+        memcpy(t, e.t, e.n);
+        t[*l = e.n] = 0;
+    }
+    if (e.manque) JS_FreeValue(c, JS_GetException(c));
+    js_free(c, e.t);
+    for (k = 0; k < A_NB; k++) JS_FreeAtom(c, e.a[k]);
+    for (k = 0; k < 6; k++) JS_FreeValue(c, v[k]);
+    JS_FreeValue(c, r);
+    return t;
+}
+
 static char *texte_de(struct PageJs *p, const char *nom, unsigned long *n, void *(*prendre)(unsigned long))
 {
     JSValue r;
@@ -829,7 +991,8 @@ static char *texte_de(struct PageJs *p, const char *nom, unsigned long *n, void 
         ranger(p, 1);
         JS_SetMemoryLimit(p->rt, p->h.memoire + (8UL << 20));
     }
-    r = appeler(p, nom, 0, 0);
+    if (!strcmp(nom, "__html")) t = page_de_dom(p, &l, prendre);
+    r = t ? JS_UNDEFINED : appeler(p, nom, 0, 0);
     if (JS_IsString(r) && (t = (char *)prendre((unsigned long)(l = JS_StringToUTF8(r, 0)) + 1)) != 0) t[JS_StringToUTF8(r, t)] = 0;   /* sans copie : une page peut en faire trois mégaoctets */
     JS_FreeValue(p->c, r);
     if (p->h.memoire) JS_SetMemoryLimit(p->rt, p->h.memoire);
@@ -881,7 +1044,11 @@ void js_fermer(struct PageJs *p)
         free(q);
     }
     while (p->nb_cadres) JS_FreeContext(p->cadres[--p->nb_cadres]);
-    if (p->c) JS_FreeContext(p->c);
+    if (p->c) {
+        int k;
+        for (k = 0; k < 10; k++) JS_FreeAtom(p->c, p->noeud[k]);
+        JS_FreeContext(p->c);
+    }
     JS_FreeRuntime(p->rt);
     free(p);
 }

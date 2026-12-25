@@ -106,8 +106,8 @@ partagent que des messages : un script fautif ne touche pas au navigateur.
 | Fichier | Ce qu'il fait |
 |---|---|
 | `js/quickjs/` | QuickJS, le moteur JavaScript de Fabrice Bellard et Charlie Gordon (licence MIT) ; nos retouches : `MODIFICATIONS` |
-| `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel ; rend la page en HTML |
-| `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire |
+| `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel. Compilé à la construction (`outils/dom_compile.c`), pas à chaque page |
+| `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire ; et ce que toute page demande sans cesse au DOM, en C : chercher par sélecteur, lire une balise, `parentNode`, `getAttribute`, écrire la page rendue |
 | `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses |
 | `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions |
 | `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
@@ -122,6 +122,6 @@ où écrire leurs erreurs.
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
-- `make test-scripts` : dix-huit petites pages à scripts, comparées à Chrome avant et après des clics.
+- `make test-scripts` : dix-neuf petites pages à scripts, comparées à Chrome avant et après des clics.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

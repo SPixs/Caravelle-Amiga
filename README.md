@@ -67,7 +67,7 @@ python3 outils/voir.py https://fr.wikipedia.org/wiki/Amiga amiga.png
 
 Sur le PC, les essais du cœur : `make test` ; ceux des scripts : `make test-scripts`.
 
-Pour l'Amiga, il faut `m68k-amigaos-gcc` et les en-têtes du NDK 3.2. L'image Docker de la chaîne qui sert à la mise au point contient tout, sauf Pillow, dont
+Pour l'Amiga, il faut `m68k-amigaos-gcc`, les en-têtes du NDK 3.2, et le compilateur C du PC, qui prépare `js/dom.js`. L'image Docker de la chaîne qui sert à la mise au point contient tout, sauf Pillow, dont
 seul `make paquet` a besoin :
 
 ```bash
@@ -82,7 +82,7 @@ Le code qui rend ses connexions HTTPS rapides est dans [https/](https/LISEZMOI.m
 ## Le code
 
 - `core/` : le cœur, en C99 portable. HTML, CSS, mise en page, images, lettres. Il ne connaît pas l'Amiga.
-- `js/` : les scripts des pages. QuickJS, retouché pour prendre moins de mémoire, et la page vue par ses scripts.
+- `js/` : les scripts des pages. QuickJS, retouché pour prendre moins de mémoire et aller plus vite, et la page vue par ses scripts.
 - `src/`, `include/` : la couche Amiga. Fenêtre, clavier, processus de chargement.
 - `tests/`, `outils/` : les essais et les outils du PC.
 - `kit/` : ce qu'il faut pour compiler les textes, l'icône et l'accès au réseau.

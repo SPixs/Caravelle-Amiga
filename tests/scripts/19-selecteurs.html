@@ -1,0 +1,16 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sélecteurs</title></head><body>
+<div id="a" class="un  deux
+trois" data-x="alpha beta" lang="fr-FR"><p class="un">p1 <b>gras</b></p><P CLASS='deux'>p2 <i data-x=beta>i1</i></P><ul><li>l1<li class=un>l2<li>l3 <a href="#x">lien</a></ul></div>
+<div id=b data-x="beta-gamma" class=un-deux><span title="é&eacute;">s1</span><span class="">s2</span><span hidden>s3</span><input type=TEXT value='v"v' disabled/><input name=n checked=></div>
+<svg viewBox="0 0 1 1" width=1 height=1><linearGradient id="G"/></svg>
+<section><h2>t</h2><div><em class="un deux">e1</em></div><em class="deux">e2</em></section>
+<pre id="r"></pre>
+<script>
+const s = ["*", "div", "DIV", "p", "#a", "#a.un", ".un", ".un.deux", ".deux.trois", ".un-deux", "p.un", "div .un", "div > .un", "div>p", "p + p", "p ~ ul", "p + ul", "li ~ li", "li + li.un", "#a li a", "body > div > ul > li", "ul, ol, em", "em.deux, .un",
+ "[data-x]", "[data-x=beta]", "[data-x~=beta]", "[data-x|=beta]", "[data-x^=al]", "[data-x$=beta]", "[data-x*='a b']", "[data-x='ALPHA BETA' i]", "[lang|=fr]", "[title='éé']", "[hidden]", "[class='']", "input[type=TEXT][disabled]", "[value='v\"v']", "[checked='']", "[viewBox]", "linearGradient", "svg *",
+ "section em", "section > em", "section div em.un.deux", "h2 ~ em", "h2 + div > em", "li:first-child", "li:not(.un)", "li:nth-child(2)", "div:has(> span)", ":is(p, em).deux", "div p, p div", "body *:not(li) > b", "[data-x~='']", "[data-x*='']", "a[href^='#']", "div div", "html body #b span[title]"];
+let t = ""; for (const x of s) { const l = document.querySelectorAll(x), u = document.querySelector(x), n = [...l]; const m = [...document.querySelectorAll("*")].filter((e) => e.matches(x)); t += x + " = " + n.map((e) => e.tagName).slice(0, 6).join(",") + " " + l.length + (u === (n[0] || null) ? "" : " PREMIER") + (m.length === n.length && m.every((e, k) => e === n[k]) ? "" : " MATCHES") + "\n"; }
+const li = document.querySelector("a"); t += [li.closest("ul"), li.closest(".un"), li.closest("#a .un"), li.closest("section")].map((e) => e ? e.tagName + "." + e.className.length : "null").join(" ") + "\n";
+const f = document.createElement("div"); f.innerHTML = "<x-a B=1 b=2 c = 'd e' f=\"g/h\" i=j/k l><y/></x-a><q r='ouvert>texte"; t += f.innerHTML.replace(/</g, "[") + "\n"; f.innerHTML = "<a href=a&amp;b title=\"&eacute;\">1</a><img src=x / alt=y><br/><p a=\"1\"b='2'c=3>"; t += f.innerHTML.replace(/</g, "[") + " " + f.querySelectorAll("[alt=y], p[c='3']").length + "\n";
+document.getElementById("r").textContent = t;
+</script></body></html>

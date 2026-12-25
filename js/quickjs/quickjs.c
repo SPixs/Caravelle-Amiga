@@ -306,12 +306,13 @@ typedef struct JSMallocLargeGCBlockHeader {
     JSMallocBlockHeader header;
 } JSMallocLargeGCBlockHeader;
 
-typedef struct {
+typedef struct JSMallocArena {
     struct list_head free_link;
     struct list_head link;
     uint8_t block_size_idx;
     uint8_t kind;
     uint16_t n_used_blocks; /* number of allocated blocks */
+    uint16_t spare; /* Caravelle: 1 + its place in JSMallocContext.spares, or 0 */
     uint16_t n_blocks; /* total number of blocks */
     uint16_t first_free_block; /* FREE_NIL if none */
     /* n_blocks memory blocks of identical size */
@@ -322,6 +323,11 @@ typedef struct {
     struct list_head arena_list[JS_MALLOC_KINDS][JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.link (all arenas) */
     struct list_head free_arena_list[JS_MALLOC_KINDS][JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.free_link (arenas where n_used_blocks < n_blocks) */
     struct list_head large_gc_list; /* list of JSMallocLargeGCBlockHeader.link */
+#define JS_MALLOC_SPARES 16
+    /* Caravelle: the last arenas to become empty are kept for a while. A size whose blocks come and go
+       would otherwise give its only arena back and ask for a new one again and again. */
+    JSMallocArena *spares[JS_MALLOC_SPARES];
+    int next_spare;
     BOOL keep_arenas; /* the collector walks them: do not free the empty ones yet */
     __attribute__((aligned(JS_MALLOC_ALIGN))) uint8_t zero_size_block[sizeof(JSMallocBlockHeader)];
 
@@ -1615,6 +1621,7 @@ static no_inline JSMallocArena *js_malloc_new_arena(JSMallocContext *s, int bloc
     ar->kind = kind;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
+    ar->spare = 0;
     ar->first_free_block = 0;
     for(i = 0; i < n_blocks; i++) {
         b = arena_header(ar, i, block_size);
@@ -1682,6 +1689,10 @@ static void *__js_malloc_kind(JSMallocContext *s, size_t size, int kind)
                     return NULL;
             } else {
                 ar = list_entry(el, JSMallocArena, free_link);
+                if (unlikely(ar->spare)) {
+                    s->spares[ar->spare - 1] = NULL;
+                    ar->spare = 0;
+                }
             }
             block_idx = ar->first_free_block;
             b = arena_header(ar, block_idx, block_size);
@@ -1707,9 +1718,37 @@ static void *__js_malloc(JSMallocContext *s, size_t size)
 
 static void js_malloc_free_arena(JSMallocContext *s, JSMallocArena *ar)
 {
+    if (ar->spare)
+        s->spares[ar->spare - 1] = NULL;
     list_del(&ar->link);
     list_del(&ar->free_link);
     s->mf.js_free(&s->malloc_state, ar);
+}
+
+/* an arena is empty: it takes the place of the oldest one kept */
+static no_inline void js_malloc_spare_arena(JSMallocContext *s, JSMallocArena *ar)
+{
+    int k = s->next_spare;
+
+    if (s->spares[k]) {
+        if (s->keep_arenas && s->spares[k]->kind == JS_MALLOC_GC) {     /* the collector may be there */
+            js_malloc_free_arena(s, ar);
+            return;
+        }
+        js_malloc_free_arena(s, s->spares[k]);
+    }
+    s->spares[k] = ar;
+    ar->spare = k + 1;
+    s->next_spare = (k + 1) % JS_MALLOC_SPARES;
+}
+
+static void js_malloc_free_spares(JSMallocContext *s)
+{
+    int k;
+
+    for(k = 0; k < JS_MALLOC_SPARES; k++)
+        if (s->spares[k])
+            js_malloc_free_arena(s, s->spares[k]);
 }
 
 static void __js_free(JSMallocContext *s, void *ptr)
@@ -1746,7 +1785,7 @@ static void __js_free(JSMallocContext *s, void *ptr)
         }
         ar->n_used_blocks--;
         if (unlikely(ar->n_used_blocks == 0) && !(s->keep_arenas && kind == JS_MALLOC_GC)) {
-            js_malloc_free_arena(s, ar);
+            js_malloc_spare_arena(s, ar);
         }
     }
 }
@@ -2796,6 +2835,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     }
 #endif
 
+    js_malloc_free_spares(&rt->malloc_ctx);
     {
         JSMallocState ms = rt->malloc_ctx.malloc_state;
         rt->malloc_ctx.mf.js_free(&ms, rt);
@@ -7422,6 +7462,7 @@ void JS_Trim(JSRuntime *rt)
 {
     JSGCIter it;
     JSGCObjectHeader *gp;
+    js_malloc_free_spares(&rt->malloc_ctx);
     for_each_gc_object(rt, it, gp) {
         JSObject *p;
         JSShape *sh;
@@ -19048,8 +19089,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 #endif
         CASE(OP_push_atom_value):
-            *sp++ = JS_AtomToValue(ctx, get_u32(pc));
-            pc += 4;
+            {
+                JSAtom atom = get_u32(pc);
+                pc += 4;
+                if (likely(!__JS_AtomIsTaggedInt(atom) && rt->atom_array[atom]->atom_type == JS_ATOM_TYPE_STRING)) /* Caravelle: no call */
+                    *sp++ = JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, rt->atom_array[atom]));
+                else
+                    *sp++ = JS_AtomToValue(ctx, atom);
+            }
             BREAK;
         CASE(OP_undefined):
             *sp++ = JS_UNDEFINED;
@@ -19963,20 +20010,29 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_goto):
-            pc += (int32_t)get_u32(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            {   /* Caravelle: only a jump backwards can loop, forward ones are not counted */
+                int32_t d = get_i32(pc);
+                pc += d;
+                if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
+            }
             BREAK;
 #if SHORT_OPCODES
         CASE(OP_goto16):
-            pc += (int16_t)get_u16(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            {
+                int d = get_i16(pc);
+                pc += d;
+                if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
+            }
             BREAK;
         CASE(OP_goto8):
-            pc += (int8_t)pc[0];
-            if (unlikely(js_poll_interrupts(ctx)))
-                goto exception;
+            {
+                int d = (int8_t)pc[0];
+                pc += d;
+                if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
+            }
             BREAK;
 #endif
         CASE(OP_if_true):
@@ -19988,15 +20044,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT) { /* Caravelle: no call */
+                    res = !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
                 sp--;
                 if (res) {
-                    pc += (int32_t)get_u32(pc - 4) - 4;
+                    int32_t d = (int32_t)get_u32(pc - 4) - 4;
+                    pc += d;
+                    if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                        goto exception;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
             }
             BREAK;
         CASE(OP_if_false):
@@ -20009,15 +20069,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 /* quick and dirty test for JS_TAG_INT, JS_TAG_BOOL, JS_TAG_NULL and JS_TAG_UNDEFINED */
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT) { /* Caravelle: no call */
+                    res = !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
                 sp--;
                 if (!res) {
-                    pc += (int32_t)get_u32(pc - 4) - 4;
+                    int32_t d = (int32_t)get_u32(pc - 4) - 4;
+                    pc += d;
+                    if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                        goto exception;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
             }
             BREAK;
 #if SHORT_OPCODES
@@ -20030,15 +20094,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT) { /* Caravelle: no call */
+                    res = !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
                 sp--;
                 if (res) {
-                    pc += (int8_t)pc[-1] - 1;
+                    int32_t d = (int8_t)pc[-1] - 1;
+                    pc += d;
+                    if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                        goto exception;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
             }
             BREAK;
         CASE(OP_if_false8):
@@ -20050,15 +20118,19 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT) { /* Caravelle: no call */
+                    res = !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
                 sp--;
                 if (!res) {
-                    pc += (int8_t)pc[-1] - 1;
+                    int32_t d = (int8_t)pc[-1] - 1;
+                    pc += d;
+                    if (d < 0 && unlikely(js_poll_interrupts(ctx)))
+                        goto exception;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
             }
             BREAK;
 #endif
@@ -21488,6 +21560,28 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
 
+/* Caravelle: the result of a comparison replaces its two operands; most often a short jump
+   reads it at once, which is then done here without going through the stack */
+#define PUSH_CMP(cond)                                                  \
+            do {                                                        \
+                int cmp_res = (cond);                                   \
+                if (SHORT_OPCODES && (*pc == OP_if_false8 || *pc == OP_if_true8)) { \
+                    int cmp_jump = (*pc == OP_if_true8) == cmp_res;     \
+                    sp -= 2;                                            \
+                    if (cmp_jump) {                                     \
+                        int d = (int8_t)pc[1];                          \
+                        pc += d + 1;                                    \
+                        if (d < -1 && unlikely(js_poll_interrupts(ctx))) \
+                            goto exception;                             \
+                    } else {                                            \
+                        pc += 2;                                        \
+                    }                                                   \
+                } else {                                                \
+                    sp[-2] = JS_NewBool(ctx, cmp_res);                  \
+                    sp--;                                               \
+                }                                                       \
+            } while (0)
+
 #define OP_CMP(opcode, binary_op, slow_call)                            \
             CASE(opcode):                                               \
                 {                                                       \
@@ -21495,8 +21589,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-2];                                           \
                 op2 = sp[-1];                                           \
                 if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {           \
-                    sp[-2] = JS_NewBool(ctx, JS_VALUE_GET_INT(op1) binary_op JS_VALUE_GET_INT(op2)); \
-                    sp--;                                               \
+                    PUSH_CMP(JS_VALUE_GET_INT(op1) binary_op JS_VALUE_GET_INT(op2)); \
                 } else if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(op1)) ||  \
                            JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(op2))) {  \
                     double d1, d2;                                      \
@@ -21592,8 +21685,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     sp--;                                               \
                     goto slow_eq_done ## inv;                           \
                 }                                                       \
-                sp[-2] = JS_NewBool(ctx, res ^ inv);                    \
-                sp--;                                                   \
+                PUSH_CMP(res ^ inv);                                    \
                 slow_eq_done ## inv: ;                                  \
                 }                                                       \
             BREAK
@@ -21650,8 +21742,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     JS_FreeValue(ctx, op1);                             \
                     JS_FreeValue(ctx, op2);                             \
                 }                                                       \
-                sp[-2] = JS_NewBool(ctx, res ^ inv);                    \
-                sp--;                                                   \
+                PUSH_CMP(res ^ inv);                                    \
                 }                                                       \
             BREAK
 
@@ -39452,7 +39543,7 @@ typedef enum BCTagEnum {
     BC_TAG_OBJECT_REFERENCE,
 } BCTagEnum;
 
-#define BC_VERSION 5
+#define BC_VERSION 0x45 /* Caravelle: regular expressions are little endian too. With it, change COMPILE in src/ressources.c */
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -39771,6 +39862,32 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
 
 static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj);
 
+/* Caravelle: a function keeps its regular expressions compiled, among its constants. On a big endian
+   machine, change their byte order; 'native': they are in the order of this machine before. */
+static int bc_swap_regexps(JSFunctionBytecode *b, BOOL native)
+{
+    const uint8_t *bc = b->byte_code_buf;
+    int pos, op, idx = -1, ret = 0;
+    JSString *p;
+
+    for(pos = 0; pos < b->byte_code_len; pos += short_opcode_info(op).size) {
+        op = bc[pos];
+        if (op == OP_push_const) {
+            idx = get_u32(bc + pos + 1);
+#if SHORT_OPCODES
+        } else if (op == OP_push_const8) {
+            idx = bc[pos + 1];
+#endif
+        } else if (op == OP_regexp && idx >= 0 && idx < b->cpool_count && JS_VALUE_GET_TAG(b->cpool[idx]) == JS_TAG_STRING) {
+            p = JS_VALUE_GET_STRING(b->cpool[idx]);
+            if (p->is_wide_char || lre_byte_swap(p->u.str8, p->len, native))
+                ret = -1;
+            idx = -1;
+        }
+    }
+    return ret;
+}
+
 static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
@@ -39851,10 +39968,16 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
         }
     }
 
+    if (is_be())
+        bc_swap_regexps(b, TRUE);
     for(i = 0; i < b->cpool_count; i++) {
         if (JS_WriteObjectRec(s, b->cpool[i]))
-            goto fail;
+            break;
     }
+    if (is_be())
+        bc_swap_regexps(b, FALSE);
+    if (i < b->cpool_count)
+        goto fail;
     return 0;
  fail:
     return -1;
@@ -40883,6 +41006,10 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             b->cpool[i] = val;
         }
         bc_read_trace(s, "}\n");
+        if (is_be() && bc_swap_regexps(b, FALSE)) {
+            JS_ThrowSyntaxError(ctx, "invalid regular expression");
+            goto fail;
+        }
     }
     b->realm = JS_DupContext(ctx);
     return obj;
@@ -66702,4 +66829,430 @@ int JS_AddIntrinsicWeakRef(JSContext *ctx)
         return -1;
     JS_FreeValue(ctx, obj);
     return 0;
+}
+
+/* Caravelle: walk of the tree kept by js/dom.js. Its nodes are plain objects: first child, next
+   sibling and parent under the names a[0..2], tag under a[3] (elements only), attributes under
+   a[4], and in these the id and the class under a[5] and a[6]; previous sibling under a[7]. */
+static JSValueConst node_field(JSObject *p, JSAtom name)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, name);
+
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+        return JS_UNDEFINED;
+    return prop_get(pr);
+}
+
+static JSObject *node_link(JSObject *p, JSAtom name)
+{
+    JSValueConst v = node_field(p, name);
+    return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+}
+
+/* is w one of the words of s ? */
+static BOOL has_word(const JSString *s, const JSString *w)
+{
+    uint32_t i, k, c, n = s->len, m = w->len;
+
+    for(i = 0; i + m <= n; i++) {
+        /* the start of a word */
+        for(k = 0; k < m; k++) {
+            c = string_get(s, i + k);
+            if (c != string_get(w, k))
+                break;
+        }
+        if (k == m && (i + m == n || lre_is_space(string_get(s, i + m))))
+            return TRUE;
+        while (i < n && !lre_is_space(string_get(s, i)))
+            i++;
+    }
+    return FALSE;
+}
+
+/* A selector for these trees: a flat array, one alternative after the other, each read from its last
+   compound to its first and closed by SEL_END. */
+enum {
+    SEL_END,                                    /* the element matches */
+    SEL_TAG, SEL_CLASS, SEL_ID,                 /* and a string */
+    SEL_ATTR,                                   /* and its name, another spelling of it, one of "=~|^$*" or "", a value */
+    SEL_IN = 10, SEL_CHILD, SEL_NEXT, SEL_AFTER,    /* what comes next is for an ancestor, the parent, the previous element, one before */
+};
+typedef struct {
+    int op;
+    JSString *s;
+    JSAtom name, name2;
+    int cmp;
+} SelStep;
+#define SEL_STEPS 64
+
+static void sel_free(JSContext *ctx, SelStep *s, int n)
+{
+    while (n-- > 0) {
+        JS_FreeAtom(ctx, s[n].name);
+        JS_FreeAtom(ctx, s[n].name2);
+    }
+}
+
+/* the number of steps, -1 with an exception */
+static int sel_read(JSContext *ctx, SelStep *s, JSValueConst sel)
+{
+    JSValue *v;
+    uint32_t len, i = 0;
+    int n = 0, k;
+
+    if (!js_get_fast_array(ctx, sel, &v, &len))
+        goto bad;
+    while (i < len) {
+        if (n == SEL_STEPS || JS_VALUE_GET_TAG(v[i]) != JS_TAG_INT)
+            goto bad;
+        s[n].op = JS_VALUE_GET_INT(v[i++]);
+        s[n].name = s[n].name2 = JS_ATOM_NULL;
+        s[n].s = NULL;
+        s[n].cmp = 0;
+        k = s[n].op == SEL_ATTR ? 4 : s[n].op >= SEL_TAG && s[n].op <= SEL_ID;
+        if (i + k > len)
+            goto bad;
+        n++;
+        if (k == 4) {
+            s[n - 1].name = JS_ValueToAtom(ctx, v[i]);
+            s[n - 1].name2 = JS_ValueToAtom(ctx, v[i + 1]);
+            if (JS_VALUE_GET_TAG(v[i + 2]) != JS_TAG_STRING)
+                goto bad;
+            if (JS_VALUE_GET_STRING(v[i + 2])->len)
+                s[n - 1].cmp = string_get(JS_VALUE_GET_STRING(v[i + 2]), 0);
+        }
+        if (k) {
+            if (JS_VALUE_GET_TAG(v[i + k - 1]) != JS_TAG_STRING)
+                goto bad;
+            s[n - 1].s = JS_VALUE_GET_STRING(v[i + k - 1]);
+        }
+        i += k;
+    }
+    if (n && s[n - 1].op == SEL_END)
+        return n;
+ bad:
+    sel_free(ctx, s, n);
+    JS_ThrowTypeError(ctx, "bad selector");
+    return -1;
+}
+
+static JSObject *node_previous(const JSAtom *a, JSObject *n)
+{
+    while ((n = node_link(n, a[7])) != NULL && JS_VALUE_GET_TAG(node_field(n, a[3])) != JS_TAG_STRING);
+    return n;
+}
+
+static BOOL sel_value(const JSString *v, const SelStep *s)
+{
+    const JSString *w = s->s;
+    uint32_t i;
+
+    switch(s->cmp) {
+    case 0:
+        return TRUE;
+    case '=':
+        return v == w || (v->len == w->len && !js_string_memcmp(v, 0, w, 0, w->len));
+    case '~':
+        return w->len && has_word(v, w);
+    case '|':
+        return v->len >= w->len && !js_string_memcmp(v, 0, w, 0, w->len) && (v->len == w->len || string_get(v, w->len) == '-');
+    case '^':
+        return w->len && v->len >= w->len && !js_string_memcmp(v, 0, w, 0, w->len);
+    case '$':
+        return w->len && v->len >= w->len && !js_string_memcmp(v, v->len - w->len, w, 0, w->len);
+    default:
+        if (w->len)
+            for(i = 0; i + w->len <= v->len; i++)
+                if (!js_string_memcmp(v, i, w, 0, w->len))
+                    return TRUE;
+        return FALSE;
+    }
+}
+
+/* does the element n match these steps, up to SEL_END ? */
+static BOOL sel_match(JSContext *ctx, const JSAtom *a, JSObject *n, const SelStep *s)
+{
+    JSValueConst v;
+    JSObject *k;
+    BOOL ok;
+
+    for(;; s++) {
+        switch(s->op) {
+        case SEL_END:
+            return TRUE;
+        case SEL_TAG:
+            v = node_field(n, a[3]);
+            if (JS_VALUE_GET_TAG(v) != JS_TAG_STRING || !js_string_eq(ctx, JS_VALUE_GET_STRING(v), s->s))
+                return FALSE;
+            break;
+        case SEL_CLASS:
+        case SEL_ID:
+        case SEL_ATTR:
+            if (!(k = node_link(n, a[4])))
+                return FALSE;
+            v = node_field(k, s->op == SEL_ID ? a[5] : s->op == SEL_CLASS ? a[6] : s->name);
+            if (s->op == SEL_ATTR && s->name2 != s->name && JS_IsUndefined(v))
+                v = node_field(k, s->name2);
+            if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING_ROPE)
+                v = js_linearize_string_rope(ctx, JS_DupValue(ctx, v));
+            else
+                v = JS_DupValue(ctx, v);
+            ok = FALSE;
+            if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING) {
+                JSString *w = JS_VALUE_GET_STRING(v);
+                ok = s->op == SEL_ID ? js_string_eq(ctx, w, s->s) : s->op == SEL_CLASS ? has_word(w, s->s) : sel_value(w, s);
+            }
+            JS_FreeValue(ctx, v);
+            if (!ok)
+                return FALSE;
+            break;
+        case SEL_CHILD:
+        case SEL_IN:
+            for(k = node_link(n, a[2]); k && JS_VALUE_GET_TAG(node_field(k, a[3])) == JS_TAG_STRING; k = node_link(k, a[2])) {
+                if (sel_match(ctx, a, k, s + 1))
+                    return TRUE;
+                if (s->op == SEL_CHILD)
+                    break;
+            }
+            return FALSE;
+        default:
+            for(k = node_previous(a, n); k; k = node_previous(a, k)) {
+                if (sel_match(ctx, a, k, s + 1))
+                    return TRUE;
+                if (s->op == SEL_NEXT)
+                    break;
+            }
+            return FALSE;
+        }
+    }
+}
+
+/* one of the alternatives */
+static BOOL sel_match_any(JSContext *ctx, const JSAtom *a, JSObject *n, const SelStep *s, int nb)
+{
+    int i = 0;
+
+    while (i < nb) {
+        if (sel_match(ctx, a, n, s + i))
+            return TRUE;
+        while (s[i++].op != SEL_END);
+    }
+    return FALSE;
+}
+
+/* The elements under 'root', in document order: all of them, or with 'one' the first (null if there is
+   none); after the node 'after' if it is an object. 'sel' is null, or the selector they must match. */
+JSValue JS_WalkNodes(JSContext *ctx, const JSAtom *a, JSValueConst root, JSValueConst after, JSValueConst sel, int one)
+{
+    JSObject *r, *n, *k;
+    SelStep s[SEL_STEPS];
+    JSValue *tab = NULL, v = JS_NULL;
+    uint32_t nb = 0, size = 0;
+    int ns = 0;
+
+    if (!JS_IsObject(root))
+        return JS_NULL;
+    if (JS_IsObject(sel) && (ns = sel_read(ctx, s, sel)) < 0)
+        return JS_EXCEPTION;
+    r = JS_VALUE_GET_OBJ(root);
+    n = JS_IsObject(after) ? JS_VALUE_GET_OBJ(after) : r;
+    for(;;) {
+        k = node_link(n, a[0]);
+        if (!k) {
+            while (n && n != r && !(k = node_link(n, a[1])))
+                n = node_link(n, a[2]);
+            if (!k)
+                break;
+        }
+        n = k;
+        if (JS_VALUE_GET_TAG(node_field(n, a[3])) != JS_TAG_STRING)
+            continue;
+        if (ns && !sel_match_any(ctx, a, n, s, ns))
+            continue;
+        if (one) {
+            v = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, n));
+            break;
+        }
+        if (nb == size) {
+            JSValue *q = js_realloc(ctx, tab, (size = size ? size * 2 : 32) * sizeof(*tab));
+            if (!q) {
+                while (nb)
+                    JS_FreeValue(ctx, tab[--nb]);
+                v = JS_EXCEPTION;
+                goto done;
+            }
+            tab = q;
+        }
+        tab[nb++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, n));
+    }
+    if (!one)
+        v = js_create_array_free(ctx, nb, tab);
+ done:
+    js_free(ctx, tab);
+    sel_free(ctx, s, ns);
+    return v;
+}
+
+JSValue JS_MatchNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel)
+{
+    SelStep s[SEL_STEPS];
+    int ns = sel_read(ctx, s, sel);
+    BOOL r;
+
+    if (ns < 0)
+        return JS_EXCEPTION;
+    r = JS_IsObject(node) && sel_match_any(ctx, a, JS_VALUE_GET_OBJ(node), s, ns);
+    sel_free(ctx, s, ns);
+    return JS_NewBool(ctx, r);
+}
+
+/* p[i..j[ as a name; in lower case for HTML */
+static JSAtom tag_name(JSContext *ctx, JSString *p, uint32_t i, uint32_t j, BOOL lower)
+{
+    char buf[64];
+    uint32_t k, c;
+    JSValue v, w;
+    JSAtom a;
+
+    if (j - i <= sizeof(buf)) {
+        for(k = i; k < j; k++) {
+            c = string_get(p, k);
+            if (c >= 0x80)
+                break;
+            buf[k - i] = lower && c >= 'A' && c <= 'Z' ? c + 32 : c;
+        }
+        if (k == j)
+            return JS_NewAtomLen(ctx, buf, j - i);
+    }
+    v = js_sub_string(ctx, p, i, j);
+    if (lower && !JS_IsException(v)) {
+        w = js_string_toLowerCase(ctx, v, 0, NULL, 1);
+        JS_FreeValue(ctx, v);
+        v = w;
+    }
+    if (JS_IsException(v))
+        return JS_ATOM_NULL;
+    a = JS_ValueToAtom(ctx, v);
+    JS_FreeValue(ctx, v);
+    return a;
+}
+
+/* The tag whose name starts at 'pos' in the HTML 'text'. Returns its attributes, in an object without a
+   prototype, or null if the tag never ends; out[0]: where the text goes on, out[1]: its name, out[2]: whether it ends with "/>",
+   out[3]: whether an attribute has entities to decode. 'svg': the case is kept. */
+JSValue JS_ReadTag(JSContext *ctx, JSValueConst text, uint32_t pos, int svg, JSValueConst out)
+{
+    JSValue s, attrs, v;
+    JSString *p;
+    JSObject *o;
+    JSAtom name = JS_ATOM_NULL, key;
+    JSProperty *pr;
+    uint32_t i, j, n, c, q, start, end;
+    BOOL closed = FALSE, coded = FALSE, keep = svg;
+
+    attrs = JS_NewObjectProto(ctx, JS_NULL);
+    if (JS_IsException(attrs))
+        return attrs;
+    s = JS_DupValue(ctx, text);
+    if (JS_VALUE_GET_TAG(s) == JS_TAG_STRING_ROPE)
+        s = js_linearize_string_rope(ctx, s);
+    if (JS_VALUE_GET_TAG(s) != JS_TAG_STRING)
+        goto fail;
+    p = JS_VALUE_GET_STRING(s);
+    o = JS_VALUE_GET_OBJ(attrs);
+    n = p->len;
+    for(i = pos; i < n && (c = string_get(p, i)) != '/' && c != '>' && !lre_is_space(c); i++);
+    if (!(name = tag_name(ctx, p, pos, i, !svg)))
+        goto fail;
+    if (!svg && i - pos == 3) {
+        v = JS_AtomToString(ctx, name);
+        if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING && string_get(JS_VALUE_GET_STRING(v), 0) == 's' &&
+            string_get(JS_VALUE_GET_STRING(v), 1) == 'v' && string_get(JS_VALUE_GET_STRING(v), 2) == 'g')
+            keep = TRUE;
+        JS_FreeValue(ctx, v);
+    }
+    for(;;) {
+        while (i < n && lre_is_space(string_get(p, i)))
+            i++;
+        if (i >= n) {                           /* the text ends inside the tag: there is no tag */
+            JS_FreeValue(ctx, s);
+            JS_FreeAtom(ctx, name);
+            JS_FreeValue(ctx, attrs);
+            return JS_NULL;
+        }
+        c = string_get(p, i);
+        if (c == '>') {
+            i++;
+            break;
+        }
+        if (c == '/') {
+            i++;
+            closed = i < n && string_get(p, i) == '>';
+            continue;
+        }
+        for(j = i; j < n; j++) {
+            c = string_get(p, j);
+            if (c == '"' || c == '\'' || c == '<' || c == '>' || c == '/' || c == '=' || lre_is_space(c))
+                break;
+        }
+        if (j == i) {                           /* a stray character */
+            i++;
+            continue;
+        }
+        if (!(key = tag_name(ctx, p, i, j, !keep)))
+            goto fail;
+        start = end = i = j;
+        while (j < n && lre_is_space(string_get(p, j)))
+            j++;
+        if (j < n && string_get(p, j) == '=') {
+            for(j++; j < n && lre_is_space(string_get(p, j)); j++);
+            q = j < n ? string_get(p, j) : '>';
+            if (q == '"' || q == '\'') {
+                for(end = j + 1; end < n && string_get(p, end) != q; end++);
+                start = j + 1;
+                i = end + 1;                    /* never closed: the text ends inside the tag */
+            } else if (q != '>') {
+                for(end = j; end < n && (c = string_get(p, end)) != '>' && !lre_is_space(c); end++);
+                start = j;
+                i = end;
+            }
+        }
+        if (!find_own_property(&pr, o, key)) {
+            for(j = start; j < end && !coded; j++)
+                coded = string_get(p, j) == '&';
+            v = js_sub_string(ctx, p, start, end);
+            if (JS_IsException(v) || JS_DefinePropertyValue(ctx, attrs, key, v, JS_PROP_C_W_E) < 0) {
+                JS_FreeAtom(ctx, key);
+                goto fail;
+            }
+        }
+        JS_FreeAtom(ctx, key);
+    }
+    JS_FreeValue(ctx, s);
+    v = JS_AtomToString(ctx, name);
+    JS_FreeAtom(ctx, name);
+    if (JS_SetPropertyUint32(ctx, out, 0, JS_NewInt32(ctx, i)) < 0 || JS_SetPropertyUint32(ctx, out, 1, v) < 0 ||
+        JS_SetPropertyUint32(ctx, out, 2, JS_NewBool(ctx, closed)) < 0 || JS_SetPropertyUint32(ctx, out, 3, JS_NewBool(ctx, coded)) < 0) {
+        JS_FreeValue(ctx, attrs);
+        return JS_EXCEPTION;
+    }
+    return attrs;
+ fail:
+    JS_FreeValue(ctx, s);
+    JS_FreeAtom(ctx, name);
+    JS_FreeValue(ctx, attrs);
+    return JS_EXCEPTION;
+}
+
+/* A field of the object itself, not of its prototypes; still owned by it */
+JSValueConst JS_OwnField(JSValueConst obj, JSAtom name)
+{
+    return JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT ? node_field(JS_VALUE_GET_OBJ(obj), name) : JS_UNDEFINED;
+}
+
+/* what tells the class of an object, only to compare */
+const void *JS_PrototypeOf(JSValueConst obj)
+{
+    return JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(obj)->shape->proto : NULL;
 }

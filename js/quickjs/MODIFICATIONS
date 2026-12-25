@@ -9,5 +9,11 @@ La mémoire d'un tas, rendue moitié moindre sur une machine à 32 bits :
 - un objet simple n'a pas l'union de ses cas particuliers ; les références faibles sont comptées à part (weak_counts) ;
 - les blocs sont rangés par sorte (comptés, ramassés, bruts), sans liste : le ramasse-miettes parcourt les arènes (JSGCIter), avec une pile bornée ;
 - un bloc rapetissé est rendu ; davantage de tailles de blocs (JS_MALLOC_ALIGN 4 à 32 bits).
+La vitesse, sur un 68020 surtout :
+- un opérande se lit d'un mot, même à une adresse impaire (cutils.h) ; les sauts en avant ne comptent plus pour l'interruption ; une comparaison suivie
+  d'un saut court ne fait qu'un passage ; un nom posé sur la pile et un objet testé, sans appel ;
+- les derniers blocs vides sont gardés (JS_MALLOC_SPARES), au lieu d'être rendus et redemandés sans cesse.
+Le format compilé est le même sur toutes les machines, expressions régulières comprises (lre_byte_swap, BC_VERSION) : js/dom.js est compilé au PC, à la construction.
+Le DOM de js/dom.js, parcouru en C : JS_WalkNodes et JS_MatchNode (sélecteurs), JS_ReadTag (une balise), JS_OwnField, JS_PrototypeOf.
 Fonctions ajoutées : JS_Trim (tables et textes au plus juste, textes égaux partagés), JS_MallocSize, JS_StringToUTF8 (sans copie intermédiaire).
 JS_NewStringLen : un octet qui n'est pas de l'UTF-8 donne un seul caractère de remplacement, comme dans les navigateurs ; il n'avale plus le suivant.

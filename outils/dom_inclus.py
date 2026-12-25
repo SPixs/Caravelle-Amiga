@@ -1,4 +1,4 @@
-"""dom_inclus.py js/dom.js js/entites.txt > dom.inc : le DOM en texte C, commentaires et retraits ôtés."""
+"""dom_inclus.py js/dom.js js/entites.txt > dom_texte.inc : le DOM en texte C, commentaires et retraits ôtés, pour outils/dom_compile.c."""
 import re, sys
 t = open(sys.argv[1], encoding="utf-8").read()
 t = re.sub(r"(?m)^\s+", "", re.sub(r"(?m)^/\*[\s\S]*?\*/[ \t]*$", "", t))

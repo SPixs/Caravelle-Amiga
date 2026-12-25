@@ -459,6 +459,95 @@ static int cr_init_char_range(REParseState *s, REStringList *cr, uint32_t c)
     return -1;
 }
 
+/* Caravelle: the byte order of a compiled regular expression changed, in place; 'native': it is in the
+   order of this machine before, otherwise it is after */
+static uint32_t swap_u16(uint8_t *p, BOOL native)
+{
+    uint32_t a = get_u16(p), b = bswap16(a);
+    put_u16(p, b);
+    return native ? a : b;
+}
+
+static uint32_t swap_u32(uint8_t *p, BOOL native)
+{
+    uint32_t a = get_u32(p), b = bswap32(a);
+    put_u32(p, b);
+    return native ? a : b;
+}
+
+int lre_byte_swap(uint8_t *buf, size_t buf_len, BOOL native)
+{
+    uint32_t len, n, pos;
+    uint8_t *p, *end;
+
+    if (buf_len < RE_HEADER_LEN)
+        return -1;
+    swap_u16(buf + RE_HEADER_FLAGS, native);
+    len = swap_u32(buf + RE_HEADER_BYTECODE_LEN, native);
+    if (len > buf_len - RE_HEADER_LEN)
+        return -1;
+    p = buf + RE_HEADER_LEN;
+    end = p + len;
+    while (p < end) {
+        if (*p >= REOP_COUNT)
+            return -1;
+        n = reopcode_info[*p].size;
+        if (n > (size_t)(end - p))
+            return -1;
+        switch(*p) {
+        case REOP_char:
+        case REOP_char_i:
+            swap_u16(p + 1, native);
+            break;
+        case REOP_char32:
+        case REOP_char32_i:
+        case REOP_goto:
+        case REOP_split_goto_first:
+        case REOP_split_next_first:
+        case REOP_lookahead:
+        case REOP_negative_lookahead:
+            swap_u32(p + 1, native);
+            break;
+        case REOP_loop_split_goto_first:
+        case REOP_loop_split_next_first:
+        case REOP_loop_check_adv_split_goto_first:
+        case REOP_loop_check_adv_split_next_first:
+            swap_u32(p + 6, native);
+            /* fall through */
+        case REOP_loop:
+        case REOP_set_i32:
+            swap_u32(p + 2, native);
+            break;
+        case REOP_back_reference:
+        case REOP_back_reference_i:
+        case REOP_backward_back_reference:
+        case REOP_backward_back_reference_i:
+            n += p[1];
+            break;
+        case REOP_range:
+        case REOP_range_i:
+            len = swap_u16(p + 1, native) * 2;
+            if (len * 2 > (size_t)(end - p) - n)
+                return -1;
+            for(pos = 0; pos < len; pos++)
+                swap_u16(p + 3 + pos * 2, native);
+            n += len * 2;
+            break;
+        case REOP_range32:
+        case REOP_range32_i:
+            len = swap_u16(p + 1, native) * 2;
+            if (len * 4 > (size_t)(end - p) - n)
+                return -1;
+            for(pos = 0; pos < len; pos++)
+                swap_u32(p + 3 + pos * 4, native);
+            n += len * 4;
+            break;
+        }
+        p += n;
+    }
+    return 0;
+}
+
 #ifdef DUMP_REOP
 static __maybe_unused void lre_dump_bytecode(const uint8_t *buf,
                                                      int buf_len)

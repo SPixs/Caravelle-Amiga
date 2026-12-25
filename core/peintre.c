@@ -1,6 +1,7 @@
 /* peintre.c : la liste d'affichage (affiche.h) peinte dans une surface RVB24 (peinture.h), rangée par rangée (sonde S160). */
 #include "peintre.h"
 #include "image.h"
+#include <string.h>
 
 static int max2(int a, int b) { return a > b ? a : b; }
 static int min2(int a, int b) { return a < b ? a : b; }
@@ -79,6 +80,11 @@ static void remplir(unsigned char *d, int n, unsigned c)  /* n pixels de la coul
         for (k = 0; k < 4; k++) q[3 * k] = r, q[3 * k + 1] = v, q[3 * k + 2] = b;
         {
             unsigned int *w = (unsigned int *)d, a0 = m[0], a1 = m[1], a2 = m[2];
+            for (; n >= 32; n -= 32) {                   /* déroulé : sur un 68020, le tour de boucle coûte autant que deux écritures */
+                w[0] = a0, w[1] = a1, w[2] = a2, w[3] = a0, w[4] = a1, w[5] = a2, w[6] = a0, w[7] = a1, w[8] = a2, w[9] = a0, w[10] = a1, w[11] = a2;
+                w[12] = a0, w[13] = a1, w[14] = a2, w[15] = a0, w[16] = a1, w[17] = a2, w[18] = a0, w[19] = a1, w[20] = a2, w[21] = a0, w[22] = a1, w[23] = a2;
+                w += 24;
+            }
             for (; n >= 4; n -= 4) {
                 w[0] = a0;
                 w[1] = a1;
@@ -103,6 +109,49 @@ static void fondre(unsigned char *d, unsigned c, int a)   /* a : 0 à 255 */
     d[0] = (unsigned char)(d[0] + ((r - d[0]) * a >> 8));
     d[1] = (unsigned char)(d[1] + ((v - d[1]) * a >> 8));
     d[2] = (unsigned char)(d[2] + ((b - d[2]) * a >> 8));
+}
+
+/* Une couleur sur un fond uni, le cas d'un texte : chaque mélange n'est calculé qu'une fois, puis relu ; trois multiplications de moins par pixel, soit cent
+   cycles d'un 68020. Les mêmes valeurs que fondre. */
+#ifdef __mc68020__                                       /* il lit et écrit deux octets à n'importe quelle adresse */
+typedef unsigned short __attribute__((may_alias)) DeuxOctets;
+#define LIRE3(d) ((unsigned)*(const DeuxOctets *)(d) << 8 | (d)[2])
+#define ECRIRE3(d, v) (*(DeuxOctets *)(d) = (unsigned short)((v) >> 8), (d)[2] = (unsigned char)(v))
+#else
+#define LIRE3(d) ((unsigned)(d)[0] << 16 | (unsigned)(d)[1] << 8 | (d)[2])
+#define ECRIRE3(d, v) ((d)[0] = (unsigned char)((v) >> 16), (d)[1] = (unsigned char)((v) >> 8), (d)[2] = (unsigned char)(v))
+#endif
+static struct { unsigned tour, c; } melanges[256];       /* bons pour ce tour seulement : en changer les oublie tous */
+static unsigned melange_tour, melange_fond, melange_encre;
+static void melanger(unsigned char *d, const unsigned char *p, int n, unsigned c)   /* n pixels, p : leur part de la couleur c */
+{
+    const unsigned char *fin = p + n;
+    unsigned tour = c == melange_encre ? melange_tour : 0, fond = melange_fond;   /* 0 : à commencer. En registres : une écriture dans d ferait relire les variables */
+    for (; p < fin; d += 3) {
+        unsigned q = *p++, f;
+        if (!q) continue;
+        if (q == 255) {
+            ECRIRE3(d, c);
+            continue;
+        }
+        f = LIRE3(d);
+        if (f != fond || !tour) {
+            if (!(tour = ++melange_tour)) {
+                memset(melanges, 0, sizeof(melanges));
+                tour = melange_tour = 1;
+            }
+            fond = melange_fond = f;
+            melange_encre = c;
+        }
+        if (melanges[q].tour == tour) {
+            f = melanges[q].c;
+            ECRIRE3(d, f);
+        } else {
+            fondre(d, c, (int)q);
+            melanges[q].tour = tour;
+            melanges[q].c = LIRE3(d);
+        }
+    }
 }
 
 /* Ce qu'une opération peut couvrir : son rectangle, sa découpe et la fenêtre ; rend 0 si rien. */
@@ -621,7 +670,8 @@ static void texte(const struct Cadre *k, const struct Fenetre *z, struct Lisse *
                     continue;
                 }
                 d = RANGEE(k, gx + a, gy + r);
-                for (m = a; m < b; m++, d += 3) {
+                if (alpha == 255) melanger(d, p + a, b - a, c);
+                else for (m = a; m < b; m++, d += 3) {
                     int q = p[m];
                     if (!q) continue;
                     if (alpha != 255) q = q * alpha / 255;
@@ -781,10 +831,30 @@ static void coche(const struct Cadre *k, const struct Affiche *a, const struct O
     }
 }
 
+/* Le dernier fond opaque qui couvre tout ce qu'il y a à peindre : ce qui est dessous ne se verra pas. Rend 0 s'il n'y en a pas. */
+static int dernier_fond(const struct Cadre *k, const struct Affiche *a, int *paquet, int *rang)
+{
+    int p, i;
+    for (p = a->nb_paquets - 1; p >= 0; p--) {
+        const struct PaquetOps *q = a->paquets[p];
+        if (q->y0 > k->y0 - k->oy || q->y1 < k->y1 - k->oy) continue;
+        for (i = q->nb - 1; i >= 0; i--) {
+            const struct Op *o = &q->op[i];
+            struct Fenetre z;
+            if (o->genre != OP_FOND || o->alpha != 255 || o->p || o->l < k->x1 - k->x0 || o->h < k->y1 - k->y0 || !fenetre(k, a, o, o->x, o->y, o->l, o->h, &z)) continue;
+            if (z.c || z.x0 != k->x0 || z.y0 != k->y0 || z.x1 != k->x1 || z.y1 != k->y1) continue;
+            *paquet = p;
+            *rang = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void peindre_affiche(const struct Peintre *pt, const struct Affiche *a, const struct Champ *champs, int nb_champs, int haut, int bas)
 {
     struct Cadre k;
-    int p, i, de, jusqu;
+    int p, i, de, jusqu, p0 = 0, i0 = 0;
     struct Lisse *l = pt->g->lisse;
     k.pt = pt;
     k.x0 = max2(max2(pt->gauche, pt->decoupe_x), 0);
@@ -794,13 +864,14 @@ void peindre_affiche(const struct Peintre *pt, const struct Affiche *a, const st
     k.ox = pt->gauche - pt->decalage;
     k.oy = pt->haut - (int)pt->defilement;
     if (k.x0 >= k.x1 || k.y0 >= k.y1) return;
-    for (i = k.y0; i < k.y1; i++) remplir(RANGEE(&k, k.x0, i), k.x1 - k.x0, pt->couleurs_page && a->fond_dit ? a->fond : pt->couleurs_page ? 0xFFFFFF : rvb_de(pt->fond));
+    if (!pt->couleurs_page || !dernier_fond(&k, a, &p0, &i0))
+        for (i = k.y0; i < k.y1; i++) remplir(RANGEE(&k, k.x0, i), k.x1 - k.x0, pt->couleurs_page && a->fond_dit ? a->fond : pt->couleurs_page ? 0xFFFFFF : rvb_de(pt->fond));
     de = k.y0 - k.oy;
     jusqu = k.y1 - k.oy;
-    for (p = 0; p < a->nb_paquets; p++) {
+    for (p = p0; p < a->nb_paquets; p++) {
         const struct PaquetOps *q = a->paquets[p];
         if (q->y1 <= de || q->y0 >= jusqu) continue;
-        for (i = 0; i < q->nb; i++) {
+        for (i = p == p0 ? i0 : 0; i < q->nb; i++) {
             const struct Op *o = &q->op[i];
             if (o->genre != OP_TEXTE && (o->y >= jusqu || o->y + o->h <= de)) continue;
             switch (o->genre) {
