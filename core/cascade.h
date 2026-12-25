@@ -99,6 +99,7 @@ struct Style {
     const char *suite[4];                                /* les listes entières, s'il y a plusieurs couches : images (séparées par \1), tailles, places, répétitions */
     const struct Fonds *fonds;                           /* ces couches ; NULL : une seule */
     unsigned char fond_lettres;                          /* background-clip: text */
+    unsigned char fond_fixe;                             /* background-attachment: fixed (S182) */
     const struct Ombres *filtre;                         /* filter: drop-shadow() */
     unsigned char sens, repli, justifie, aligne_items, aligne_contenu, aligne_soi, justifie_items, justifie_soi;
     int grandit, retrecit;                               /* × 1 000 */

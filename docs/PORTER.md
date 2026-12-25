@@ -1,7 +1,7 @@
 # Porter Caravelle sur une autre machine
 
 Vous voulez un navigateur pour un vieux Macintosh, un Atari, une console, autre chose ? Prenez `core/`. Il fait le plus long : lire le HTML et le CSS, placer le texte, décoder les
-images, dessiner les lettres. Il ne connaît aucune machine : ses 47 fichiers C n'incluent que `<stddef.h>`, et n'appellent aucune fonction de la bibliothèque C ni du système.
+images, dessiner les lettres. Il ne connaît aucune machine : ses 48 fichiers C n'incluent que `<stddef.h>`, et n'appellent aucune fonction de la bibliothèque C ni du système.
 
 Cette page dit ce qu'il vous reste à écrire, et dans quel ordre.
 

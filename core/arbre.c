@@ -621,7 +621,11 @@ static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, i
         if (ici(a)->balise == B_OPTION) a->n_pile--;
         if (ici(a)->balise == X_OPTGROUP) a->n_pile--;
         break;
-    case B_A: if ((k = ouvert(a, B_A)) > 0) fermer(a, k, 1); break;
+    case B_A:                                            /* un lien ferme celui d'avant, même s'il attendait d'être rouvert (S182) */
+        if ((k = ouvert(a, B_A)) > 0) fermer(a, k, 1);
+        for (k = t = 0; k < a->n_rouvrir; k++) if (a->rouvrir[k]->balise != B_A) a->rouvrir[t++] = a->rouvrir[k];
+        a->n_rouvrir = t;
+        break;
     case B_BUTTON: if (ici(a)->balise == B_BUTTON) a->n_pile--; break;
     case B_CAPTION: case X_COLGROUP: case X_COL: case B_TBODY: case B_THEAD: case B_TFOOT: case B_TR: case B_TD: case B_TH:
         t = dans_tableau(a);

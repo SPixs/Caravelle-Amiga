@@ -226,7 +226,7 @@ struct Navigateur {
     struct Moteur *moteur;
     struct Ressources *res;
     struct ScriptsPage *scripts;     /* S173 : les scripts de la page ; NULL s'il n'y en aura pas sur cette machine */
-    ULONG lettres;                   /* celles que la page montrait sans eux */
+    ULONG lettres, texte;            /* celles que la page montrait sans eux ; celles qu'elle contenait */
     int refaite;                     /* la page affichée est en train d'être remplacée par celle de ses scripts */
     int a_disposer, tailles_neuves, h_finie, h_sortie;   /* tailles_neuves : seulement des tailles d'images */
     int a_lister;                    /* la liste d'affichage seule est à refaire : 1 pour l'écran, 2 pour plus loin */
@@ -1231,6 +1231,7 @@ static void scripts_commencer(struct Navigateur *n)
     if (libre < 16UL * MIO) return;
     libre = libre < 12UL * MIO ? libre / 2 : libre - 6UL * MIO;   /* de quoi refaire la page ensuite */
     n->lettres = moteur_lettres(n->moteur);
+    n->texte = scripts_texte((const char *)s->source, s->n);
     if (scripts_lancer(s, n->port, a, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/" CARAVELLE_VERSION, page_codage(n->page) == CODAGE_UTF8,
                        n->gabarit.largeur, n->vue.page_hauteur, libre < SCRIPTS_MEMOIRE ? libre : SCRIPTS_MEMOIRE)) noter_instant(n, "scripts", n->lettres);
 }
@@ -1332,7 +1333,7 @@ static void scripts_finis(struct Navigateur *n)
     }
     if (o->genre == ORDRE_PAGE) {
         /* Le filet : une page qui perd trop de ce qu'elle montrait reste comme elle était ; ses clics aussi. */
-        s->la = o->rendu > 0 && o->sortie && scripts_acceptable(n->lettres, o->lettres);
+        s->la = o->rendu > 0 && o->sortie && scripts_acceptable(n->lettres, o->lettres, n->texte, o->texte);
         if (!s->la) {
             noter_instant(n, "refus", o->lettres);
             scripts_refuser(s);
@@ -2252,7 +2253,7 @@ static void taille_fin(struct Navigateur *n)
 static void cookies_garder(struct Navigateur *n, const struct Chargement *c)
 {
     if (c->set_cookie[0])
-        cookies_recevoir(&n->cookies, c->set_cookie, c->hote, c->chemin, c->schema == SCHEMA_HTTPS, heure_unix());
+        cookies_recevoir_date(&n->cookies, c->set_cookie, c->hote, c->chemin, c->schema == SCHEMA_HTTPS, heure_unix(), c->date);
 }
 
 /* Une page arrivée qui demande d'aller ailleurs après un délai (en-tête Refresh, sinon <meta http-equiv="refresh">) :

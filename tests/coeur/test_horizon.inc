@@ -7,7 +7,7 @@
 #define TOLERANCE 2
 #include "geometrie.h"
 #include "scripts.h"
-static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", 0};
+static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", "ecarts", 0};
 
 static struct Moteur moteur_essai;
 static struct Page page_essai;
@@ -461,12 +461,15 @@ static void essais_scripts(void)
     VERIFIER((t = scripts_suivant(suite, sizeof(suite) - 1, &i, &l)) != 0 && l == 16 && !strncmp(t, "c.js?x=1&amp;y=2", 16));
     VERIFIER(!scripts_suivant(suite, sizeof(suite) - 1, &i, &l));
 
-    VERIFIER(scripts_acceptable(1000, 900) && !scripts_acceptable(5000, 4400) && scripts_acceptable(205, 150) && !scripts_acceptable(365, 4) && scripts_acceptable(20, 5));
+    VERIFIER(scripts_acceptable(1000, 900, 9000, 0) && !scripts_acceptable(5000, 4400, 9000, 0) && scripts_acceptable(205, 150, 9000, 0) && !scripts_acceptable(365, 4, 9000, 0) && scripts_acceptable(20, 5, 9000, 0));
     {
         static const char t[] = "<title>Non</title><style>a{b:c}</style><p class='x'>Un <b>deux</b> \xC3\xA9t\xC3\xA9<script>var a = '</p>';</script><svg><text>rien</text></svg><br/>fin <style";
         VERIFIER(scripts_texte(t, sizeof(t) - 1) == 12 && !scripts_texte("", 0) && !scripts_texte("<script>abc", 11) && scripts_texte("<svg/>ab", 8) == 2);
     }
-    VERIFIER(!scripts_acceptable(20, 0) && scripts_acceptable(0, 0) && scripts_acceptable(68, 500) && !scripts_acceptable(390, 190));
+    VERIFIER(!scripts_acceptable(20, 0, 9000, 0) && scripts_acceptable(0, 0, 9000, 0) && scripts_acceptable(68, 500, 9000, 0) && !scripts_acceptable(390, 190, 9000, 0));
+
+    /* des textes seulement cachés : jusqu'à la moitié ; un texte perdu : comme avant */
+    VERIFIER(scripts_acceptable(3911, 3339, 5992, 5963) && !scripts_acceptable(3911, 3339, 5992, 5000) && !scripts_acceptable(3911, 1900, 5992, 5963));
 
     /* un élément qu'un script écoute est un lien ; ceux qu'il contient aussi, avec l'adresse qu'ils auraient sans lui */
     t = "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><div data-cvl=5 style='width:200px'>abc <a href=/a>def</a></div><a href=/c data-cvl=7>ghi</a> <a href=/d><b data-cvl=8>jkl</b></a>"
@@ -484,6 +487,44 @@ static void essais_scripts(void)
     VERIFIER(geometrie_ecrire(&moteur_essai.d, 10, table, geometrie_noter, 0) == 4);
     VERIFIER(!strncmp(geometrie_essai, "\n5 0 0 200 20 ", 14) && strstr(geometrie_essai, "\n7 0 ") && strstr(geometrie_essai, "\n9 "));
     page_fermer(&page_essai);
+
+    /* des calculs dans une couleur, comme ceux de XenForo, au point près de Chrome ; un import dans un commentaire HTML */
+    {
+        static const struct { const char *t; unsigned c; int a; } z[] = {{"hsla(210,100%,calc(97% - (1 * 10%)),1)", 0xBCDEFF, 255}, {"hsla(calc((210 * .5) + (30 * .5)),calc((100% * .5) + (50% * .5)),50%,calc((1 * .5) + (1 * .5)))", 0x20DF20, 255},
+            {"hsl(210,calc(50%),calc(97% - (1*50%)))", 0x3C78B4, 255}, {"rgb(calc(10 * 3), calc(100% - 50%), 0)", 0x1E8000, 255}};
+        unsigned c;
+        int a;
+        for (k = 0; k < 4; k++) VERIFIER(cascade_couleur(z[k].t, (int)strlen(z[k].t), &c, &a) && c == z[k].c && a == z[k].a);
+        VERIFIER(!cascade_couleur("hsl(210,50%,calc(1em))", 22, &c, &a) && !cascade_couleur("hsl(210,50%,calc(1vw + 2%))", 27, &c, &a) && !cascade_couleur("rgb(calc(,1,2)", 14, &c, &a));
+    }
+    for (k = 0; k < 2; k++) {
+        const struct FeuilleMoteur *f;
+        t = k ? "<!DOCTYPE html><style>/* x */ --> @import 'http://x/a.css';</style><p>a" : "<!DOCTYPE html><style>\n<!-- @import url(http://x/a.css); --></style><p>a";
+        moteur_charger(t, (long)strlen(t), 9999);
+        for (f = moteur_essai.feuilles; f && !(f->adresse && !strcmp(f->adresse, "http://x/a.css")); f = f->suivante) {}
+        VERIFIER(f != 0);
+        page_fermer(&page_essai);
+    }
+
+    /* un fond en « cover » : jamais plus grand que son image ne sera décodée ; fixe, à la taille de la fenêtre, et répété vers le bas */
+    for (k = 0; k < 2; k++) {
+        unsigned i;
+        int j, vus = 0;
+        t = k ? "<!DOCTYPE html><style>body{margin:0;height:9000px;background:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='20'/>\") 0 0/cover no-repeat fixed}</style>"
+              : "<!DOCTYPE html><style>body{margin:0;height:9000px;background:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>\") 0 0/cover}</style>";
+        moteur_charger(t, (long)strlen(t), 9999);
+        for (i = 0; i < (unsigned)moteur_essai.affiche.nb_paquets; i++)
+            for (j = 0; j < moteur_essai.affiche.paquets[i]->nb; j++) {
+                const struct Op *o = &moteur_essai.affiche.paquets[i]->op[j];
+                const struct Carreau *c = (const struct Carreau *)o->p;
+                if (o->genre != OP_FOND_IMAGE) continue;
+                vus++;
+                if (k) VERIFIER(c->l == moteur_essai.d.vue_l / PX && c->h == 2 * c->l && o->h == 9000);
+                else VERIFIER(c->l == IMAGE_COTE_MAX && c->h == IMAGE_COTE_MAX);
+            }
+        VERIFIER(vus == 1);
+        page_fermer(&page_essai);
+    }
 
     /* une autre largeur : les @media, les styles et la mise en page refaits, sans relire la page */
     t = "<!DOCTYPE html><style>body{margin:0}p{margin:0;height:20px}#a{width:50%}@media(max-width:600px){#b{height:50px}}</style><style media='(max-width:600px)'>#c{height:70px}</style>"

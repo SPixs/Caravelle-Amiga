@@ -61,6 +61,7 @@ struct Chargement {
     UBYTE a_garder;                 /* et si elle peut aller sur le disque */
     char location[CHARGEUR_ADRESSE];/* Location d'une redirection */
     char set_cookie[CHARGEUR_COOKIES]; /* les Set-Cookie, joints par « , » (RC1) ; vide sans */
+    char date[40];                  /* l'en-tête Date (S182) : l'heure du serveur, pour ses cookies ; vide sans */
     char refresh[1024];   /* l'en-tête Refresh (RC1) ; vide sans, ou s'il ne tenait pas */
     /* Les cookies (RC1) : le jar de l'interface (NULL : aucun), lu par chargeur_lancer, dans la tâche de l'interface,
        pour écrire les champs de la demande ; le processus chargeur ne lit que champs. */

@@ -235,7 +235,7 @@ static int valeur_permise(unsigned char c)
 
 /* Un seul Set-Cookie, t[0..n[. Rend 1 s'il a posé, remplacé ou effacé un cookie. */
 static int recevoir_un(struct Cookies *j, const char *t, int n, const char *hote, const char *chemin, int https,
-                       unsigned long maintenant)
+                       unsigned long maintenant, unsigned long serveur)
 {
     const char *nom, *valeur, *dom = 0, *chem = 0;
     int n_nom, n_valeur, n_dom = 0, n_chem = 0, i, fin, securise = 0, a_age = 0, a_expire = 0;
@@ -333,8 +333,8 @@ static int recevoir_un(struct Cookies *j, const char *t, int n, const char *hote
         if (age <= 0) mort = 1;
         else fin_vie = maintenant + (unsigned long)age < maintenant ? 0xFFFFFFFFUL : maintenant + (unsigned long)age;
     } else if (a_expire) {
-        fin_vie = date;
-        if (date <= maintenant) mort = 1;
+        if (date <= serveur) mort = 1;                    /* la durée que donne le serveur, à notre heure (S182) */
+        else fin_vie = maintenant + (date - serveur) < maintenant ? 0xFFFFFFFFUL : maintenant + (date - serveur);
     }
     unsigned long ordre = ++j->ordre;
     int k;
@@ -395,11 +395,19 @@ static int separe(const char *t, int i, int n)
 int cookies_recevoir(struct Cookies *j, const char *set_cookie, const char *hote, const char *chemin, int https,
                      unsigned long maintenant)
 {
+    return cookies_recevoir_date(j, set_cookie, hote, chemin, https, maintenant, "");
+}
+
+int cookies_recevoir_date(struct Cookies *j, const char *set_cookie, const char *hote, const char *chemin, int https,
+                          unsigned long maintenant, const char *date)
+{
     int n = longueur(set_cookie), debut = 0, i, faits = 0;
+    unsigned long serveur;
+    if (!cookies_date(date, longueur(date), &serveur)) serveur = maintenant;
     purger(j, maintenant);
     for (i = 0; i <= n; i++) {
         if (i < n && !(set_cookie[i] == ',' && separe(set_cookie, i, n))) continue;
-        if (i > debut) faits += recevoir_un(j, set_cookie + debut, i - debut, hote, chemin, https, maintenant);
+        if (i > debut) faits += recevoir_un(j, set_cookie + debut, i - debut, hote, chemin, https, maintenant, serveur);
         debut = i + 1;
     }
     return faits;

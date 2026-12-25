@@ -35,7 +35,7 @@ struct TailleVoulue { struct TailleVoulue *suivante; const char *src; int y; uns
 
 /* Une famille de lettres que la page apporte : ses fichiers par style (gras 1, italique 2). */
 enum { POLICE_RIEN, POLICE_VOULUE, POLICE_DEMANDEE, POLICE_LA, POLICE_ECHEC };
-struct PoliceMoteur { unsigned famille; const char *src[4]; unsigned char etat[4]; };
+struct PoliceMoteur { unsigned famille; const char *src[4]; unsigned char etat[4]; short poids[4]; };   /* poids : la graisse demandée, qu'une police variable prend */
 
 /* S173 : les règles de la même page, mise en page plusieurs fois (places.h) : lues une fois tant que ses feuilles sont les mêmes.
    Elles ont leur arbre, vide : ses mots durent autant qu'elles. Un signe hors du Latin-1 dans un « content » n'y a pas toujours sa largeur. */

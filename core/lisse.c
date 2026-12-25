@@ -1,6 +1,7 @@
 /* lisse.c : voir lisse.h (RF85, sonde S159). */
 #include "lisse.h"
 #include "symboles.h"
+#include "variable.h"
 
 static const unsigned short points[SIGNE_FIN - SIGNE_TIRET] = {
     0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x0152, 0x0153, 0x2026, 0x2122, 0x201A, 0x201E, 0x2039, 0x203A, 0x2212
@@ -100,9 +101,26 @@ int lisse_avancer(struct Lisse *l, int face)
     return 1;
 }
 
-int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n)
+static void figee_rendre(struct Lisse *l, int k)
 {
-    int f = (LISSE_WEB + rang) * 4 + (style & 3);
+    if (l->figees[k]) l->liberer(l->figees[k], l->figees_n[k], l->ctx);
+    l->figees[k] = 0;
+}
+
+int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids)
+{
+    int f = (LISSE_WEB + rang) * 4 + (style & 3), k = f - LISSE_WEB * 4;
+    unsigned long t = variable_taille(d, n, poids);
+    figee_rendre(l, k);
+    if (t && (l->figees[k] = (unsigned char *)l->allouer(t, l->ctx)) != 0) {
+        unsigned long nt = variable_travail(d, n), m;
+        void *travail = l->allouer(nt, l->ctx);
+        l->figees_n[k] = t;
+        m = travail ? variable_figer(d, n, poids, l->figees[k], t, travail) : 0;
+        if (travail) l->liberer(travail, nt, l->ctx);
+        if (m) d = l->figees[k], n = m;
+        else figee_rendre(l, k);
+    }
     face_lire(l, f, d, n);
     if (l->etat[f] == 1 && (!l->numeros[f]['a'] || !l->numeros[f]['E'])) l->etat[f] = 2;   /* une police d'icônes */
     if (l->etat[f] == 1) l->webs = 1;
@@ -123,7 +141,7 @@ void lisse_web_oublier(struct Lisse *l)
     lisse_vider(l);
     for (f = 0; f < 256; f++) l->signes[f] = 0;
     l->nb_signes = 0;
-    for (f = LISSE_WEB * 4; f < LISSE_FACES; f++) l->etat[f] = 2;
+    for (f = LISSE_WEB * 4; f < LISSE_FACES; f++) l->etat[f] = 2, figee_rendre(l, f - LISSE_WEB * 4);
     l->webs = 0;
 }
 
@@ -138,6 +156,7 @@ int lisse_ouvrir(struct Lisse *l, const unsigned char *(*charger)(void *, int, u
     l->nb = 1;
     l->derniere = 0;
     l->octets = 0;
+    for (f = 0; f < LISSE_WEBS * 4; f++) l->figees[f] = 0;
     for (f = 0; f < LISSE_FACES; f++) l->etat[f] = f < LISSE_WEB * 4 ? 0 : 2, l->rangs[f] = 0;
     for (f = 0; f < 256; f++) l->signes[f] = 0;
     for (f = 0; f < LISSE_WEB * 4; f++) l->etat_x[f] = 0;

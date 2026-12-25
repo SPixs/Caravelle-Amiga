@@ -166,14 +166,21 @@ static int taille_connue(void *ctx, const char *src, int *l, int *h)   /* dispos
 
 static int signe_de(void *ctx, unsigned long p) { struct Moteur *m = (struct Moteur *)ctx; return m->d.lisse ? lisse_signe(m->d.lisse, p) : 0; }   /* arbre.h */
 
+static int poids_de(const struct Style *s, const struct PoliceWeb *w)   /* celui qu'il faut, dans ce que cette police déclare */
+{
+    return 10 * (s->poids < w->poids ? w->poids : s->poids > w->poids_max ? w->poids_max : s->poids);
+}
+
+static int style_de(const struct PoliceWeb *w, int poids) { return (w->gras || (w->poids_max > w->poids && poids >= 600) ? 1 : 0) | (w->italique ? 2 : 0); }
+
 static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la police de la page si elle est là ; sinon elle est à demander */
 {
     struct Moteur *m = (struct Moteur *)ctx;
-    int k, st;
+    int k, st, p;
     const struct PoliceWeb *w = cascade_police(&m->cascade, s->police, s->poids, s->italique);
     if (!w) return s->famille;
-    st = (w->gras ? 1 : 0) | (w->italique ? 2 : 0);
-    for (k = 0; k < m->nb_polices && (m->polices[k].famille != s->police || (m->polices[k].etat[st] != POLICE_RIEN && m->polices[k].src[st] != w->src)); k++) {}
+    st = style_de(w, p = poids_de(s, w));
+    for (k = 0; k < m->nb_polices && (m->polices[k].famille != s->police || (m->polices[k].etat[st] != POLICE_RIEN && (m->polices[k].src[st] != w->src || m->polices[k].poids[st] != p))); k++) {}
     if (k == LISSE_WEBS) {                               /* S171 : un troisième poids de la même famille, sans place : celui qui y est */
         for (k = 0; k < LISSE_WEBS && m->polices[k].famille != s->police; k++) {}
         if (k == LISSE_WEBS) return s->famille;
@@ -183,7 +190,7 @@ static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la poli
         m->nb_polices++;
     }
     if (m->polices[k].etat[st] == POLICE_LA) return LISSE_WEB + k;
-    if (m->polices[k].etat[st] == POLICE_RIEN) m->polices[k].src[st] = w->src, m->polices[k].etat[st] = POLICE_VOULUE;
+    if (m->polices[k].etat[st] == POLICE_RIEN) m->polices[k].src[st] = w->src, m->polices[k].poids[st] = (short)p, m->polices[k].etat[st] = POLICE_VOULUE;
     return s->famille;
 }
 
@@ -193,14 +200,14 @@ static int zero_de(void *ctx, const struct Style *s)     /* cascade.h : sans rie
     const struct PoliceWeb *w = m->d.lisse ? cascade_police((struct Cascade *)&m->cascade, s->police, s->poids, s->italique) : 0;
     int k, st;
     if (!w) return 0;
-    st = (w->gras ? 1 : 0) | (w->italique ? 2 : 0);
+    st = style_de(w, poids_de(s, w));
     for (k = 0; k < m->nb_polices; k++) if (m->polices[k].famille == s->police && m->polices[k].etat[st] == POLICE_LA && m->polices[k].src[st] == w->src) return lisse_zero(m->d.lisse, k, st);
     return 0;
 }
 
 void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned char *d, unsigned long n)
 {
-    m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n) ? POLICE_LA : POLICE_ECHEC;
+    m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n, m->polices[rang].poids[style]) ? POLICE_LA : POLICE_ECHEC;
     if (m->cascade.zero_vu && m->polices[rang].etat[style] == POLICE_LA) m->a_styler = 2;
 }
 
@@ -269,8 +276,8 @@ static unsigned image_posee(void *ctx, const char *src, int l, int h, const stru
         if (t->src) *q = t;
         return 0;
     }
-    if (l > 8000) l = 8000;
-    if (h > 8000) h = 8000;
+    if (l > IMAGE_COTE_MAX) l = IMAGE_COTE_MAX;
+    if (h > IMAGE_COTE_MAX) h = IMAGE_COTE_MAX;
     c.l = k0 ? k0->l : l * 64;
     c.h = k0 ? k0->h : h * 64;
     c.x = k0 ? k0->x : 0;

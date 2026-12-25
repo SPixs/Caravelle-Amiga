@@ -3019,6 +3019,25 @@ static void essais_cookies(void)
     VERIFIER(!strcmp(entete(&j, "abime.net", "/", 1, LE_19_DEC_9H), ""));                         /* hôte seul */
     VERIFIER(!strcmp(entete(&j, "x.eab.abime.net", "/", 1, LE_19_DEC_9H), ""));
     VERIFIER(!strcmp(entete(&j, "eab.abime.net", "/", 1, 1798275168UL + 1), "Cookie: b=2\r\n"));   /* expiré */
+    /* Une horloge en avance d'une heure, ou en retard d'un jour : le cookie d'une demi-heure vit une demi-heure (S182). */
+    {
+        static const char demi[] = "v=1; Path=/; Expires=Sat, 19 Dec 2026 09:52:45 GMT", date[] = "Sat, 19 Dec 2026 09:22:45 GMT";
+        static const unsigned long serveur = 1797672165UL;
+        long e;
+        for (e = -86400; e <= 3600; e += 90000) {
+            const unsigned long ici = serveur + e;
+            static struct Cookies h;
+            cookies_ouvrir(&h);
+            VERIFIER(cookies_recevoir_date(&h, demi, "eab.abime.net", "/", 1, ici, date) == 1 && cookies_nombre(&h) == 1);
+            VERIFIER(!strcmp(entete(&h, "eab.abime.net", "/", 1, ici + 1799), "Cookie: v=1\r\n"));
+            VERIFIER(!strcmp(entete(&h, "eab.abime.net", "/", 1, ici + 1800), ""));
+            cookies_recevoir_date(&h, demi, "eab.abime.net", "/", 1, ici, date);
+            VERIFIER(cookies_recevoir_date(&h, "v=; Path=/; Expires=Sat, 19 Dec 2026 09:22:44 GMT", "eab.abime.net", "/", 1, ici, date) == 1 && !cookies_nombre(&h));
+        }
+        cookies_ouvrir(&j);                              /* sans Date lisible : notre horloge */
+        VERIFIER(cookies_recevoir_date(&j, demi, "eab.abime.net", "/", 1, serveur + 3600, "") == 0 && !cookies_nombre(&j));
+        cookies_recevoir(&j, "a=1; Path=/; Expires=Sat, 26 Dec 2026 08:52:48 GMT; Secure, b=2; path=/", "eab.abime.net", "/", 1, LE_19_DEC_9H);
+    }
     /* Remplacé (même nom, domaine, chemin), puis effacé par Max-Age=0 et par un Expires passé. */
     VERIFIER(cookies_recevoir(&j, "b=3", "eab.abime.net", "/", 1, LE_19_DEC_9H) == 1);
     VERIFIER(cookies_nombre(&j) == 2);

@@ -418,6 +418,7 @@ static void fond_couche(struct Peint *q, const struct Style *s, const struct Fon
     if (commence(t, "conic") || commence(t, "none") || !*t) return;
     px -= q->avant;
     pl += q->avant + q->apres;
+    if (s->fond_fixe && !masque) px = py = 0, pl = q->d->vue_l / PX, ph = q->d->vue_h / PX;   /* placé dans la fenêtre, en haut de la page ; il se répète dessous, faute de rester quand elle défile */
     if (!(f->taille == FT_LG && !LG_SPECIALE(f->l) && !LG_SPECIALE(f->h)) &&   /* deux longueurs : la sienne ne compte pas */
         (!q->d->taille || !(souple = q->d->taille(q->d->ctx, t, &nl, &nh)) || nl <= 0 || nh <= 0)) {
         if (a->image) a->image(a->ctx, t, AFFICHE_LISTE, 0, 0, dessous, 0, ordonnee(a, u, x, y, l, h));   /* sa taille est à demander */
@@ -439,13 +440,16 @@ static void fond_couche(struct Peint *q, const struct Style *s, const struct Fon
         th = nh;
     }
     if (tl <= 0 || th <= 0) return;
+    tl = min2(tl, IMAGE_COTE_MAX);                       /* pas plus que l'image n'aura : le peintre lirait au-delà (S182) */
+    th = min2(th, IMAGE_COTE_MAX);
     if (!a->image || !(n = a->image(a->ctx, t, tl, th, 0, dessous, 0, ordonnee(a, u, x, y, l, h)))) return;
     if (!(c = (struct Carreau *)reserve_grand(a->r, sizeof(*c)))) return;
     c->x = px + (LG_SPECIALE(f->x) ? 0 : pixel(f->x.px + (int)((long long)(pl - tl) * PX * f->x.pc / LG_UN)));
     c->y = py + (LG_SPECIALE(f->y) ? 0 : pixel(f->y.px + (int)((long long)(ph - th) * PX * f->y.pc / LG_UN)));
-    c->l = (short)min2(tl, 32000);
-    c->h = (short)min2(th, 32000);
+    c->l = (short)tl;
+    c->h = (short)th;
     c->repete = f->repete;
+    if (s->fond_fixe && !masque) c->repete |= 2;
     c->bx = q->tout_l ? q->tout_x : x;
     c->by = q->tout_l ? q->tout_y : y;
     c->bl = q->tout_l ? q->tout_l : l;

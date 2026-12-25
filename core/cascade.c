@@ -715,6 +715,10 @@ void cascade_imports(const char *t, unsigned long n0, void (*import)(void *, con
             i += 2;
             continue;
         }
+        if (debute(t + i, n - i, "<!--") || debute(t + i, n - i, "-->")) {   /* <style><!-- @import … --></style> (S182) */
+            i += t[i] == '<' ? 4 : 3;
+            continue;
+        }
         if (i >= n || (!debute(t + i, n - i, "@import") && !debute(t + i, n - i, "@charset") && !debute(t + i, n - i, "@layer"))) return;
         for (f = i; f < n && t[f] != ';' && t[f] != '{'; f++)
             if (t[f] == '"' || t[f] == '\'') {
@@ -781,7 +785,7 @@ static const struct { unsigned short o, n; } champs[P_LONGUES] = {
     CH(P_MASK_IMAGE, f[1].image), CH(P_MASK_REPEAT, f[1].repete), CH(P_MASK_POSITION_X, f[1].x), CH(P_MASK_POSITION_Y, f[1].y), CH(P_MASK_SIZE, f[1].taille),
     CH(P_FILL, remplit), CH(P_CAPTION_SIDE, legende_bas), CH(P_COUNTER_RESET, remet), CH(P_COUNTER_INCREMENT, compte), CH(P_COLUMN_COUNT, colonnes_nb), CH(P_COLUMN_WIDTH, colonnes_l),
     CH(P_BOX_SHADOW, ombres), CH(P_OBJECT_POSITION_X, cadrage[0]), CH(P_OBJECT_POSITION_Y, cadrage[1]), CH(P_ANIMATION_NAME, anime), CH(P_ANIMATION_FILL_MODE, anime_garde),
-    CH(P_C_POSITION, suite[2]), CH(P_C_REPEAT, suite[3]), CH(P_BACKGROUND_CLIP, fond_lettres), CH(P_WEBKIT_TEXT_FILL_COLOR, encre),
+    CH(P_C_POSITION, suite[2]), CH(P_C_REPEAT, suite[3]), CH(P_BACKGROUND_CLIP, fond_lettres), CH(P_BACKGROUND_ATTACHMENT, fond_fixe), CH(P_WEBKIT_TEXT_FILL_COLOR, encre),
     CH(P_TEXT_SHADOW, ombres_texte), CH(P_FILTER, filtre)
 };
 
@@ -1506,6 +1510,7 @@ static void appliquer(struct Lecture *l, const struct Decl *d)
     case P_MASK_REPEAT: s->f[d->prop == P_MASK_REPEAT].repete = (unsigned char)i; return;
     case P_C_POSITION: case P_C_REPEAT: s->suite[d->prop == P_C_POSITION ? 2 : 3] = arbre_interner(l->c->arbre, d->t, d->a); return;
     case P_BACKGROUND_CLIP: s->fond_lettres = (unsigned char)i; return;
+    case P_BACKGROUND_ATTACHMENT: s->fond_fixe = (unsigned char)i; return;
     case P_BACKGROUND_POSITION_X: case P_MASK_POSITION_X:
         if (d->prop == P_BACKGROUND_POSITION_X) s->suite[2] = 0;
         s->f[d->prop == P_MASK_POSITION_X].x = v; return;

@@ -3,9 +3,9 @@
 #include "brotli.h"
 
 #define TABLES 40
-enum { T_CMAP, T_HEAD, T_HHEA, T_HMTX, T_MAXP, T_OS2 = 6, T_GLYF = 10, T_LOCA, T_KERN = 19, T_GPOS = 27, T_GSUB, T_NOMMEE = 63 };
+enum { T_CMAP, T_HEAD, T_HHEA, T_HMTX, T_MAXP, T_OS2 = 6, T_GLYF = 10, T_LOCA, T_KERN = 19, T_GPOS = 27, T_GSUB, T_AVAR = 39, T_FVAR = 47, T_GVAR, T_NOMMEE = 63, T_HVAR };
 static const struct { unsigned char table; char nom[5]; } gardees[] = {   /* dans l'ordre d'un répertoire TrueType */
-    {T_GPOS, "GPOS"}, {T_GSUB, "GSUB"}, {T_OS2, "OS/2"}, {T_CMAP, "cmap"}, {T_GLYF, "glyf"}, {T_HEAD, "head"}, {T_HHEA, "hhea"},
+    {T_GPOS, "GPOS"}, {T_GSUB, "GSUB"}, {T_HVAR, "HVAR"}, {T_OS2, "OS/2"}, {T_AVAR, "avar"}, {T_CMAP, "cmap"}, {T_FVAR, "fvar"}, {T_GLYF, "glyf"}, {T_GVAR, "gvar"}, {T_HEAD, "head"}, {T_HHEA, "hhea"},
     {T_HMTX, "hmtx"}, {T_KERN, "kern"}, {T_LOCA, "loca"}, {T_MAXP, "maxp"}
 };
 #define GARDEES ((int)(sizeof(gardees) / sizeof(gardees[0])))
@@ -63,7 +63,7 @@ static int repertoire(const unsigned char *d, unsigned long n, struct Repertoire
         struct Entree *e = &r->t[k];
         int f = octet(&l), version = f >> 6;
         e->table = (unsigned char)(f & 63);
-        if (e->table == T_NOMMEE) u32(&l);
+        if (e->table == T_NOMMEE && u32(&l) == 0x48564152UL) e->table = T_HVAR;
         e->origine = e->n = base128(&l);
         e->change = (unsigned char)(e->table == T_GLYF || e->table == T_LOCA ? version != 3 : version != 0);
         if (e->change) e->n = base128(&l);

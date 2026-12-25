@@ -55,7 +55,7 @@ static int cesure(const char *t, int k, int n)
     int p = (unsigned char)t[k - 1], s = k < n ? (unsigned char)t[k] : 0, q = k > 1 ? (unsigned char)t[k - 2] : 0;
     if (!s || s == ' ' || s == '\n' || s == 0xA0) return 0;
     if (p == '-') return alnum(q) && alnum(s) && !(s >= '0' && s <= '9' && !alnum(q));
-    if (p == '?') return alnum(s) && alnum(q);
+    if (p == '?') return alnum(s);                        /* « net/?fonction= » aussi */
     if (p == SIGNE_TIRET || p == SIGNE_CADRATIN) return !fermant(s) && s != SIGNE_CADRATIN;
     if (s == SIGNE_CADRATIN) return alnum(p);
     return 0;

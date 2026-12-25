@@ -55,6 +55,7 @@ struct PaquetOps { int y0, y1, nb; struct Op op[AFFICHE_PAQUET]; };       /* y0,
 #define AFFICHE_JAMAIS 0x7FFFFFFF
 #define AFFICHE_CACHEE 0x7FFFFFFE    /* pas à l'écran, même en défilant ; mais la page a besoin de sa taille */
 enum { AFFICHE_PLACE = 0, AFFICHE_LISTE = -1, AFFICHE_RETOUCHE = -2 };
+#define IMAGE_COTE_MAX 8000          /* une image décodée n'a pas de plus grand côté (moteur.c) */
 struct Affiche {
     struct Reserve *r;
     struct PaquetOps **paquets;

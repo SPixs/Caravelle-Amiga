@@ -374,7 +374,8 @@ static void executer(struct OrdreJs *o)
             o->sortie = (UBYTE *)t;
             o->sortie_n = n;
             o->lettres = mesure ? mesure_lettres(mesure, t, n) : 0;
-            if (!o->lettres) o->lettres = scripts_texte(t, n);   /* pas la place de la mettre en page */
+            o->texte = scripts_texte(t, n);
+            if (!o->lettres) o->lettres = o->texte;   /* pas la place de la mettre en page */
             r = 1;
         }
     }

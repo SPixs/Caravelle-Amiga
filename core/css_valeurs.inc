@@ -109,6 +109,7 @@ static int unite(const struct Contexte *x, const char *t, int n, long long v, st
             r->px = (int)((v + (v < 0 ? -500000 : 500000)) / 1000000);
             return 1;
         }
+    if (!x->c) return 0;                                 /* dans une couleur : ni em ni vw */
     if (est(t, n, "em")) base = x->corps;
     else if (est(t, n, "rem")) base = x->racine;
     else if (est(t, n, "ex")) base = x->corps * 53 / 100;
@@ -133,7 +134,7 @@ static void sauter_blancs(const char *t, int n, int *i) { while (*i < n && blanc
 
 static int comparer_lg(const struct Contexte *x, struct Lg a, struct Lg b)   /* la base est inconnue : la fenêtre */
 {
-    int base = x->c->vue_l * PX, u = lg(a, base), v = lg(b, base);
+    int base = x->c ? x->c->vue_l * PX : 1000 * PX, u = lg(a, base), v = lg(b, base);
     return u < v ? -1 : u > v;
 }
 
@@ -320,6 +321,13 @@ static int canal(const char *t, int n, int *i, long long plein, long long *v)
         *v = 0;
         return 1;
     }
+    if (*i < n && minus(t[*i]) >= 'a' && minus(t[*i]) <= 'z') {   /* calc(var(--l) - 10%) : XenForo (S182) */
+        static const struct Contexte x;
+        struct Val w;
+        if (!expr(&x, t, n, i, &w, 0) || (!w.nombre && w.l.px)) return 0;
+        *v = w.nombre ? w.v : (long long)w.l.pc * 1000000 * plein / LG_UN;
+        return w.nombre ? 1 : 2;
+    }
     if (!(k = nombre(t + *i, n - *i, v))) return 0;
     *i += k;
     if (*i < n && t[*i] == '%') {
@@ -484,7 +492,7 @@ static const struct { unsigned char prop; const char *mot; signed char v; } mots
     {P_BORDER_TOP_STYLE, "groove", BS_CREUX}, {P_BORDER_TOP_STYLE, "ridge", BS_RELIEF}, {P_BORDER_TOP_STYLE, "inset", BS_DEDANS}, {P_BORDER_TOP_STYLE, "outset", BS_DEHORS},
     {P_BACKGROUND_REPEAT, "repeat", 3}, {P_BACKGROUND_REPEAT, "repeat-x", 1}, {P_BACKGROUND_REPEAT, "repeat-y", 2}, {P_BACKGROUND_REPEAT, "no-repeat", 0},
     {P_BACKGROUND_REPEAT, "round", 3}, {P_BACKGROUND_REPEAT, "space", 3}, {P_BACKGROUND_CLIP, "text", 1}, {P_BACKGROUND_CLIP, "border-box", 0},
-    {P_BACKGROUND_CLIP, "padding-box", 0}, {P_BACKGROUND_CLIP, "content-box", 0},
+    {P_BACKGROUND_ATTACHMENT, "fixed", 1}, {P_BACKGROUND_ATTACHMENT, "scroll", 0}, {P_BACKGROUND_ATTACHMENT, "local", 0}, {P_BACKGROUND_CLIP, "padding-box", 0}, {P_BACKGROUND_CLIP, "content-box", 0},
     {P_FONT_SIZE, "xx-small", 1}, {P_FONT_SIZE, "x-small", 2}, {P_FONT_SIZE, "small", 3}, {P_FONT_SIZE, "medium", 4}, {P_FONT_SIZE, "large", 5},
     {P_FONT_SIZE, "x-large", 6}, {P_FONT_SIZE, "xx-large", 7}, {P_FONT_SIZE, "xxx-large", 8}, {P_FONT_SIZE, "smaller", 9}, {P_FONT_SIZE, "larger", 10},
     {P_FONT_WEIGHT, "normal", 0}, {P_FONT_WEIGHT, "bold", 1}, {P_FONT_WEIGHT, "bolder", 1}, {P_FONT_WEIGHT, "lighter", 0},
@@ -840,7 +848,7 @@ static void fond_couches(struct Lecture *l, const char *t, int n)
 
 static void fond(struct Lecture *l, const char *t, int n, int dec)   /* dec : 0, ou MASQUE */
 {
-    int i = 0, d, k, v, image = 0, couleur = 0, repete = 0, taille = 0, np = 0, apres = 0, prof = 0, fin = n, nw;
+    int i = 0, d, k, v, image = 0, couleur = 0, repete = 0, taille = 0, fixe = 0, np = 0, apres = 0, prof = 0, fin = n, nw;
     const char *p[4], *w;
     int q[4];
     for (k = 0; k < n && fin == n; k++) {                /* plusieurs couches : la première, et la couleur de la dernière */
@@ -870,7 +878,7 @@ static void fond(struct Lecture *l, const char *t, int n, int dec)   /* dec : 0,
         } else if (mot_de(P_BACKGROUND_REPEAT, t + d, k, &v)) {
             rendre(l, P_BACKGROUND_REPEAT + dec, V_MOT, v, 0, 0);
             repete = 1;
-        } else if (est(t + d, k, "none") || est(t + d, k, "scroll") || est(t + d, k, "fixed") || est(t + d, k, "local") || est(t + d, k, "border-box") ||
+        } else if (est(t + d, k, "none") || est(t + d, k, "scroll") || (est(t + d, k, "fixed") && (fixe = 1)) || est(t + d, k, "local") || est(t + d, k, "border-box") ||
                    est(t + d, k, "padding-box") || est(t + d, k, "content-box")) {
             continue;
         } else if (np < 4 && position_fond(t + d, k, &w, &nw)) {
@@ -886,7 +894,7 @@ static void fond(struct Lecture *l, const char *t, int n, int dec)   /* dec : 0,
     if (!taille) rendre(l, P_BACKGROUND_SIZE + dec, V_INITIAL, 0, 0, 0);
     if (np) positions(l, p, q, np, dec);
     else rendre(l, P_BACKGROUND_POSITION_X + dec, V_INITIAL, 0, 0, 0), rendre(l, P_BACKGROUND_POSITION_Y + dec, V_INITIAL, 0, 0, 0);
-    if (!dec) rendre(l, P_BACKGROUND_CLIP, V_INITIAL, 0, 0, 0);
+    if (!dec) rendre(l, P_BACKGROUND_CLIP, V_INITIAL, 0, 0, 0), rendre(l, P_BACKGROUND_ATTACHMENT, V_MOT, fixe, 0, 0);
     if (fin < n && !dec && image) fond_couches(l, t, n);
 }
 
@@ -1092,11 +1100,12 @@ static void lire_decl(struct Lecture *l, int p, const char *t, int n)
         }
         for (i = 0; (k = morceau(t, n, &i, &d)) > 0;) {
             if (nombre(t + d, k, &x) == k && nb < 2) rendre(l, nb++ ? P_FLEX_SHRINK : P_FLEX_GROW, V_NB, (int)(x / 1000), 0, 0);
+            else if (t[d] == '0' && t[d + k - 1] == '%' && (k == 2 || t[d + 1] == '.')) base = 0;   /* 0% : comme sans base, juste après */
             else if (lire_longueur(l, P_FLEX_BASIS, t + d, k)) base = 1;
         }
         if (!nb) rendre(l, P_FLEX_GROW, V_NB, 1000, 0, 0);
         if (nb < 2) rendre(l, P_FLEX_SHRINK, V_NB, 1000, 0, 0);
-        if (!base) rendre(l, P_FLEX_BASIS, V_LG, 0, 0, 0);
+        if (!base) rendre(l, P_FLEX_BASIS, V_LG, 0, 1, 0);   /* « 0% », et non 0 : dans une colonne sans hauteur, c'est celle du contenu (S182) */
         return;
     }
     case S_FLEX_FLOW:

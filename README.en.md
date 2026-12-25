@@ -15,7 +15,7 @@ example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
 - **HTTPS** (TLS 1.2) and HTTP, redirects, cookies, persistent connections.
 - **HTML and CSS**: external sheets, selectors, variables, columns, tables, grids, forms.
 - **Pictures**: JPEG, PNG, GIF, WebP and simple SVG, dithered to the colours of the screen.
-- **Web fonts**: TTF, WOFF and WOFF 2, on the screen of a graphics card.
+- **Web fonts**: TTF, WOFF and WOFF 2, variable fonts included, on the screen of a graphics card.
 - **JavaScript**, on a fast machine with a graphics card: menus, tabs, carousels, content loaded later.
 - **Caches** in memory and on disk: a page seen before opens faster.
 - **Search**: words typed in the address bar go to DuckDuckGo.
@@ -80,9 +80,8 @@ The code is described in [docs/CODE.md](docs/CODE.md), in French, like the names
 
 ## Known problems
 
-- The Amiga's clock is taken for Universal Time. East of Greenwich, a short-lived cookie looks expired, and the forums protected by Anubis (English Amiga Board, Hall of Light)
-  refuse the page. Until this is fixed, set the clock to Universal Time to read them.
-- Scripts spoil a few pages: `SetEnv CaravelleScripts 0` turns them off.
+- Scripts still spoil a few pages: `SetEnv CaravelleScripts 0` turns them off.
+- Icons taken from an external SVG file (`<use href="file.svg#name">`) are missing, as on some forums.
 
 ## Licence
 

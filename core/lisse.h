@@ -56,6 +56,8 @@ struct Lisse {
     int webs;                        /* des polices de la page sont ouvertes */
     unsigned short signes[256];      /* le point Unicode qu'un code vaut dans cette page, 0 sans */
     int nb_signes;
+    unsigned char *figees[LISSE_WEBS * 4];   /* les polices variables de la page, à leur graisse ; NULL : lue dans ses octets d'origine */
+    unsigned long figees_n[LISSE_WEBS * 4];
     struct Tt tt_x[LISSE_WEB * 4];   /* leurs polices */
     unsigned char etat_x[LISSE_WEB * 4];
     int derniere;                    /* la dernière rendue par lisse_sorte ; 0 sans */
@@ -74,7 +76,7 @@ int lisse_ouvrir(struct Lisse *l, const unsigned char *(*charger)(void *, int, u
 int lisse_avancer(struct Lisse *l, int face);
 /* S160 : la police d'une page, pour la famille LISSE_WEB + rang et ce style ; ses octets doivent durer jusqu'à lisse_web_oublier. Rend 0
    si elle n'est pas lisible ou n'a pas les lettres. */
-int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n);
+int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids);   /* poids : la graisse où figer une police variable (S182) */
 /* La largeur du chiffre 0 de cette police de page, en dix-millièmes de cadratin : ce que vaut « ch » ; 0 si elle n'est pas là. */
 int lisse_zero(const struct Lisse *l, int rang, int style);
 /* Le code, pour cette page, d'un point que lisse_code ne connaît pas ; 0 si les polices ne l'ont pas, ou si elle en emploie déjà trop. */

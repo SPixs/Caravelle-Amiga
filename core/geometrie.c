@@ -92,6 +92,11 @@ static void longueur(struct Ligne *l, int v)             /* des 64es de pixel, a
 }
 static void quatre(struct Ligne *l, const struct Lg *v, int base) { int k; for (k = 0; k < 4; k++) longueur(l, LG_SPECIALE(v[k]) ? 0 : lg(v[k], base)); }
 
+static void maximum(struct Ligne *l, struct Lg v)        /* max-width, max-height : des pixels ; -1 : none ; en deçà de -1, des pour-cent */
+{
+    longueur(l, LG_SPECIALE(v) ? -PX : v.pc ? -PX - (int)((long long)v.pc * 100 * PX / LG_UN) : v.px);
+}
+
 int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (*sortie)(void *ctx, const char *t, int n), void *ctx)
 {
     static const unsigned char affiches[] = {0, 2, 3, 4, 6, 7, 8, 9, 1, 5, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};   /* D_… vers les noms de dom.js */
@@ -128,6 +133,8 @@ int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (
             for (q = 0; q < 4; q++) longueur(&l, s->bord[q]);
             entier(&l, s->z_auto ? -99999 : s->z);
             quatre(&l, s->remb, base);
+            longueur(&l, s->genre_interligne == IL_NORMAL ? -PX : s->genre_interligne == IL_FACTEUR ? (int)((long long)s->corps * s->interligne / 1000000) : s->interligne);   /* S182 : line-height, -1 : normal */
+            maximum(&l, s->l_max), maximum(&l, s->h_max);
             sortie(ctx, l.t, l.n);
             nb++;
         }

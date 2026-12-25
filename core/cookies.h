@@ -41,6 +41,10 @@ void cookies_ouvrir(struct Cookies *j);
    maintenant : heure Unix UTC. Rend le nombre de cookies posés, remplacés ou effacés. */
 int cookies_recevoir(struct Cookies *j, const char *set_cookie, const char *hote, const char *chemin, int https,
                      unsigned long maintenant);
+/* De même ; date : l'en-tête Date de la réponse (vide sans). Un Expires se compte depuis elle : une horloge en avance d'une heure (un Amiga à l'heure de
+   Paris, prise pour l'heure universelle) tuait à la naissance les cookies d'une demi-heure (S182). */
+int cookies_recevoir_date(struct Cookies *j, const char *set_cookie, const char *hote, const char *chemin, int https,
+                          unsigned long maintenant, const char *date);
 /* La ligne « Cookie: a=1; b=2\r\n » d'une demande, terminée par un zéro : le plus long chemin d'abord, puis l'ordre
    de création. Un cookie qui ne tient pas dans taille (zéro compris) n'est pas envoyé. Rend la longueur, 0 sans
    cookie à envoyer (sortie vide). */

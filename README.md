@@ -15,7 +15,7 @@ complet et le cas du Macintosh 68k.
 - **HTTPS** (TLS 1.2) et HTTP, redirections, cookies, connexions gardées ouvertes.
 - **HTML et CSS** : feuilles externes, sélecteurs, variables, colonnes, tableaux, grilles, formulaires.
 - **Images** JPEG, PNG, GIF, WebP et SVG simples, tramées vers les couleurs de l'écran.
-- **Polices des sites** : TTF, WOFF et WOFF 2, sur l'écran d'une carte graphique.
+- **Polices des sites** : TTF, WOFF et WOFF 2, variables comprises, sur l'écran d'une carte graphique.
 - **JavaScript**, sur une machine rapide à carte graphique : menus, onglets, carrousels, contenus chargés après coup.
 - **Fichiers gardés** en mémoire et sur le disque : une page déjà vue se rouvre plus vite.
 - **Recherche** : des mots tapés dans la barre d'adresse partent vers DuckDuckGo.
@@ -94,9 +94,8 @@ La visite guidée est dans [docs/CODE.md](docs/CODE.md), et [docs/PORTER.md](doc
 
 ## Défauts connus
 
-- L'heure de l'Amiga est prise pour l'heure universelle. À l'est de Greenwich, un cookie de courte durée paraît périmé, et les forums protégés par Anubis (English Amiga
-  Board, Hall of Light) refusent la page. En attendant la correction, réglez l'horloge en temps universel pour les lire.
-- Des scripts abîment quelques pages : `SetEnv CaravelleScripts 0` les éteint.
+- Des scripts abîment encore quelques pages : `SetEnv CaravelleScripts 0` les éteint.
+- Les icônes prises dans un fichier SVG extérieur (`<use href="fichier.svg#nom">`) manquent : c'est le cas de certains forums.
 
 ## Participer
 

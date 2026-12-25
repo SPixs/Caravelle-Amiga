@@ -4755,14 +4755,14 @@ JSValue JS_NewStringLen(JSContext *ctx, const char *buf, size_t buf_len)
                 } else {
                     /* invalid char */
                     c = 0xfffd;
-                    /* skip the invalid chars */
-                    /* XXX: seems incorrect. Why not just use c = *p++; ? */
-                    while (p < p_end && (*p >= 0x80 && *p < 0xc0))
-                        p++;
-                    if (p < p_end) {
-                        p++;
-                        while (p < p_end && (*p >= 0x80 && *p < 0xc0))
-                            p++;
+                    /* Caravelle: one replacement per maximal invalid subpart, as
+                       browsers do; never swallow the byte that follows it */
+                    {
+                        int lead = *p++, more = lead < 0xc2 || lead > 0xf4 ? 0 : lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+                        int lo = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+                        int hi = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+                        while (more-- > 0 && p < p_end && *p >= lo && *p <= hi)
+                            p++, lo = 0x80, hi = 0xbf;
                     }
                 }
                 string_buffer_putc16(b, c);

@@ -11,7 +11,7 @@ grid-row-end border-collapse border-spacing table-layout content transform trans
 overflow-wrap column-count column-width caption-side counter-reset counter-increment
 break-inside appearance
 mask-image mask-repeat mask-position-x mask-position-y mask-size fill object-position-x object-position-y box-shadow animation-name animation-fill-mode
--c-position -c-repeat background-clip -webkit-text-fill-color text-shadow filter""".split()
+-c-position -c-repeat background-clip background-attachment -webkit-text-fill-color text-shadow filter""".split()
 courtes = """margin padding border border-top border-right border-bottom border-left border-width border-style border-color border-radius background
 background-position font list-style flex flex-flow gap overflow inset margin-inline margin-block padding-inline padding-block inset-inline inset-block grid-area
 grid-column grid-row grid-template grid place-items place-content place-self text-decoration columns border-inline border-block mask mask-position object-position animation all""".split()

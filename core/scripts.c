@@ -103,11 +103,12 @@ int scripts_utiles(const char *t, unsigned long taille)
 }
 
 /* Un dixième de perte passe toujours. Au-delà : une petite page change beaucoup avec une seule phrase ; jusqu'à 200 lettres, si la moitié au moins reste, et
-   jusqu'à 40 (« Chargement… ») même sinon. */
-int scripts_acceptable(unsigned long avant, unsigned long apres)
+   jusqu'à 40 (« Chargement… ») même sinon. Une page qui garde tout son texte et en cache moins de la moitié range ses onglets et ses menus (S182). */
+int scripts_acceptable(unsigned long avant, unsigned long apres, unsigned long texte_avant, unsigned long texte_apres)
 {
     unsigned long perte = apres < avant ? avant - apres : 0;
-    return 10 * perte <= avant || (perte <= 200 && 2 * apres >= avant) || (perte <= 40 && apres);
+    return 10 * perte <= avant || (perte <= 200 && 2 * apres >= avant) || (perte <= 40 && apres) ||
+           (2 * apres >= avant && texte_apres >= texte_avant - texte_avant / 10);
 }
 
 static int debut_de(const char *t, unsigned long n, const char *mot)

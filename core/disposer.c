@@ -388,11 +388,19 @@ static int est_vide(struct Boite *b)                     /* sa hauteur sera null
 {
     const struct Style *s = b->s;
     struct Boite *k;
+    int flottant = 0;
     if (b->racine_flux || (b->genre != G_BLOC && b->genre != G_LIGNES) || s->bord[0] || s->bord[2] || s->remb[0].px || s->remb[0].pc || s->remb[2].px || s->remb[2].pc) return 0;
     if ((!LG_SPECIALE(s->h) && !s->h.pc && s->h.px > 0) || (!LG_SPECIALE(s->h_min) && s->h_min.px > 0)) return 0;
     if (b->marque || (s->ratio_l > 0 && s->ratio_h > 0)) return 0;
     if (b->genre == G_LIGNES) return items_vides(b->u.f.items);
-    for (k = b->premiere; k; k = k->suivante) if (!k->hors_flux && !est_vide(k)) return 0;
+    for (k = b->premiere; k; k = k->suivante) {
+        if (k->genre == G_LIGNES && !k->s->flotte) {
+            const struct Item *i;
+            for (i = k->u.f.items; i; i = i->suivant) flottant |= i->genre == I_FLOTTANT;
+        }
+        if (k->s->flotte) flottant = 1;
+        else if (!k->hors_flux && ((flottant && k->s->degage) || !est_vide(k))) return 0;   /* .clearfix:after : il descend sous le flottant, et sa boîte avec lui (S182) */
+    }
     return 1;
 }
 
@@ -464,7 +472,7 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
         e.flux = f;
         e.fx = fx;
         e.fy = fy + yk;
-        if (k->racine_flux || k->genre == G_REMPLACE) {  /* pas sous un flottant : à côté s'il y tient, sinon plus bas */
+        if (k->racine_flux || k->genre == G_REMPLACE) {  /* pas sous un flottant : à côté, aussi étroit qu'il le faut (S182) ; un tableau, une largeur donnée : s'ils y tiennent, sinon plus bas */
             int tour;
             for (tour = 0; tour < 64; tour++) {
                 int g = fx, dr = fx + cl, suite;
@@ -474,12 +482,6 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
                     if (LG_SPECIALE(k->s->l) && k->genre != G_TABLE && k->genre != G_REMPLACE) {
                         e.fl = max2(min2(fx + cl - k->m[1], dr) - max2(fx + k->m[3], g), 0);
                         e.fl = borner_l(d, k, e.fl, cl);
-                        intrinseques(d, k);
-                        if (e.fl < k->mini && dr - g < k->mini) {
-                            yk = suite - fy;
-                            e.fl = -1;
-                            continue;
-                        }
                     }
                 }
                 placer_boite(d, k, &e);

@@ -257,6 +257,7 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
         /* Les cookies et le refresh de toute réponse, redirections comprises (RC1) : trop longs, ignorés. */
         if (RH_Header(lib, session, "set-cookie", c->set_cookie, sizeof(c->set_cookie)) < 0)
             c->set_cookie[0] = 0;
+        if (RH_Header(lib, session, "date", c->date, sizeof(c->date)) < 0) c->date[0] = 0;
         if (RH_Header(lib, session, "refresh", c->refresh, sizeof(c->refresh)) < 0) c->refresh[0] = 0;
         char lu[16];
         if (RH_Header(lib, session, "content-length", lu, sizeof(lu)) > 0) c->longueur = longueur_lue(lu);
@@ -265,14 +266,13 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
         c->frais = FRAIS_INCONNU;
         c->a_garder = 0;
         if (c->brut && statut == 200) {
-            char cc[256], expires[64], date[64], age[16], vary[200];
+            char cc[256], expires[64], age[16], vary[200];
             int garder;
             if (RH_Header(lib, session, "cache-control", cc, sizeof(cc)) < 0) CopyMem((APTR)"no-store", cc, 9);   /* trop long : dans le doute */
             if (RH_Header(lib, session, "vary", vary, sizeof(vary)) < 0) CopyMem((APTR)"*", vary, 2);
             if (RH_Header(lib, session, "expires", expires, sizeof(expires)) < 0) expires[0] = 0;
-            if (RH_Header(lib, session, "date", date, sizeof(date)) < 0) date[0] = 0;
             if (RH_Header(lib, session, "age", age, sizeof(age)) < 0) age[0] = 0;
-            c->frais = fraicheur(cc, expires, date, age, vary, heure_unix(), &garder);
+            c->frais = fraicheur(cc, expires, c->date, age, vary, heure_unix(), &garder);
             c->a_garder = garder && !c->set_cookie[0] && c->frais > 0;
         }
     }
@@ -559,6 +559,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
     c->longueur = 0;
     c->location[0] = 0;
     c->set_cookie[0] = 0;
+    c->date[0] = 0;
     c->refresh[0] = 0;
     /* Les champs de la demande : ceux de Caravelle, puis la ligne Cookie qui tient dans ce qui reste (RC1). Le jar
        n'est lu qu'ici, dans la tâche de l'interface. */

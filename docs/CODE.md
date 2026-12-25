@@ -58,6 +58,7 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 |---|---|
 | `image.c`, `jpeg.c`, `png.c`, `gif.c`, `webp.c`, `vp8l.c`, `svg.c`, `inflate.c` | les images, décodées directement à la taille voulue |
 | `brotli.c`, `woff2.c` | les polices WOFF 2 des pages, dépliées en TrueType (dictionnaire : `ressources/Brotli.mots`) |
+| `variable.c` | une police variable figée à la graisse demandée : un même fichier les donne toutes |
 | `echelle.c`, `trame.c` | réduction (deux façons : la moyenne, et celle de Chrome en couleurs vraies) ; passage aux couleurs de l'écran |
 | `cache.c` | les images décodées, gardées sous un budget |
 | `url.c`, `cookies.c`, `fraicheur.c`, `sha256.c` | adresses et recherche, cookies, combien de temps une réponse peut resservir, imprévisible pour HTTPS |
@@ -111,7 +112,8 @@ partagent que des messages : un script fautif ne touche pas au navigateur.
 | `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions |
 | `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
 
-La page s'affiche d'abord sans ses scripts. Leur version la remplace ensuite, sauf si elle montre plus d'un dixième de lettres en moins. `outils/scripts.c`
+La page s'affiche d'abord sans ses scripts. Leur version la remplace ensuite, sauf si elle a perdu du texte : plus d'un dixième de lettres en moins à l'écran, ou plus de la moitié si elles sont
+seulement cachées. `outils/scripts.c`
 fait la même chose sur le PC : `build/hote/scripts --adresse URL page.html`. `ENV:CaravelleScripts` à 0 les éteint ; `ENV:CaravelleJournal` donne le fichier
 où écrire leurs erreurs.
 
@@ -120,6 +122,6 @@ où écrire leurs erreurs.
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
-- `make test-scripts` : seize petites pages à scripts, comparées à Chrome avant et après des clics.
+- `make test-scripts` : dix-huit petites pages à scripts, comparées à Chrome avant et après des clics.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

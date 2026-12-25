@@ -317,9 +317,6 @@ static int lancer(struct Ressources *r, int k, const struct Url *u, int genre, i
     return 1;
 }
 
-/* Des feuilles qui ne changent rien ici : celles qui ne donnent que des polices de texte. */
-static int feuille_inutile(const struct Url *u) { return egales(u->hote, "fonts.googleapis.com"); }
-
 static int feuilles_demander(struct Ressources *r)
 {
     struct FeuilleMoteur *f;
@@ -328,7 +325,7 @@ static int feuilles_demander(struct Ressources *r)
         struct Url b = r->base, u;
         int k;
         if (f->etat != FEUILLE_VOULUE) continue;
-        if (!r->prete || (f->depuis && url_lire(&b, f->depuis) != URL_OK) || url_resoudre(&b, f->adresse, &u) != URL_OK || feuille_inutile(&u) || r->feuilles >= 96) {
+        if (!r->prete || (f->depuis && url_lire(&b, f->depuis) != URL_OK) || url_resoudre(&b, f->adresse, &u) != URL_OK || r->feuilles >= 96) {
             moteur_feuille_venue(r->m, f, NULL, 0, NULL);
             change = 1;
             continue;
@@ -375,7 +372,7 @@ static void sites_relier(struct Ressources *r)
         struct Url u;
         const char *a = r->m->sites[r->sites++];
         int k;
-        if (!r->prete || url_resoudre(&r->base, a, &u) != URL_OK || u.schema != SCHEMA_HTTPS || feuille_inutile(&u) || egales(u.hote, "fonts.gstatic.com") ||
+        if (!r->prete || url_resoudre(&r->base, a, &u) != URL_OK || u.schema != SCHEMA_HTTPS ||
             egales(u.hote, r->base.hote)) continue;
         for (k = 0; k < RES_CHARGEURS && !(r->c[k]->hote[0] && meme_site(r->c[k], &u)); k++) {}
         if (k == RES_CHARGEURS && (k = chargeur_pour(r, &u)) >= 0) lancer(r, k, &u, 3, 0, NULL);

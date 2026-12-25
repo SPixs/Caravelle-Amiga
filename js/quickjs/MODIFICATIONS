@@ -10,3 +10,4 @@ La mémoire d'un tas, rendue moitié moindre sur une machine à 32 bits :
 - les blocs sont rangés par sorte (comptés, ramassés, bruts), sans liste : le ramasse-miettes parcourt les arènes (JSGCIter), avec une pile bornée ;
 - un bloc rapetissé est rendu ; davantage de tailles de blocs (JS_MALLOC_ALIGN 4 à 32 bits).
 Fonctions ajoutées : JS_Trim (tables et textes au plus juste, textes égaux partagés), JS_MallocSize, JS_StringToUTF8 (sans copie intermédiaire).
+JS_NewStringLen : un octet qui n'est pas de l'UTF-8 donne un seul caractère de remplacement, comme dans les navigateurs ; il n'avale plus le suivant.

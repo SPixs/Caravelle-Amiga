@@ -8,7 +8,7 @@
 #include <exec/ports.h>
 #include <exec/tasks.h>
 
-#define LIAISON_VERSION 6            /* un programme d'une autre version ne répond pas : rendu -2 */
+#define LIAISON_VERSION 7            /* un programme d'une autre version ne répond pas : rendu -2 */
 #define LIAISON_ADRESSE 4300
 enum { ORDRE_PAGE = 1, ORDRE_CLIC, ORDRE_VALEUR, ORDRE_ENTREE, ORDRE_TAILLE, ORDRE_OUBLIER, ORDRE_FIN };
 struct OrdreJs {
@@ -31,6 +31,7 @@ struct OrdreJs {
     UBYTE *sortie;
     ULONG sortie_n;
     ULONG lettres;                   /* celles que la nouvelle page montre */
+    ULONG texte;                     /* et celles qu'elle contient, cachées ou non */
     char *aller;                     /* une adresse demandée par un script : « get ADRESSE » ; NULL sans */
     ULONG prise, ms, ms_mesures;     /* la mémoire tenue, le temps passé : pour les essais */
     ULONG ms_compile, utiles, tenue, tenue_max, feuilles;   /* et la mise en page comprise, au plus haut ; les feuilles et les polices gardées */
