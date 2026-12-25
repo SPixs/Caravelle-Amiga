@@ -1203,14 +1203,15 @@ static void horizon_disposer(struct Navigateur *n, int liste)
 /* --- les scripts de la page (S173) --- */
 
 #define SCRIPTS_CALCUL 60000UL          /* µs du calcul témoin (machine.h) : une machine plus lente n'exécute pas de scripts */
-#define SCRIPTS_MEMOIRE (32UL * 1024UL * 1024UL)
+#define MIO (1024UL * 1024UL)
+#define SCRIPTS_MEMOIRE (96UL * MIO)    /* au plus ; et de quoi refaire la page ensuite, ou la moitié de ce qui est libre */
 
 static void scripts_ouvrir(struct Navigateur *n)         /* une carte graphique, un processeur rapide, de la mémoire */
 {
     char quoi[8] = "";
     ULONG t;
     GetVar((CONST_STRPTR)"CaravelleScripts", (STRPTR)quoi, sizeof(quoi), 0);   /* ENV:CaravelleScripts à 0 : jamais */
-    if (quoi[0] == '0' || !n->res || !n->minuterie_ouverte || AvailMem(MEMF_FAST) < SCRIPTS_MEMOIRE / 2) return;
+    if (quoi[0] == '0' || !n->res || !n->minuterie_ouverte || AvailMem(MEMF_FAST) < 16UL * MIO) return;
     t = machine_calcul(n->minuterie->tr_node.io_Device);
     if (!t || (t > SCRIPTS_CALCUL && quoi[0] != '1')) return;   /* à 1 : même lentement */
     n->scripts = (struct ScriptsPage *)AllocMem(sizeof(struct ScriptsPage), MEMF_PUBLIC | MEMF_CLEAR);
@@ -1226,8 +1227,9 @@ static void scripts_commencer(struct Navigateur *n)
     if (s->occupe) return;                               /* il finit la page d'avant : au prochain tour */
     s->vus = 1;
     if (n->chargement->statut != 200 || !s->source || !scripts_utiles((const char *)s->source, s->n) || url_ecrire(&n->url, a, sizeof(a)) <= 0) return;
-    libre = AvailMem(MEMF_FAST) / 2;
-    if (libre < SCRIPTS_MEMOIRE / 4) return;
+    libre = AvailMem(MEMF_FAST) + res_serrable(n->res);  /* ses caches, s'il le faut (BESOIN_MEMOIRE) */
+    if (libre < 16UL * MIO) return;
+    libre = libre < 12UL * MIO ? libre / 2 : libre - 6UL * MIO;   /* de quoi refaire la page ensuite */
     n->lettres = moteur_lettres(n->moteur);
     if (scripts_lancer(s, n->port, a, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/" CARAVELLE_VERSION, page_codage(n->page) == CODAGE_UTF8,
                        n->gabarit.largeur, n->vue.page_hauteur, libre < SCRIPTS_MEMOIRE ? libre : SCRIPTS_MEMOIRE)) noter_instant(n, "scripts", n->lettres);
@@ -1349,6 +1351,7 @@ static void scripts_finis(struct Navigateur *n)
         if (bon) naviguer(n, &u);
         return;
     }
+    if (AvailMem(MEMF_FAST) < 32UL * MIO) res_serrer(n->res);
     if (o->rendu > 0 && o->sortie) {
         memoire_page(n, "avant");
         page_refaire(n, o->sortie, o->sortie_n);
@@ -3589,7 +3592,7 @@ int main(void)
         }
         if (n->sortie) noter_idcmp(n, "debut");           /* le masque IDCMP avant et après (essais, S61) */
         if (n->sortie) noter_fenetre(n);
-        if (!infos) boucle(n, secondes);
+        if (!infos) boucle(n, secondes), memoire_page(n, "fin");
         if (n->sortie && n->sortie_faite) ecrire_vue(n, ".fin.vue");
         if (n->sortie) noter_idcmp(n, "fin");
         attendre_fin(n);

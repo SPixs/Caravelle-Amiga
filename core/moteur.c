@@ -187,9 +187,21 @@ static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la poli
     return s->famille;
 }
 
+static int zero_de(void *ctx, const struct Style *s)     /* cascade.h : sans rien demander */
+{
+    const struct Moteur *m = (const struct Moteur *)ctx;
+    const struct PoliceWeb *w = m->d.lisse ? cascade_police((struct Cascade *)&m->cascade, s->police, s->poids, s->italique) : 0;
+    int k, st;
+    if (!w) return 0;
+    st = (w->gras ? 1 : 0) | (w->italique ? 2 : 0);
+    for (k = 0; k < m->nb_polices; k++) if (m->polices[k].famille == s->police && m->polices[k].etat[st] == POLICE_LA && m->polices[k].src[st] == w->src) return lisse_zero(m->d.lisse, k, st);
+    return 0;
+}
+
 void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned char *d, unsigned long n)
 {
     m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n) ? POLICE_LA : POLICE_ECHEC;
+    if (m->cascade.zero_vu && m->polices[rang].etat[style] == POLICE_LA) m->a_styler = 2;
 }
 
 int moteur_image_loin(const struct ImageMoteur *i, int y0, int y1)
@@ -644,6 +656,9 @@ int moteur_disposer(struct Moteur *m)
     if (!m->cascade.arbre) return 0;
     if (m->a_styler) {
         if (m->a_styler == 2) cascade_oublier(&m->cascade);
+        m->cascade.zero = zero_de;
+        m->cascade.zero_ctx = m;
+        m->cascade.zero_vu = 0;
         cascade_styler(&m->cascade);
         m->a_styler = 0;
     }

@@ -1,4 +1,12 @@
 Ce dossier est QuickJS (https://bellard.org/quickjs/), version du fichier VERSION, licence MIT (LICENSE), sans ses programmes ni sa bibliothèque.
-Six retouches dans quickjs.c. Pour l'Amiga : pas d'Atomics, pas de malloc_usable_size, pas de tm_gmtoff (l'heure locale est UTC). Pour le DOM : un nom inconnu reste une
+Retouches dans quickjs.c et quickjs.h. Pour l'Amiga : pas d'Atomics, pas de malloc_usable_size, pas de tm_gmtoff (l'heure locale vient de js_fuseau, ../hote.c). Pour le DOM : un nom inconnu reste une
 erreur quand l'objet global a un Proxy pour prototype (OP_get_var). Pour la mémoire : JS_SHORT_SOURCE
-(d'une longue fonction, toString() ne garde que l'en-tête) et JS_STRIP_LINES (pas de numéros de ligne).
+(d'une longue fonction, toString() ne garde que l'en-tête) et JS_STRIP_LINES (pas de numéros de ligne), et un ramassage plus fréquent près de la limite (js_trigger_gc).
+
+La mémoire d'un tas, rendue moitié moindre sur une machine à 32 bits :
+- une propriété tient en un mot (JSCompact : prop_get, prop_init, prop_put, prop_free) au lieu de deux ; un nombre à virgule a son petit bloc, les
+  symboles passent par une table ;
+- un objet simple n'a pas l'union de ses cas particuliers ; les références faibles sont comptées à part (weak_counts) ;
+- les blocs sont rangés par sorte (comptés, ramassés, bruts), sans liste : le ramasse-miettes parcourt les arènes (JSGCIter), avec une pile bornée ;
+- un bloc rapetissé est rendu ; davantage de tailles de blocs (JS_MALLOC_ALIGN 4 à 32 bits).
+Fonctions ajoutées : JS_Trim (tables et textes au plus juste, textes égaux partagés), JS_MallocSize, JS_StringToUTF8 (sans copie intermédiaire).

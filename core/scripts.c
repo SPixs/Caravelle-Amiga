@@ -5,7 +5,8 @@
 static const char *const traceurs[] = {"googletagmanager.", "google-analytics.", "googlesyndication.", "doubleclick.", "googleadservices.", "adservice.", "connect.facebook.",
     "analytics.", "hotjar.", "segment.", "clarity.ms", "matomo.", "piwik.", "chartbeat.", "scorecardresearch.", "quantserve.", "criteo.", "taboola.", "outbrain.", "amazon-adsystem.",
     "newrelic.", "nr-data.", "sentry", "bugsnag.", "datadoghq", "optimizely.", "didomi.", "cookielaw.", "onetrust.", "consensu.", "cookiebot.", "mouseflow.", "fullstory.", "pubmatic.",
-    "adnxs.", "rubiconproject.", "stats.wp.", "snowplow", "plausible.", "umami.", "poool.", "batch.com", "braze", "intercom", "recaptcha", "hcaptcha", "challenges.cloudflare.", 0};
+    "adnxs.", "rubiconproject.", "stats.wp.", "snowplow", "plausible.", "umami.", "poool.", "batch.com", "braze", "intercom", "recaptcha", "hcaptcha", "challenges.cloudflare.",
+    "privacy-center.", "tagcommander.", "trustcommander.", "abtasty.", "mediarithmics.", "usabilla.", "kameleoon.", "contentsquare.", "eulerian.", "smartadserver.", "adsafeprotected.", 0};
 
 static int minuscule(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -107,4 +108,31 @@ int scripts_acceptable(unsigned long avant, unsigned long apres)
 {
     unsigned long perte = apres < avant ? avant - apres : 0;
     return 10 * perte <= avant || (perte <= 200 && 2 * apres >= avant) || (perte <= 40 && apres);
+}
+
+static int debut_de(const char *t, unsigned long n, const char *mot)
+{
+    unsigned long i;
+    for (i = 0; mot[i]; i++) if (i >= n || (t[i] | 32) != mot[i]) return 0;
+    return i < n && !((t[i] | 32) >= 'a' && (t[i] | 32) <= 'z');
+}
+
+unsigned long scripts_texte(const char *t, unsigned long n)
+{
+    static const char *const muets[] = {"style", "script", "svg", "noscript", "template", "title", 0};
+    unsigned long i = 0, nb = 0;
+    int k;
+    while (i < n) {
+        if (t[i] != '<') {
+            nb += (unsigned char)t[i] > ' ' && ((unsigned char)t[i] & 0xC0) != 0x80;
+            i++;
+            continue;
+        }
+        for (k = 0; muets[k] && !debut_de(t + i + 1, n - i - 1, muets[k]); k++) {}
+        while (i < n && t[i] != '>') i++;
+        if (i < n) i++;
+        if (!muets[k] || (i > 1 && t[i - 2] == '/')) continue;
+        while (i < n && !(i + 2 < n && t[i] == '<' && t[i + 1] == '/' && debut_de(t + i + 2, n - i - 2, muets[k]))) i++;   /* jusqu'à sa fermante */
+    }
+    return nb;
 }

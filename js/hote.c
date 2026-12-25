@@ -7,7 +7,8 @@
 #include "quickjs/quickjs.h"
 #include "dom.inc"                                       /* fait par outils/dom_inclus.py : dom_js, entites_js */
 
-struct Precompile { struct Precompile *suivant; struct ReponseJs r; char adresse[1]; };
+#define RANGER (16UL << 20)
+struct Attente { struct Attente *suivant; struct ReponseJs r; char adresse[1]; };
 struct PageJs {
     struct HoteJs h;
     JSRuntime *rt;
@@ -17,7 +18,8 @@ struct PageJs {
     int nb_cadres;
     unsigned long total;                                 /* h.total avant les cadres */
     unsigned long compile;                               /* ms passées à compiler */
-    struct Precompile *precompiles;                      /* rendus par lire, pas encore exécutés */
+    unsigned long range;                                 /* au-delà de cette taille, ranger à nouveau */
+    struct Attente *attentes;                      /* rendus par lire, pas encore exécutés */
     int arrete;                                          /* le temps est écoulé : plus rien ne s'exécute */
 };
 
@@ -83,14 +85,14 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
         a = JS_NewArray(c);
         JS_SetPropertyUint32(c, a, 0, JS_NewInt32(c, r.etat));
         JS_SetPropertyUint32(c, a, 1, JS_NewString(c, r.type ? r.type : ""));
-        if (r.compile && !strcmp(s[3], "script")) {      /* S178 : son texte reste vide ; f_evaluer reconnaît l'adresse */
-            struct Precompile *q = (struct Precompile *)malloc(sizeof(*q) + strlen(s[0]));
+        if (r.texte && r.etat < 400 && (!strcmp(s[3], "script") || !strcmp(s[3], "module"))) {   /* son texte reste vide ; f_evaluer reconnaît l'adresse, et lit les octets sans copie : 3 Mio de script en prenaient 15 */
+            struct Attente *q = (struct Attente *)malloc(sizeof(*q) + strlen(s[0]));
             JS_SetPropertyUint32(c, a, 2, JS_NewString(c, ""));
             if (q) {
                 strcpy(q->adresse, s[0]);
                 q->r = r;
-                q->suivant = p->precompiles;
-                p->precompiles = q;
+                q->suivant = p->attentes;
+                p->attentes = q;
                 r.texte = 0;
             }
         } else {
@@ -103,6 +105,36 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 }
 
 /* __coder(texte, attribut) : &, <, > (ou &, \") et l'espace insécable en entités ; le même texte s'il n'y en a pas. */
+/* Un texte en octets UTF-8, et le retour : les pages construites par React font passer leurs données par là, des mégaoctets parfois. */
+static JSValue f_octets(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    size_t l;
+    const char *s = JS_ToCStringLen(c, &l, v[0]);
+    JSValue a[3], r;
+    (void)t, (void)n;
+    if (!s) return JS_EXCEPTION;
+    a[0] = JS_NewArrayBufferCopy(c, (const uint8_t *)s, l);
+    a[1] = a[2] = JS_UNDEFINED;
+    JS_FreeCString(c, s);
+    if (JS_IsException(a[0])) return a[0];
+    r = JS_NewTypedArray(c, 3, (JSValueConst *)a, JS_TYPED_ARRAY_UINT8);
+    JS_FreeValue(c, a[0]);
+    return r;
+}
+
+static JSValue f_texte(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    size_t l, d, m, e;
+    uint8_t *o;
+    JSValue b = JS_GetTypedArrayBuffer(c, v[0], &d, &m, &e), r;
+    (void)t, (void)n;
+    if (JS_IsException(b)) return b;
+    o = JS_GetArrayBuffer(c, &l, b);
+    r = o && d <= l && m <= l - d ? JS_NewStringLen(c, (const char *)o + d, m) : JS_NewString(c, "");
+    JS_FreeValue(c, b);
+    return r;
+}
+
 static JSValue f_coder(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     size_t l, i, k = 0;
@@ -162,15 +194,24 @@ struct Ecrit {
     JSContext *c;
     JSAtom a[A_NB];
     JSValueConst rendre, numeroter;                      /* dom.js : ce qui est rare ; le numéro d'un élément qui n'en a pas */
+    const struct HoteJs *flot;                           /* par morceaux : mesure_suite ; NULL : tout dans t */
     char *t;
     size_t n, place;
-    int manque;
+    int manque, nombre;                                  /* le plus grand data-cvl */
 };
+#define MORCEAU 32768
 
 static void ecrire(struct Ecrit *e, const char *t, size_t n)
 {
     if (e->manque) return;
-    if (e->n + n + 1 > e->place) {
+    if (e->flot && e->n + n > e->place) {
+        e->flot->mesure_suite(e->flot->ctx, e->t, (unsigned long)e->n);
+        e->n = 0;
+        if (n > e->place) {
+            e->flot->mesure_suite(e->flot->ctx, t, (unsigned long)n);
+            return;
+        }
+    } else if (!e->flot && e->n + n + 1 > e->place) {
         size_t p = e->place + e->place / 2 + n + 65536;
         char *q = (char *)js_realloc(e->c, e->t, p);
         if (!q) {
@@ -200,13 +241,21 @@ static void ecrire_code(struct Ecrit *e, const char *s, size_t n, int attribut) 
     ecrire(e, s + d, n - d);
 }
 
-static void ecrire_js(struct Ecrit *e, JSValueConst v, int code)   /* 0 : tel quel ; 1 : un texte ; 2 : un attribut */
+static void ecrire_js(struct Ecrit *e, JSValueConst v, int code)   /* 0 : tel quel ; 1 : un texte ; 2 : un attribut ; 3 : du HTML, ses numéros comptés */
 {
     size_t n;
     const char *s = JS_ToCStringLen(e->c, &n, v);
     if (!s) {
         e->manque = 1;
         return;
+    }
+    if (code == 3) {
+        const char *q = s;
+        while ((q = strstr(q, "data-cvl=\"")) != 0) {
+            int i = atoi(q += 10);
+            if (i > e->nombre) e->nombre = i;
+        }
+        code = 0;
     }
     if (code) ecrire_code(e, s, n, code == 2);
     else ecrire(e, s, n);
@@ -245,7 +294,7 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         v = JS_Call(c, e->rendre, JS_UNDEFINED, 2, z);
         JS_FreeValue(c, z[0]);
         if (JS_IsException(v)) e->manque = 1;
-        else ecrire_js(e, v, 0);
+        else ecrire_js(e, v, 3);
         JS_FreeValue(c, v);
         return;
     }
@@ -300,6 +349,7 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         int32_t i = 0;
         if (JS_IsException(v)) e->manque = 1;
         else JS_ToInt32(c, &i, v);
+        if (i > e->nombre) e->nombre = i;
         snprintf(num, sizeof(num), " data-cvl=\"%d\">", (int)i);
         ecrire(e, num, strlen(num));
     }
@@ -343,6 +393,31 @@ static void ecrire_noeuds(struct Ecrit *e, JSValueConst premier, int brut, int p
     JS_FreeValue(c, n);
 }
 
+static void ranger(struct PageJs *p, int fini);
+static void rendre_octets(JSRuntime *rt, void *ctx, void *p) { (void)ctx; js_free_rt(rt, p); }
+static const char *ecrire_page(struct PageJs *p, struct Ecrit *e, JSValueConst *v, const char *adresse, int largeur, int hauteur, unsigned long *m)
+{
+    const char *g = 0;
+    e->flot = 0;
+    e->t = 0;
+    e->n = e->place = 0;
+    e->manque = e->nombre = 0;
+    if (p->h.mesure_debut) {
+        if (p->h.mesure_debut(p->h.ctx, adresse, largeur, hauteur) && (e->t = (char *)js_malloc(e->c, MORCEAU)) != 0) e->flot = &p->h, e->place = MORCEAU;
+        else e->manque = 1;
+    }
+    ecrire_js(e, v[0], 0);
+    ecrire_noeuds(e, v[1], 0, 0);
+    if (!e->flot) ecrire(e, "", 1);
+    if (p->h.mesure_debut) {
+        if (!e->manque) p->h.mesure_suite(p->h.ctx, e->t, (unsigned long)e->n);
+        g = p->h.mesure_fin(p->h.ctx, e->manque ? -1 : e->nombre, m);
+    } else if (!e->manque) g = p->h.mesurer(p->h.ctx, e->t, (unsigned long)e->n - 1, adresse, largeur, hauteur, m);
+    js_free(e->c, e->t);
+    if (e->manque) JS_FreeValue(e->c, JS_GetException(e->c));
+    return g;
+}
+
 /* __mesurer(doctype, <html>, largeur, hauteur, adresse, rendre, numéroter) : [la géométrie, la place de chaque numéro dans ce texte, plus un] */
 static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
@@ -361,12 +436,11 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     e.rendre = v[5];
     e.numeroter = v[6];
     for (k = 0; k < A_NB; k++) e.a[k] = JS_NewAtom(c, champs_dom[k]);
-    ecrire_js(&e, v[0], 0);
-    ecrire_noeuds(&e, v[1], 0, 0);
-    ecrire(&e, "", 1);
+    if (!(g = ecrire_page(p, &e, v, u, larg, haut, &m)) && p->h.mesure_debut && !p->arrete) {   /* faute de place : une seconde fois, le tas ramassé */
+        ranger(p, 1);
+        g = ecrire_page(p, &e, v, u, larg, haut, &m);
+    }
     for (k = 0; k < A_NB; k++) JS_FreeAtom(c, e.a[k]);
-    if (!e.manque) g = p->h.mesurer(p->h.ctx, e.t, (unsigned long)e.n - 1, u, larg, haut, &m);
-    js_free(c, e.t);
     JS_FreeCString(c, u);
     if (g) {                                             /* « numéro champs… » par ligne */
         for (q = 0; q < m; q++) {
@@ -382,8 +456,7 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
                 while (q < m && g[q] != '\n') q++;
             }
             x[1] = x[2] = JS_UNDEFINED;
-            x[0] = JS_NewArrayBufferCopy(c, (const uint8_t *)places, ((size_t)max + 1) * sizeof(*places));
-            js_free(c, places);
+            x[0] = JS_NewArrayBuffer(c, (uint8_t *)places, ((size_t)max + 1) * sizeof(*places), rendre_octets, 0, 0);
             r = JS_NewArray(c);
             JS_SetPropertyUint32(c, r, 0, JS_NewStringLen(c, g, m));
             JS_SetPropertyUint32(c, r, 1, JS_NewTypedArray(c, 3, x, JS_TYPED_ARRAY_INT32));
@@ -395,21 +468,53 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 }
 
 /* __evaluer(texte, adresse, module) : l'exception revient à dom.js. */
-/* Le script de cette adresse, s'il est venu compilé. JS_UNDEFINED : non ; une exception : il ne vaut rien. */
-static JSValue precompile(JSContext *c, struct PageJs *p, const char *adresse)
+static void module_ici(JSContext *c, JSModuleDef *m, const char *adresse)   /* import.meta.url : sites construits par Vite */
 {
-    struct Precompile **q = &p->precompiles, *x;
-    JSValue r;
-    while (*q && strcmp((*q)->adresse, adresse)) q = &(*q)->suivant;
-    if (!(x = *q)) return JS_UNDEFINED;
-    *q = x->suivant;
-    r = JS_ReadObject(c, (const uint8_t *)x->r.texte, x->r.n, JS_READ_OBJ_BYTECODE);
-    if (p->h.rendre) p->h.rendre(p->h.ctx, &x->r);
-    free(x);
-    return r;
+    JSValue meta = JS_GetImportMeta(c, m);
+    if (!JS_IsException(meta)) JS_DefinePropertyValueStr(c, meta, "url", JS_NewString(c, adresse), JS_PROP_C_W_E);
+    JS_FreeValue(c, meta);
 }
 
 /* __evaluer(texte, adresse, module, extérieur) : le quatrième dit que le texte vient de cette adresse, qui le garde compilé. */
+/* Un script lu tout à l'heure par __lire : retiré de l'attente. */
+static int attendu(struct PageJs *p, const char *adresse, struct ReponseJs *r)
+{
+    struct Attente **q = &p->attentes, *x;
+    while (*q && strcmp((*q)->adresse, adresse)) q = &(*q)->suivant;
+    if (!(x = *q)) return 0;
+    *q = x->suivant;
+    *r = x->r;
+    free(x);
+    return 1;
+}
+
+static int utf8_juste(const char *s, unsigned long n)
+{
+    const unsigned char *t = (const unsigned char *)s, *f = t + n;
+    while (t < f) {
+        int k = *t < 0x80 ? 0 : *t < 0xC2 ? -1 : *t < 0xE0 ? 1 : *t < 0xF0 ? 2 : *t < 0xF5 ? 3 : -1;
+        if (k < 0 || f - t <= k) return 0;
+        for (t++; k > 0; k--, t++) if ((*t & 0xC0) != 0x80) return 0;
+    }
+    return 1;
+}
+
+/* Compile les octets d'un script ; un texte qui n'est pas de l'UTF-8 passe d'abord par une chaîne, qui remplace ce qu'elle ne lit pas. */
+static JSValue compiler(JSContext *c, const char *s, unsigned long n, const char *adresse, int genre)
+{
+    JSValue t, r;
+    const char *u;
+    size_t l;
+    if (utf8_juste(s, n)) return JS_Eval(c, s, n, adresse, genre | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(t = JS_NewStringLen(c, s, n))) return t;
+    u = JS_ToCStringLen(c, &l, t);
+    JS_FreeValue(c, t);
+    if (!u) return JS_EXCEPTION;
+    r = JS_Eval(c, u, l, adresse, genre | JS_EVAL_FLAG_COMPILE_ONLY);
+    JS_FreeCString(c, u);
+    return r;
+}
+
 static JSValue f_evaluer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     size_t l, k;
@@ -429,35 +534,50 @@ static JSValue f_evaluer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     p->debut = p->h.heure(p->h.ctx);
     memset(&neuf, 0, sizeof(neuf));
     avant = p->h.heure(p->h.ctx);
-    if (module) {
-        r = JS_Eval(c, s, l, u, JS_EVAL_TYPE_MODULE);
-    } else {
-        if (dehors && !l) {
-            r = precompile(c, p, u);
-            if (JS_IsException(r)) {                     /* d'une autre version : son texte, comme la première fois */
-                JS_FreeValue(c, JS_GetException(c));
-                r = JS_UNDEFINED;
-                if (p->h.compile) p->h.compile(p->h.ctx, u, 0, 0);
-                if (!p->h.lire || !p->h.lire(p->h.ctx, u, "GET", "", "module", &neuf)) neuf.texte = 0;
-            }
+    if (dehors && attendu(p, u, &neuf) && neuf.compile) {
+        r = JS_ReadObject(c, (const uint8_t *)neuf.texte, neuf.n, JS_READ_OBJ_BYTECODE);
+        if (p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
+        neuf.texte = 0;
+        if (JS_IsException(r)) {                         /* d'une autre version : son texte, comme la première fois */
+            JS_FreeValue(c, JS_GetException(c));
+            r = JS_UNDEFINED;
+            if (p->h.compile) p->h.compile(p->h.ctx, u, 0, 0);
+            if (!p->h.lire || !p->h.lire(p->h.ctx, u, "GET", "", "module", &neuf)) neuf.texte = 0;
         }
-        if (JS_IsUndefined(r)) {
-            r = JS_Eval(c, neuf.texte ? neuf.texte : s, neuf.texte ? neuf.n : l, u, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
-            if (dehors && l + neuf.n > 2000 && p->h.compile && !JS_IsException(r) && (o = JS_WriteObject(c, &k, r, JS_WRITE_OBJ_BYTECODE)) != 0) {
-                p->h.compile(p->h.ctx, u, o, (unsigned long)k);
-                js_free(c, o);
-            }
-        }
-        p->compile += p->h.heure(p->h.ctx) - avant;
-        if (!JS_IsException(r)) r = JS_EvalFunction(c, r);
     }
-    if (neuf.texte && p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
+    if (JS_IsUndefined(r)) {
+        unsigned long lus = neuf.texte ? neuf.n : l;
+        r = compiler(c, neuf.texte ? neuf.texte : s, lus, u, module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+        if (neuf.texte && p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
+        if (!module && dehors && lus > 2000 && p->h.compile && !JS_IsException(r) && (o = JS_WriteObject(c, &k, r, JS_WRITE_OBJ_BYTECODE)) != 0) {
+            p->h.compile(p->h.ctx, u, o, (unsigned long)k);
+            js_free(c, o);
+        }
+    }
+    p->compile += p->h.heure(p->h.ctx) - avant;
+    if (!JS_IsException(r)) {
+        if (module) module_ici(c, (JSModuleDef *)JS_VALUE_GET_PTR(r), u);
+        r = JS_EvalFunction(c, r);
+    }
     JS_FreeCString(c, s);
     JS_FreeCString(c, u);
     if (JS_IsException(r)) return r;
     if (module) return r;                                /* une promesse */
     JS_FreeValue(c, r);
     return JS_UNDEFINED;
+}
+
+static JSValue appeler(struct PageJs *p, const char *nom, int n, JSValue *a);
+/* Une grosse page : ses objets resserrés de temps en temps, entre deux tâches. */
+static void ranger(struct PageJs *p, int fini)
+{
+    unsigned long n = (unsigned long)JS_MallocSize(p->rt);
+    if (n < RANGER || (!fini && n < p->range)) return;
+    if (fini) JS_FreeValue(p->c, appeler(p, "__alleger", 0, 0));
+    JS_RunGC(p->rt);
+    JS_Trim(p->rt);
+    n = (unsigned long)JS_MallocSize(p->rt);
+    p->range = n + n / 4;
 }
 
 static JSValue f_microtaches(JSContext *c, JSValueConst t, int n, JSValueConst *v)
@@ -468,6 +588,7 @@ static JSValue f_microtaches(JSContext *c, JSValueConst t, int n, JSValueConst *
     (void)t, (void)n, (void)v;
     p->debut = p->h.heure(p->h.ctx);
     for (k = 0; k < 100000 && !p->arrete && (r = JS_ExecutePendingJob(p->rt, &q)) != 0; k++) if (r < 0) dire_exception(p, "promesse : ");
+    ranger(p, 0);
     return JS_UNDEFINED;
 }
 
@@ -497,9 +618,8 @@ static JSModuleDef *module_lire(JSContext *c, const char *nom, void *v)
 {
     struct PageJs *p = page_de(c);
     struct ReponseJs r;
-    JSValue f, meta;
+    JSValue f;
     JSModuleDef *m;
-    char *t;
     (void)v;
     memset(&r, 0, sizeof(r));
     if (!p->h.lire || !p->h.lire(p->h.ctx, nom, "GET", "", "module", &r) || r.etat >= 400 || !r.texte) {
@@ -507,19 +627,11 @@ static JSModuleDef *module_lire(JSContext *c, const char *nom, void *v)
         JS_ThrowTypeError(c, "Failed to fetch dynamically imported module: %s", nom);
         return 0;
     }
-    if (!(t = (char *)js_malloc(c, r.n + 1))) return 0;
-    memcpy(t, r.texte, r.n);
-    t[r.n] = 0;
-    f = JS_Eval(c, t, r.n, nom, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
-    js_free(c, t);
+    f = compiler(c, r.texte, r.n, nom, JS_EVAL_TYPE_MODULE);
     if (p->h.rendre) p->h.rendre(p->h.ctx, &r);
     if (JS_IsException(f)) return 0;
     m = (JSModuleDef *)JS_VALUE_GET_PTR(f);
-    meta = JS_GetImportMeta(c, m);
-    if (!JS_IsException(meta)) {
-        JS_DefinePropertyValueStr(c, meta, "url", JS_NewString(c, nom), JS_PROP_C_W_E);
-        JS_FreeValue(c, meta);
-    }
+    module_ici(c, m, nom);
     JS_FreeValue(c, f);
     return m;
 }
@@ -546,14 +658,17 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     poser_f(c, g, "__journal", f_journal, 1);
     poser_f(c, g, "__lire", f_lire, 4);
     poser_f(c, g, "__coder", f_coder, 2);
+    poser_f(c, g, "__octets", f_octets, 1);
+    poser_f(c, g, "__texte", f_texte, 1);
     poser_f(c, g, "__evaluer", f_evaluer, 4);
     poser_f(c, g, "__microtaches", f_microtaches, 0);
     if (h->prevoir) poser_f(c, g, "__prevoir", f_prevoir, 1);
-    if (h->mesurer) poser_f(c, g, "__mesurer", f_mesurer, 7);
-    if (h->mesurer && h->nomme) poser_f(c, g, "__nomme", f_nomme, 2);
+    if (h->mesurer || h->mesure_debut) poser_f(c, g, "__mesurer", f_mesurer, 7);
+    if (h->nomme) poser_f(c, g, "__nomme", f_nomme, 2);
     if (!cadre) poser_f(c, g, "__cadre", f_cadre, 5);
     o = JS_NewObject(c);
     JS_SetPropertyStr(c, o, "url", JS_NewString(c, adresse));
+    if (h->maintenant > 0) JS_SetPropertyStr(c, o, "heure", JS_NewFloat64(c, h->maintenant));
     JS_SetPropertyStr(c, o, "agent", JS_NewString(c, h->agent ? h->agent : "Caravelle"));
     JS_SetPropertyStr(c, o, "largeur", JS_NewInt32(c, largeur));
     JS_SetPropertyStr(c, o, "hauteur", JS_NewInt32(c, hauteur));
@@ -674,6 +789,7 @@ static JSValue appeler(struct PageJs *p, const char *nom, int n, JSValue *a)
 int js_charger(struct PageJs *p, const char *html, unsigned long n)
 {
     JSValue a = JS_NewStringLen(p->c, html, n), r;
+    if (p->h.lu) p->h.lu(p->h.ctx);
     p->debut = p->tout = p->h.heure(p->h.ctx);
     r = appeler(p, "__charger", 1, &a);
     JS_FreeValue(p->c, r);
@@ -701,45 +817,66 @@ int js_evenement(struct PageJs *p, const char *genre, int numero, const char *va
     return p->arrete ? -1 : v;
 }
 
-static char *texte_de(struct PageJs *p, const char *nom, unsigned long *n)
+static char *texte_de(struct PageJs *p, const char *nom, unsigned long *n, void *(*prendre)(unsigned long))
 {
     JSValue r;
     size_t l = 0;
-    const char *s;
     char *t = 0;
     int a = p->arrete;
     p->arrete = 0;                                       /* un script arrêté laisse une page : la rendre quand même, à temps neuf */
     p->debut = p->tout = p->h.heure(p->h.ctx);
-    r = appeler(p, nom, 0, 0);
-    if (JS_IsString(r) && (s = JS_ToCStringLen(p->c, &l, r)) != 0) {
-        if ((t = (char *)malloc(l + 1)) != 0) memcpy(t, s, l + 1);
-        JS_FreeCString(p->c, s);
+    if (p->h.memoire) {                                  /* des scripts au bord de leur limite : de quoi écrire quand même la page */
+        ranger(p, 1);
+        JS_SetMemoryLimit(p->rt, p->h.memoire + (8UL << 20));
     }
+    r = appeler(p, nom, 0, 0);
+    if (JS_IsString(r) && (t = (char *)prendre((unsigned long)(l = JS_StringToUTF8(r, 0)) + 1)) != 0) t[JS_StringToUTF8(r, t)] = 0;   /* sans copie : une page peut en faire trois mégaoctets */
     JS_FreeValue(p->c, r);
+    if (p->h.memoire) JS_SetMemoryLimit(p->rt, p->h.memoire);
     p->arrete = a;
     if (n) *n = t ? (unsigned long)l : 0;
     return t;
 }
 
-char *js_html(struct PageJs *p, unsigned long *n) { return texte_de(p, "__html", n); }
-char *js_aller(struct PageJs *p) { return texte_de(p, "__aller", 0); }
+static void *du_c(unsigned long n) { return malloc(n); }
+char *js_html_dans(struct PageJs *p, unsigned long *n, void *(*prendre)(unsigned long)) { return texte_de(p, "__html", n, prendre); }
+char *js_html(struct PageJs *p, unsigned long *n) { return texte_de(p, "__html", n, du_c); }
+char *js_aller(struct PageJs *p) { return texte_de(p, "__aller", 0, du_c); }
 void js_liberer(struct PageJs *p, char *t) { (void)p; free(t); }
 
 unsigned long js_compile(const struct PageJs *p) { return p->compile; }
 
+static int fuseau, ete;
+void js_fuseau_dire(int f, int e) { fuseau = f, ete = e; }
+int js_fuseau(long long s)                               /* l'été va du dernier dimanche de mars à celui d'octobre, à 1 h UTC */
+{
+    long j = (long)(s >= 0 ? s / 86400 : -((86399 - s) / 86400)), a, d, mars, octobre, k;
+    if (!ete) return fuseau;
+    a = 1970 + (long)((double)j / 365.2425);
+    for (;; a--) {                                       /* le 1er janvier de l'année a, en jours depuis 1970 */
+        d = 365L * (a - 1970) + (a - 1969) / 4 - (a - 1901) / 100 + (a - 1601) / 400;
+        if (d <= j) break;
+    }
+    if (j - d >= 365 + ((a % 4 == 0 && a % 100) || a % 400 == 0)) d += 365 + ((a % 4 == 0 && a % 100) || a % 400 == 0), a++;
+    k = (a % 4 == 0 && a % 100) || a % 400 == 0;
+    mars = d + 89 + k;                                   /* le 31 mars, le 31 octobre ; le 1er janvier 1970 était un jeudi */
+    octobre = d + 303 + k;
+    mars -= ((mars + 4) % 7 + 7) % 7;
+    octobre -= ((octobre + 4) % 7 + 7) % 7;
+    return fuseau + (s >= mars * 86400LL + 3600 && s < octobre * 86400LL + 3600 ? 60 : 0);
+}
+
 unsigned long js_memoire(const struct PageJs *p)
 {
-    JSMemoryUsage u;
-    JS_ComputeMemoryUsage(p->rt, &u);
-    return (unsigned long)u.malloc_size;
+    return (unsigned long)JS_MallocSize(p->rt);
 }
 
 void js_fermer(struct PageJs *p)
 {
     if (!p) return;
-    while (p->precompiles) {
-        struct Precompile *q = p->precompiles;
-        p->precompiles = q->suivant;
+    while (p->attentes) {
+        struct Attente *q = p->attentes;
+        p->attentes = q->suivant;
         if (p->h.rendre) p->h.rendre(p->h.ctx, &q->r);
         free(q);
     }

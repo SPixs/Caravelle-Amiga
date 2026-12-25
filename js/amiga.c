@@ -7,9 +7,11 @@
 #include <exec/memory.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/locale.h>
 #include <string.h>
 #include "hote.h"
 #include "places.h"
+#include "scripts.h"
 #include "scripts_js.h"
 #include "tas.h"
 
@@ -22,16 +24,24 @@ static struct Tas *tas;
 static struct Mesure *mesure;
 static struct Garde *gardes;
 static ULONG attendu;                                    /* ms passées à attendre Caravelle ou le réseau : elles ne comptent pas */
-static ULONG ms_mesures;
+static ULONG ms_mesures, debut_mesure;
 static WORD nb_mesures, erreurs;
 static UBYTE *lettres[2][LISSE_WEB * 4];
 static ULONG lettres_n[2][LISSE_WEB * 4];
 
 static ULONG tenue, tenue_max, tenue_gardes;
+static int serre;                                        /* Caravelle a déjà réduit ses caches pour cette page */
+static void serrer(void);
 static void *allouer(unsigned long n, void *ctx)
 {
-    void *p = AllocMem(n, MEMF_ANY);
+    static UWORD compte;
+    void *p;
     (void)ctx;
+    if (!(++compte & 63) && !serre && AvailMem(MEMF_FAST) < 12UL << 20) serrer();
+    if (!(p = AllocMem(n, MEMF_ANY)) && !serre) {
+        serrer();
+        p = AllocMem(n, MEMF_ANY);
+    }
     if (p && (tenue += n) > tenue_max) tenue_max = tenue;
     return p;
 }
@@ -87,6 +97,18 @@ static int lire(void *ctx, const char *adresse, const char *methode, const char 
     r->n = b->n;
     r->compile = b->compile;
     return 1;
+}
+static void serrer(void)                                 /* au milieu d'autre chose, peut-être : la réponse d'avant reste lisible */
+{
+    static struct BesoinJs avant;
+    struct Message m;
+    if (!lien || lien->arret) return;
+    serre = 1;
+    avant = lien->besoin;
+    demander(BESOIN_MEMOIRE, "");
+    m = lien->besoin.msg;
+    lien->besoin = avant;
+    lien->besoin.msg = m;
 }
 static void rendre(void *ctx, struct ReponseJs *r) { (void)ctx; if (r->texte) FreeVec(r->texte); r->texte = NULL; }
 static void prevoir(void *ctx, const char *adresses) { (void)ctx; if (!lien->arret) demander(BESOIN_PREVOIR, adresses); }
@@ -172,14 +194,19 @@ static const unsigned char *face(void *ctx, int k, unsigned long *n)
     return lettres[x][k];
 }
 
-static const char *mesurer(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m)
+static int mesure_commence(void *ctx, const char *adresse, int largeur, int hauteur)
 {
-    const struct OrdreJs *o = &lien->ordre;
-    ULONG debut = heure(NULL);
-    const char *g = lien->arret || !mesure ? NULL : adresse && strcmp(adresse, o->adresse) ? mesure_cadre(mesure, html, n, adresse, largeur, hauteur, m) : mesure_faire(mesure, html, n, m);
     (void)ctx;
     nb_mesures++;
-    ms_mesures += heure(NULL) - debut;
+    debut_mesure = heure(NULL);
+    return !lien->arret && mesure && mesure_debut(mesure, adresse, largeur, hauteur);
+}
+static void mesure_morceau(void *ctx, const char *html, unsigned long n) { (void)ctx; mesure_suite(mesure, html, n); }
+static const char *mesure_finie(void *ctx, int nombre, unsigned long *m)
+{
+    const char *g = mesure ? mesure_fin(mesure, lien->arret ? -1 : nombre, m) : NULL;
+    (void)ctx;
+    ms_mesures += heure(NULL) - debut_mesure;
     return g;
 }
 
@@ -238,22 +265,57 @@ static UBYTE *utf8(const UBYTE *t, ULONG n, ULONG *m)
     return s;
 }
 
+struct LocaleBase *LocaleBase;
+
+/* L'heure UTC, en ms depuis 1970 : celle de l'horloge, qui est locale, moins le fuseau des préférences Locale (en minutes à l'ouest).
+   Sans préférences, locale.library répond -300, que nul pays anglophone n'a, et d'autres laissent zéro : alors, celui de l'Europe continentale. */
+static double maintenant(void)
+{
+    struct DateStamp d;
+    struct Locale *l;
+    int f = 60;
+    double t;
+    if ((LocaleBase = (struct LocaleBase *)OpenLibrary((CONST_STRPTR)"locale.library", 38)) != NULL) {
+        if ((l = OpenLocale(NULL)) != NULL) {
+            f = -(int)l->loc_GMTOffset;
+            if (f == 300 || (!f && l->loc_LanguageName && strncmp((const char *)l->loc_LanguageName, "english", 7))) f = 60;
+            CloseLocale(l);
+        }
+        CloseLibrary((struct Library *)LocaleBase);
+    }
+    js_fuseau_dire(f, f >= 0 && f <= 120);
+    DateStamp(&d);
+    t = ((double)d.ds_Days + 2922) * 86400.0 + (double)d.ds_Minute * 60.0 + (double)d.ds_Tick / 50.0;
+    return (t - js_fuseau((long long)t - f * 60L) * 60.0) * 1000.0;
+}
+
+static UBYTE *texte_lu;                                  /* la page en UTF-8, si elle ne l'était pas */
+static void lu(void *ctx)                                /* son texte est à Caravelle, mais ne sert plus : rendu, des mégaoctets parfois */
+{
+    struct OrdreJs *o = &lien->ordre;
+    (void)ctx;
+    if (texte_lu) FreeVec(texte_lu);
+    texte_lu = NULL;
+    FreeVec((APTR)o->html);
+    o->html = NULL;
+}
+
 static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'a pas pu être lue ou a été arrêtée */
 {
     struct FichiersMesure f = {feuille, police, taille, face, NULL, allouer, liberer, 24UL << 20};
     struct HoteJs h;
     struct Task *moi = FindTask(NULL);
     ULONG n = o->n, avant;
-    UBYTE *t = NULL;
     int bon;
     oublier();
+    serre = 0;
     if (!(tas = tas_ouvrir(allouer, liberer, NULL))) return 0;
     mesure = mesure_ouvrir(&f, o->adresse, o->largeur, o->hauteur);
     memset(&h, 0, sizeof(h));
     h.lire = lire;
     h.rendre = rendre;
     h.prevoir = prevoir;
-    h.mesurer = mesure ? mesurer : NULL;
+    if (mesure) h.mesure_debut = mesure_commence, h.mesure_suite = mesure_morceau, h.mesure_fin = mesure_finie;
     h.nomme = nomme;
     h.compile = compiler;
     h.journal = journal;
@@ -263,6 +325,8 @@ static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'
     h.hauteur = o->hauteur;
     h.mesures = o->mesures;
     h.memoire = o->memoire;
+    h.maintenant = maintenant();
+    h.lu = lu;
     avant = (ULONG)&n - (ULONG)moi->tc_SPLower;
     h.pile = avant > 400000 ? avant - 300000 : avant / 4;    /* le moteur de mise en page descend aussi */
     h.patience = o->patience;
@@ -270,13 +334,13 @@ static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'
     h.agent = o->agent;
     h.tas = tas;
     if (!(page = js_ouvrir(&h, o->adresse))) return 0;
-    if (!o->utf8 && !(t = utf8(o->html, o->n, &n))) return 0;
-    bon = js_charger(page, (const char *)(t ? t : o->html), n);
-    if (t) FreeVec(t);
+    if (!o->utf8 && !(texte_lu = utf8(o->html, o->n, &n))) return 0;
+    bon = js_charger(page, (const char *)(texte_lu ? texte_lu : o->html), n);
     if (bon) js_avancer(page, 3000);
     return bon;
 }
 
+static void *vecteur(unsigned long n) { return AllocVec(n, MEMF_ANY); }
 static void executer(struct OrdreJs *o)
 {
     ULONG debut = heure(NULL);
@@ -304,16 +368,17 @@ static void executer(struct OrdreJs *o)
     }
     if (r > 0 && !lien->arret) {
         unsigned long n;
-        t = js_html(page, &n);
+        t = js_html_dans(page, &n, vecteur);
         r = -1;
-        if (t && (o->sortie = (UBYTE *)AllocVec(n + 1, MEMF_ANY))) {
-            CopyMem((APTR)t, o->sortie, n + 1);
+        if (t) {
+            o->sortie = (UBYTE *)t;
             o->sortie_n = n;
             o->lettres = mesure ? mesure_lettres(mesure, t, n) : 0;
+            if (!o->lettres) o->lettres = scripts_texte(t, n);   /* pas la place de la mettre en page */
             r = 1;
         }
-        if (t) js_liberer(page, t);
     }
+    if (mesure && serre) mesure_alleger(mesure);
     o->rendu = lien->arret ? -1 : r;
     o->prise = (tas ? tas_pris(tas) : 0);
     o->tenue = tenue;

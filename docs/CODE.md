@@ -108,6 +108,7 @@ partagent que des messages : un script fautif ne touche pas au navigateur.
 | `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel ; rend la page en HTML |
 | `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire |
 | `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses |
+| `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions |
 | `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
 
 La page s'affiche d'abord sans ses scripts. Leur version la remplace ensuite, sauf si elle montre plus d'un dixième de lettres en moins. `outils/scripts.c`
@@ -119,6 +120,6 @@ où écrire leurs erreurs.
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
-- `make test-scripts` : treize petites pages à scripts, comparées à Chrome avant et après des clics.
+- `make test-scripts` : seize petites pages à scripts, comparées à Chrome avant et après des clics.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

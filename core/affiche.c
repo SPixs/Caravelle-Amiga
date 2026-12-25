@@ -602,7 +602,9 @@ static void peindre_fond(struct Peint *q, const struct Style *s, const struct Li
     if (!n) return;
     if (!r_vu && s->bord_s[0] <= BS_PLEIN && s->bord_s[1] <= BS_PLEIN && s->bord_s[2] <= BS_PLEIN && s->bord_s[3] <= BS_PLEIN) {   /* des traits droits */
         int meme = n == 4 && s->bord_c[0] == s->bord_c[1] && s->bord_c[0] == s->bord_c[2] && s->bord_c[0] == s->bord_c[3];
-        if (n == 1 || meme) {
+        int seul = 0;                                    /* un seul bord se voit, et ses voisins n'ont pas d'épaisseur : sinon, un triangle (les flèches des menus) */
+        if (n == 1) for (k = 0; k < 4; k++) if (b[k] && s->bord_s[k] && s->bord_a[k]) seul = !b[(k + 1) & 3] && !b[(k + 3) & 3];
+        if (seul || meme) {
             for (k = 0; k < 4; k++) {
                 int bx = x, by = y, bl = l, bh = h;
                 if (!b[k] || !s->bord_s[k] || !s->bord_a[k]) continue;
@@ -694,7 +696,8 @@ static struct Lieu dedans(struct Peint *q, const struct Boite *b, const struct L
         if (rond) for (k = 0; k < 4; k++) r[k] = (short)max2(0, r[k] - max2(b->b[k], b->b[(k + 3) & 3]) / PX);
         v.coupe = coupe_faire(q->a, u->coupe, x0, y0, x1, y1, rond ? r : 0);
     }
-    if (s->position || s->transforme) v.coupe_abs = v.coupe;
+    if (s->f[1].image) v.coupe = coupe_faire(q->a, v.coupe, pixel(v.x), pixel(v.y), pixel(v.x + b->l), pixel(v.y + b->h), 0);   /* un masque ne laisse rien voir hors de sa boîte */
+    if (s->position || s->transforme || s->f[1].image) v.coupe_abs = v.coupe;
     v.y += b->dy_contenu;
     return v;
 }
@@ -865,13 +868,22 @@ static void image_op(struct Peint *q, const struct Boite *b, const struct Lieu *
     o->lien = b->lien;
 }
 
+static int ecrire_px(char *b, int v)                     /* une longueur en pixels entiers */
+{
+    int n = pixel(v > 0 ? v : 0), c = 1, k = 0;
+    while (n / c >= 10) c *= 10;
+    for (; c; c /= 10) b[k++] = (char)('0' + n / c % 10);
+    return k;
+}
+static int var_ici(const char *t, int n) { return t[0] == 'v' && n > 6 && t[1] == 'a' && t[2] == 'r' && t[3] == '(' && t[4] == '-' && t[5] == '-'; }
+
 /* Un <svg> de la page : son texte, avec les couleurs de son style, comme une image d'adresse « svg: ». */
 static const char *source_svg(struct Peint *q, const struct Boite *b)
 {
     static const char hexa[] = "0123456789abcdef";
     const struct Noeud *t = b->n ? b->n->premier : 0;
-    char tete[24], plus[20], *s;
-    int k = 0, i, n, e, np = 0, fin;
+    char tete[24], plus[64], *s;
+    int k = 0, i, n, e, np = 0, fin, vars = 0;
     for (; t && t->genre != N_TEXTE; t = t->suivant) {}
     if (!t || t->u.t.n <= 0) return 0;
     for (; k < 5; k++) tete[k] = "svg:#"[k];
@@ -883,12 +895,30 @@ static const char *source_svg(struct Peint *q, const struct Boite *b)
         else for (plus[np++] = '#', e = 20; e >= 0; e -= 4) plus[np++] = hexa[b->s->remplit >> e & 15];
         plus[np++] = '"';
     }
-    if (!(s = (char *)d_prendre(q->d, (unsigned long)(k + np + t->u.t.n) + 1))) return 0;
+    for (n = 0; n < t->u.t.n; n++) vars += var_ici(t->u.t.t + n, t->u.t.n - n);
+    if (!(s = (char *)d_prendre(q->d, (unsigned long)(k + (int)sizeof(plus) + t->u.t.n + 64 * vars) + 1))) return 0;
     for (i = 0; i < k; i++) s[i] = tete[i];
     for (fin = 0; fin < t->u.t.n && t->u.t.t[fin] != '>'; fin++) {}
     if (fin && t->u.t.t[fin - 1] == '/') fin--;
+    for (e = 0; e + 8 < fin && !(t->u.t.t[e] == 'v' && t->u.t.t[e + 1] == 'i' && t->u.t.t[e + 4] == 'B' && t->u.t.t[e + 7] == '='); e++) {}
+    if (e + 8 >= fin) {                                  /* sans viewBox, une unité vaut un pixel de la page : le dessin ne s'étire pas */
+        const char *vue = " viewBox=\"0 0 ";
+        while (*vue) plus[np++] = *vue++;
+        np += ecrire_px(plus + np, b->l - b->r[1] - b->r[3] - b->b[1] - b->b[3]);
+        plus[np++] = ' ';
+        np += ecrire_px(plus + np, b->h - b->r[0] - b->r[2] - b->b[0] - b->b[2]);
+        plus[np++] = '"';
+    }
     for (n = 0; n < t->u.t.n; n++) {
         if (n == fin) for (e = 0; e < np; e++) s[i++] = plus[e];
+        if (vars && var_ici(t->u.t.t + n, t->u.t.n - n)) {   /* fill="var(--x)" : la valeur qu'elle a ici */
+            int lus, r = cascade_var(q->d->c, b->s, t->u.t.t + n, t->u.t.n - n, &lus, s + i, 64);
+            if (r >= 0) {
+                i += r;
+                n += lus - 1;
+                continue;
+            }
+        }
         s[i++] = t->u.t.t[n];
     }
     s[i] = 0;

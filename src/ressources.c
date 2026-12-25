@@ -58,12 +58,25 @@ static void fichier_rendre(struct Ressources *r, struct Telecharge *f)
     f->finale = NULL;
 }
 
+void res_alleger(struct Ressources *r, ULONG octets)     /* les fichiers les plus anciens s'en vont */
+{
+    while (r->octets > octets) {
+        struct Telecharge *v = NULL, *f;
+        for (f = r->fichiers; f; f = f->suivant) if (f->octets && !f->pris && !f->epingle && !f->prete && !f->depose && f->etat == FICHIER_LA && (!v || f->age < v->age)) v = f;
+        if (!v) break;
+        fichier_rendre(r, v);
+        v->etat = FICHIER_RIEN;
+    }
+}
+
 static void page_commencer(struct Ressources *r, struct Moteur *m, const struct Url *page, int refaite)
 {
     struct Telecharge **q;
     int k;
     r->generation++;
     r->m = m;
+    if (r->large_fichiers && !refaite) r->plafond = r->large_fichiers, r->cache->budget = r->large_images, r->large_fichiers = 0;
+    if (r->large_fichiers) cache_deproteger(r->cache);   /* serré : la page refaite ne garde que ce qu'elle montre */
     r->page = page;
     r->prete = page != NULL;
     if (page) r->base = *page;
@@ -100,13 +113,7 @@ static void page_commencer(struct Ressources *r, struct Moteur *m, const struct 
         r->sans_depot = r->recharger;
         r->recharger = 0;
     }
-    while (r->octets > r->plafond) {            /* les fichiers les plus anciens */
-        struct Telecharge *v = NULL, *f;
-        for (f = r->fichiers; f; f = f->suivant) if (f->octets && !f->pris && !f->epingle && !f->prete && !f->depose && f->etat == FICHIER_LA && (!v || f->age < v->age)) v = f;
-        if (!v) break;
-        fichier_rendre(r, v);
-        v->etat = FICHIER_RIEN;
-    }
+    res_alleger(r, r->plafond);
     for (q = &r->fichiers; *q;) {                        /* et les noms de ceux qui n'y sont plus */
         struct Telecharge *f = *q;
         if (f->etat == FICHIER_ECHEC || f->etat == FICHIER_RIEN || f->perime || !debute(f->adresse, "http")) {
@@ -215,7 +222,7 @@ int res_taille(void *ctx, const char *src, int *l, int *h)
 {
     struct Renvoi *v = renvoi_de((struct Ressources *)ctx, src);
     struct Telecharge *f = v ? v->f : NULL;
-    if (!f || f->etat != FICHIER_LA) return 0;
+    if (!f || f->etat == FICHIER_ECHEC || (f->police && f->etat != FICHIER_LA)) return 0;   /* une image rendue faute de place garde sa taille */
     if (f->police) {
         if (v->l < 0) {
             struct Icone ic;
@@ -481,6 +488,11 @@ void res_besoin(struct Ressources *r, struct BesoinJs *b)
         repondre(r);
         return;
     }
+    if (b->genre == BESOIN_MEMOIRE) {
+        res_serrer(r);
+        repondre(r);
+        return;
+    }
     if (b->genre == BESOIN_PREVOIR) {
         while (*t) {
             prevoir(r, t, '\n', ligne_de(t));
@@ -542,6 +554,23 @@ static void rendre_lointaines(struct Ressources *r, LONG y0, LONG y1)
         for (k = 0; k < r->nb_vues; k++) if (r->vues[k].pixels == px) r->vues[k].pixels = NULL, r->vues[k].etat = IMAGE_DEMANDEE;
         cache_retirer(r->cache, px);
     }
+}
+
+#define SERRE_IMAGES (4UL * 1024UL * 1024UL)
+#define SERRE_FICHIERS (3UL * 1024UL * 1024UL)
+ULONG res_serrable(const struct Ressources *r)
+{
+    return (r->cache->total > SERRE_IMAGES ? r->cache->total - SERRE_IMAGES : 0) + (r->octets > SERRE_FICHIERS ? r->octets - SERRE_FICHIERS : 0);
+}
+
+void res_serrer(struct Ressources *r)
+{
+    if (!r->large_fichiers) r->large_fichiers = r->plafond, r->large_images = r->cache->budget;
+    r->plafond = SERRE_FICHIERS;
+    if (r->cache->budget > SERRE_IMAGES) r->cache->budget = SERRE_IMAGES;
+    cache_reduire(r->cache);
+    if (r->m) rendre_lointaines(r, r->y0, r->y1);
+    res_alleger(r, r->plafond);
 }
 
 static void decoder_suivante(struct Ressources *r, LONG y0, LONG y1)
@@ -651,6 +680,7 @@ int res_disposee(struct Ressources *r)
         int ici = i->y < r->y1;
         r->vues[k].pixels = NULL;
         r->vues[k].etat = IMAGE_DEMANDEE;
+        if (r->large_fichiers && !i->ip.lignes) continue;    /* serré : elle n'est plus à l'écran, sa place sert aux autres */
         if (!cle_image(r, i, cle, sizeof(cle)) || !(e = cache_trouver(r->cache, cle, i->ip.largeur, i->ip.hauteur))) continue;
         r->vues[k].pixels = e->pixels;
         r->vues[k].etat = IMAGE_PRETE;
@@ -726,6 +756,7 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
         for (t = r->m->tailles; t; t = t->suivante) {
             struct Telecharge *v;
             if (t->demandee || t->y == AFFICHE_JAMAIS) continue;
+            if (r->large_fichiers && t->place != 1 && loin_de(t->y, 1, y0, y1) > 3 * (y1 - y0)) continue;   /* serré : quand on y viendra */
             v = fichier_vu(r, t->src, &t->fichier);
             if (!v || v->etat == FICHIER_LA || v->etat == FICHIER_ECHEC) {
                 t->demandee = 1;
@@ -745,6 +776,7 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
                 continue;
             }
             if (!d) presse |= v->etat == FICHIER_LA ? 2 : 1;
+            if (r->large_fichiers && d <= y1 - y0 && v->etat == FICHIER_LA) v->age = ++r->horloge;   /* serré : les autres partent d'abord */
             vouloir(v, d);
         }
         for (;;) {                                       /* le plus pressé, tant qu'un chargeur peut le prendre */
@@ -928,6 +960,7 @@ int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const
         f->age = ++r->horloge;
         f->etat = f->octets || (f->texte && c->statut == 200) ? FICHIER_LA : FICHIER_ECHEC;
         r->octets += f->n;
+        if (r->large_fichiers) f->pris++, res_alleger(r, r->plafond), f->pris--;   /* serré : pas celui qui arrive */
         f->visite = r->visite;
         f->prevu = 0;
         reponse_noter(f, c);

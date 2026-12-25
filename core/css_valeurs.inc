@@ -79,7 +79,15 @@ static int nombre(const char *t, int n, long long *v)
 }
 
 #define FIN 1024
-struct Contexte { const struct Cascade *c; int corps, racine; };   /* pour em et rem, en 1 024es de pixel */
+struct Contexte { struct Cascade *c; int corps, racine; const struct Style *s; };   /* pour em et rem, en 1 024es de pixel ; s : celui dont « ch » prend la police, NULL sans */
+
+static int zero(const struct Contexte *x)                /* « ch » : la largeur du chiffre 0, en dix-millièmes de cadratin */
+{
+    static const short connus[4] = {5562, 5000, 6001, 6001};
+    int k = 0;
+    if (x->s && x->s->police && x->c->zero) x->c->zero_vu = 1, k = x->c->zero(x->c->zero_ctx, x->s);
+    return k ? k : connus[x->s ? x->s->famille & 3 : 0];
+}
 
 /* v millionièmes de cette unité, en 64es de pixel ; 1 si elle est connue. */
 static int unite(const struct Contexte *x, const char *t, int n, long long v, struct Lg *r)
@@ -104,7 +112,7 @@ static int unite(const struct Contexte *x, const char *t, int n, long long v, st
     if (est(t, n, "em")) base = x->corps;
     else if (est(t, n, "rem")) base = x->racine;
     else if (est(t, n, "ex")) base = x->corps * 53 / 100;
-    else if (est(t, n, "ch")) base = x->corps * 5562LL / 10000;
+    else if (est(t, n, "ch")) base = x->corps * (long long)zero(x) / 10000;
     else if (est(t, n, "lh")) base = x->corps * 115 / 100;
     else if (est(t, n, "vw") || est(t, n, "vi") || est(t, n, "svw") || est(t, n, "dvw") || est(t, n, "lvw") || est(t, n, "cqw") || est(t, n, "cqi"))
         base = x->c->vue_l * FIN / 100;
@@ -629,12 +637,14 @@ static int lire_longueur(struct Lecture *l, int p, const char *t, int n)
     if (i + 1 < n) {
         sans.c = l->c;
         sans.corps = sans.racine = 16 * FIN;
+        sans.s = 0;
         if (!longueur(&sans, t, n, &r)) return 0;        /* pas une longueur : la propriété garde l'ancienne */
         rendre(l, p, V_TEXTE, n, 0, t);
         return 1;
     }
     sans.c = l->c;
     sans.corps = sans.racine = 16 * FIN;
+    sans.s = 0;
     if (!longueur(&sans, t, n, &r)) return 0;
     rendre(l, p, V_LG, r.px, r.pc, 0);
     return 1;

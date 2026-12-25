@@ -41,6 +41,7 @@ struct Svg {
     struct Teintes teintes;
     long pas;
     struct Etat pile[SVG_NIVEAUX];
+    long vue_l, vue_h;                                   /* sa fenêtre, en millièmes : ce que vaut 100 % */
     int niveau, trop;                                    /* trop : des <g> au-delà de la pile */
     struct Regle regles[SVG_REGLES];
     int nb_regles;
@@ -141,15 +142,16 @@ static int attribut(const struct Svg *s, unsigned long a, unsigned long b, const
     return -1;
 }
 
-static long longueur(const struct Svg *s, unsigned long a, unsigned long b, const char *nom, long defaut)
+static long longueur_sur(const struct Svg *s, unsigned long a, unsigned long b, const char *nom, long defaut, long tout)   /* tout : ce que vaut 100 % ; 0 : un pourcentage ne dit rien */
 {
     const unsigned char *v;
     int n = attribut(s, a, b, nom, &v), i = 0;
     long x;
     if (n <= 0 || !nombre(v, n, &i, &x)) return defaut;
     while (i < n && blanc(v[i])) i++;
-    return i < n && v[i] == '%' ? defaut : x;
+    return i < n && v[i] == '%' ? (tout ? (long)((Grand)x * tout / 100000) : defaut) : x;
 }
+static long longueur(const struct Svg *s, unsigned long a, unsigned long b, const char *nom, long defaut) { return longueur_sur(s, a, b, nom, defaut, 0); }
 
 /* ---- transformations ---- */
 static long fois(Grand a, Grand b) { Grand p = a * b; return (long)((p + 32768) >> 16); }
@@ -879,10 +881,9 @@ static int forme(struct Svg *s, const unsigned char *nom, int n_nom, unsigned lo
             if ((n = attribut(s, a, b, "d", &v)) <= 0) return 0;
             chemin(s, v, n);
         } else if (mot_est(nom, n_nom, "rect")) {
-            long x = longueur(s, a, b, "x", 0), y = longueur(s, a, b, "y", 0), l = longueur(s, a, b, "width", -1);
-            long h = longueur(s, a, b, "height", -1), rx = longueur(s, a, b, "rx", -1), ry = longueur(s, a, b, "ry", -1);
-            if (l < 0) l = (Grand)100000000L;            /* « 100% » : toute l'image, et au-delà */
-            if (h < 0) h = 100000000L;
+            long x = longueur_sur(s, a, b, "x", 0, s->vue_l), y = longueur_sur(s, a, b, "y", 0, s->vue_h), l = longueur_sur(s, a, b, "width", -1, s->vue_l);
+            long h = longueur_sur(s, a, b, "height", -1, s->vue_h), rx = longueur(s, a, b, "rx", -1), ry = longueur(s, a, b, "ry", -1);
+            if (l <= 0 || h <= 0) return 0;
             if (rx < 0) rx = ry < 0 ? 0 : ry;
             if (ry < 0) ry = rx;
             if (rx > l / 2) rx = l / 2;
@@ -900,11 +901,11 @@ static int forme(struct Svg *s, const unsigned char *nom, int n_nom, unsigned lo
             s->ouvert = 0;
         } else if (mot_est(nom, n_nom, "circle") || mot_est(nom, n_nom, "ellipse")) {
             long r = longueur(s, a, b, "r", 0);
-            ellipse(s, longueur(s, a, b, "cx", 0), longueur(s, a, b, "cy", 0), longueur(s, a, b, "rx", r), longueur(s, a, b, "ry", r));
+            ellipse(s, longueur_sur(s, a, b, "cx", 0, s->vue_l), longueur_sur(s, a, b, "cy", 0, s->vue_h), longueur(s, a, b, "rx", r), longueur(s, a, b, "ry", r));
             s->ouvert = 0;
         } else if (mot_est(nom, n_nom, "line")) {
-            commencer(s, longueur(s, a, b, "x1", 0), longueur(s, a, b, "y1", 0));
-            vers(s, longueur(s, a, b, "x2", 0), longueur(s, a, b, "y2", 0));
+            commencer(s, longueur_sur(s, a, b, "x1", 0, s->vue_l), longueur_sur(s, a, b, "y1", 0, s->vue_h));
+            vers(s, longueur_sur(s, a, b, "x2", 0, s->vue_l), longueur_sur(s, a, b, "y2", 0, s->vue_h));
         } else {                                         /* polygon, polyline */
             long x, y;
             if ((n = attribut(s, a, b, "points", &v)) <= 0) return 0;
@@ -1092,6 +1093,8 @@ int svg_dessiner(const unsigned char *o, unsigned long n, int l, int h, const un
         v[3] = longueur(s, a, b, "height", 150000);
         if (v[2] <= 0 || v[3] <= 0) return 0;
     }
+    s->vue_l = v[2];
+    s->vue_h = v[3];
     /* L'échelle, en 256es de pixel par unité, en 16.16 : la plus petite des deux, l'image au milieu. */
     {
         Grand u = (Grand)l * 256 * 1000 * 65536 / v[2], w = (Grand)h * 256 * 1000 * 65536 / v[3];

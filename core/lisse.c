@@ -109,6 +109,13 @@ int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsi
     return l->etat[f] == 1;
 }
 
+int lisse_zero(const struct Lisse *l, int rang, int style)
+{
+    int f = (LISSE_WEB + rang) * 4 + (style & 3), g;
+    if (l->etat[f] != 1 || !(g = l->numeros[f]['0'])) return 0;
+    return (int)(tt_avance_fine(&l->tt[f], g, 100 * l->tt[f].pas) * 25 / 1024);                 /* × 10 000 / (100 px × 4 096), sans débordement */
+}
+
 void lisse_web_oublier(struct Lisse *l)
 {
     int f;

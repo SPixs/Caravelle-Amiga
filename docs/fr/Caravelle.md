@@ -129,7 +129,7 @@ avec beaucoup de patience.
 Sur cet écran, et si la machine est assez rapide (PiStorm, émulateur avec JIT) et a 16 Mio de mémoire Fast libre, Caravelle exécute le JavaScript des pages, en deux temps :
 
 1. La page s'affiche d'abord sans ses scripts. Vous pouvez la lire et cliquer tout de suite.
-2. Ils travaillent ensuite, sans gêner la lecture. Quelques secondes plus tard, la page prend sa forme définitive : un menu devient cliquable, un carrousel se range, un contenu
+2. Ils travaillent ensuite, sans gêner la lecture. Quelques secondes plus tard (une minute pour les sites les plus lourds), la page prend sa forme définitive : un menu devient cliquable, un carrousel se range, un contenu
    chargé après coup apparaît. Le texte que vous lisiez reste à sa place.
 
 Si le résultat montrait nettement moins de texte, Caravelle garde la première version. La publicité et la mesure d'audience ne sont jamais chargées. Un script trop long est arrêté ;

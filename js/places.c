@@ -16,7 +16,7 @@ struct Mesure {
     int ouvert, largeur, hauteur, lettres;
     char *texte;
     unsigned long n, place;
-    int plein;
+    int plein, manquee;
     char adresse[URL_HOTE + URL_CHEMIN + 32];
 };
 
@@ -89,9 +89,8 @@ static int polices(struct Mesure *m)
     return neuf;
 }
 
-static int disposer_page(struct Mesure *m, const char *html, unsigned long n, int liens)
+static void commencer(struct Mesure *m, int liens)
 {
-    int k, bon;
     refermer(m);
     m->page.nb_champs = m->page.nb_formulaires = 0;
     moteur_ouvrir(&m->moteur, &m->page, &m->lisse, m->cadre ? m->cadre_l : m->largeur, m->cadre ? m->cadre_h : m->hauteur, m->f.allouer, m->f.liberer, m->f.ctx, m->f.budget);
@@ -101,7 +100,11 @@ static int disposer_page(struct Mesure *m, const char *html, unsigned long n, in
     m->moteur.gardees = &m->regles[m->cadre];
     m->moteur.d.sans_liens = !liens;
     arbre_codage(&m->moteur.arbre, CODAGE_UTF8);
-    moteur_lire(&m->moteur, (const unsigned char *)html, n);
+}
+
+static int terminer(struct Mesure *m)
+{
+    int k, bon;
     moteur_terminer(&m->moteur);
     feuilles(m);
     bon = moteur_disposer(&m->moteur);
@@ -130,36 +133,41 @@ static void sortie(void *ctx, const char *t, int n)
     m->texte[m->n] = 0;
 }
 
-/* Le plus grand numéro de data-cvl. */
-static int nombre_de(const char *t, unsigned long n)
+/* La mémoire a manqué : une partie de la page n'y est pas. */
+static int coupee(const struct Mesure *m) { return m->moteur.doc.epuisee || m->moteur.styles.epuisee || m->moteur.boites.epuisee || m->moteur.liste.epuisee || m->regles[m->cadre].r.epuisee; }
+
+int mesure_debut(struct Mesure *m, const char *adresse, int largeur, int hauteur)
 {
-    static const char mot[] = "data-cvl=\"";
     unsigned long i;
-    int max = 0, k, v;
-    for (i = 0; i + sizeof(mot) < n; i++) {
-        if (t[i] != 'd') continue;
-        for (k = 1; mot[k] && t[i + k] == mot[k]; k++) {}
-        if (mot[k]) continue;
-        for (v = 0, i += k; i < n && t[i] >= '0' && t[i] <= '9' && v < 100000000; i++) v = v * 10 + t[i] - '0';
-        if (v > max) max = v;
-    }
-    return max;
+    for (i = 0; adresse && adresse[i] && adresse[i] == m->adresse[i]; i++) {}
+    m->cadre = adresse && adresse[i] != m->adresse[i];
+    for (i = 0; m->cadre && adresse[i] && i < sizeof(m->adresse_cadre) - 1; i++) m->adresse_cadre[i] = adresse[i], m->adresse_cadre[i + 1] = 0;
+    m->cadre_l = largeur;
+    m->cadre_h = hauteur;
+    commencer(m, 0);
+    return 1;
 }
 
-const char *mesure_faire(struct Mesure *m, const char *html, unsigned long n, unsigned long *l)
+void mesure_suite(struct Mesure *m, const char *html, unsigned long n) { if (m->ouvert) moteur_lire(&m->moteur, (const unsigned char *)html, n); }
+
+const char *mesure_fin(struct Mesure *m, int nb, unsigned long *l)
 {
-    int nb = nombre_de(html, n), *table;
+    int *table, k, bon = m->ouvert && nb >= 0 && nb <= 1000000 && terminer(m);
     unsigned long t = 5UL * ((unsigned long)nb + 1) * sizeof(int);
     m->n = 0;
     m->plein = 0;
     *l = 0;
-    if (nb > 1000000 || !disposer_page(m, html, n, 0)) return 0;
-    if (!(table = (int *)m->f.allouer(t, m->f.ctx))) return 0;
-    geometrie_ecrire(&m->moteur.d, nb, table, sortie, m);
-    m->f.liberer(table, t, m->f.ctx);
-    for (nb = 0; nb < 64; nb++) m->noms[m->cadre][nb] = m->moteur.cascade.noms[nb];
-    m->nommes[m->cadre] = 1;
+    m->manquee = bon && !m->manquee && coupee(m);        /* l'appelant fait de la place et recommence ; la seconde fois, ce qu'il y a */
+    bon = bon && !m->manquee;
+    if (bon && (table = (int *)m->f.allouer(t, m->f.ctx)) != 0) {
+        geometrie_ecrire(&m->moteur.d, nb, table, sortie, m);
+        m->f.liberer(table, t, m->f.ctx);
+        for (k = 0; k < 64; k++) m->noms[m->cadre][k] = m->moteur.cascade.noms[k];
+        m->nommes[m->cadre] = 1;
+        if (m->n) sortie(m, "\n", 1);
+    }
     refermer(m);
+    m->cadre = 0;
     if (m->plein || !m->n) return 0;
     *l = m->n;
     return m->texte;
@@ -177,25 +185,22 @@ int mesure_nomme(const struct Mesure *m, const char *adresse, const char *nom)
 
 void mesure_taille(struct Mesure *m, int largeur, int hauteur) { m->largeur = largeur, m->hauteur = hauteur; }
 
-const char *mesure_cadre(struct Mesure *m, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *l)
-{
-    const char *t;
-    unsigned long i;
-    for (i = 0; adresse[i] && i < sizeof(m->adresse_cadre) - 1; i++) m->adresse_cadre[i] = adresse[i];
-    m->adresse_cadre[i] = 0;
-    m->cadre_l = largeur;
-    m->cadre_h = hauteur;
-    m->cadre = 1;
-    t = mesure_faire(m, html, n, l);
-    m->cadre = 0;
-    return t;
-}
-
 unsigned long mesure_lettres(struct Mesure *m, const char *html, unsigned long n)
 {
-    unsigned long nb = disposer_page(m, html, n, 1) ? moteur_lettres(&m->moteur) : 0;
+    unsigned long nb;
+    m->cadre = 0;
+    commencer(m, 1);
+    moteur_lire(&m->moteur, (const unsigned char *)html, n);
+    nb = terminer(m) && !coupee(m) ? moteur_lettres(&m->moteur) : 0;
     refermer(m);
     return nb;
+}
+
+void mesure_alleger(struct Mesure *m)
+{
+    int k;
+    refermer(m);
+    for (k = 0; k < 2; k++) reserve_vider(&m->regles[k].r), m->regles[k].pretes = 0;
 }
 
 void mesure_fermer(struct Mesure *m)

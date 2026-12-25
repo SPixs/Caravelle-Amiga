@@ -1,0 +1,27 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><meta name=essai content=trouve><link rel=icon href=data:,><title>Moderne</title><style>body{margin:20px;font:16px sans-serif}p{margin:0 0 6px}</style><body class="un deux" data-x=1>
+<script>
+/* Ce que les pages faites par React, Next.js ou Vite demandent au navigateur. */
+const dire = (n, ...l) => { const p = document.createElement("p"); p.textContent = n + " " + l.map((x) => String(x).replace(/[    ]/g, "_")).join(" "); document.body.append(p); };
+{ const moi = document.currentScript; Promise.resolve().then(() => dire("courant", document.currentScript === moi)); }
+{ const e = document.createElement("i"); e.setAttribute("a", 1); e.setAttribute("b", 2); const l = e.attributes; let n = 0; while (l.length && n++ < 9) e.removeAttributeNode(l[0]); dire("attributs", n, l.length, document.body.attributes.length); }
+{ const c = document.createElement("canvas"), x = c.getContext("2d"); x.font = "20px Arial"; x.fillText("a", 2, 20); const u = x.getImageData(0, 0, 20, 20).data.join(); x.clearRect(0, 0, 300, 150); dire("canvas", x === c.getContext("2d"), x.canvas === c, x.measureText("abc").width > 10, c.width, u !== x.getImageData(0, 0, 20, 20).data.join(), typeof OffscreenCanvas, typeof Path2D); }
+{ const N = (l, o, v) => new Intl.NumberFormat(l, o).format(v), E = { style: "currency", currency: "EUR" }; dire("nombres", N("fr-FR", { style: "percent" }, 1), N("fr-FR", E, 1234.5), N("en-US", E, 1234.5), N("de-DE", E, -1234.5), N("fr-FR", { notation: "compact" }, 1234567), N("en-US", { notation: "compact" }, 15300), N("fr-FR", { maximumFractionDigits: 1 }, 0.05)); }
+{ const d = new Date(Date.UTC(2026, 11, 24, 13, 7, 5)), F = (l, o) => new Intl.DateTimeFormat(l, Object.assign({ timeZone: "Europe/Paris" }, o)).format(d); dire("dates", F("fr-FR", { dateStyle: "full" }), F("en-US", { dateStyle: "medium", timeStyle: "short" }), F("fr-FR", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }), F("en-US", { timeZoneName: "longOffset" }), F("de-DE", { day: "numeric", month: "long" })); dire("morceaux", new Intl.DateTimeFormat("fr-FR", { timeZone: "UTC", day: "2-digit", month: "long" }).formatToParts(d).map((p) => p.type + "=" + p.value).join("|")); }
+dire("noms", new Intl.DisplayNames("fr", { type: "language" }).of("de"), new Intl.DisplayNames("en", { type: "region" }).of("FR"), new Intl.RelativeTimeFormat("fr", { numeric: "auto" }).format(-1, "day"), new Intl.ListFormat("en").format(["a", "b", "c"]));
+dire("calcul", 1 / 100, 7 / 100, Math.round(2.675 * 100) / 100, Math.log10(1000), Math.pow(10, 15), Math.log2(536870912), 123.456 / 10, 5e-324 / 2, Math.floor(-0.5), (0.1).toPrecision(21));
+dire("tete", document.getElementsByTagName("link").length, document.querySelector("meta[name=essai]").content, document.querySelectorAll("link,meta").length);
+{ const l = document.createElement("link"); l.rel = "preload"; const v = document.getElementsByTagName("link"), n = v.length; document.head.append(l); dire("vivante", n, v.length); }
+{ const f = new ReadableStream({ start(c) { const e = new TextEncoder(); const o = e.encode("é€😀"); c.enqueue(o.slice(0, 3)); c.enqueue(o.slice(3)); c.close(); } }).getReader(), d = new TextDecoder(); let t = ""; const suite = () => f.read().then(({ value, done }) => { if (done) return dire("flux", t === "é€😀", d.decode().length); t += d.decode(value, { stream: true }); return suite(); }); suite(); }
+</script>
+<script>
+/* Une page qui remplace Promise (core-js) et compte sur queueMicrotask. */
+{ const vraie = window.Promise; window.Promise = class Promesse extends vraie {}; queueMicrotask(() => dire("microtache", window.Promise !== vraie)); setTimeout(() => { window.Promise = vraie; }, 0); }
+</script>
+<p id=vus style="position:absolute;left:600px;top:0">?</p><div id=large style="width:200px;height:20px;overflow:hidden"><p class=vu style="width:20px;height:10px;margin:0"></p></div><p class=vu style="position:absolute;left:-900px;width:50px;height:10px;margin:0"></p><p class=vu style="display:none"></p>
+<script>
+dire("guetteur", ["isIntersecting", "intersectionRatio", "target"].every((k) => k in IntersectionObserverEntry.prototype));
+{ const o = new IntersectionObserver((l) => { o.disconnect(); document.getElementById("vus").textContent = l.map((y) => y.isIntersecting + "/" + (y.target.className === "vu")).join(" "); }); document.querySelectorAll(".vu").forEach((e) => o.observe(e)); }
+/* La même recherche deux fois : une liste à elle chaque fois, et la page changée se voit. */
+{ const a = document.querySelectorAll(".vu"), b = document.querySelectorAll(".vu"); a[0].className = "autre"; const c = document.querySelectorAll(".vu"); a[0].className = "vu"; dire("listes", a !== b, a.length, b[1] === a[1], c.length, b instanceof NodeList, document.querySelectorAll(".vu").length); }
+</script>
+<script type=module src=moderne/entree.js></script>

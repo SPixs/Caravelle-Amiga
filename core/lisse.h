@@ -75,6 +75,8 @@ int lisse_avancer(struct Lisse *l, int face);
 /* S160 : la police d'une page, pour la famille LISSE_WEB + rang et ce style ; ses octets doivent durer jusqu'à lisse_web_oublier. Rend 0
    si elle n'est pas lisible ou n'a pas les lettres. */
 int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n);
+/* La largeur du chiffre 0 de cette police de page, en dix-millièmes de cadratin : ce que vaut « ch » ; 0 si elle n'est pas là. */
+int lisse_zero(const struct Lisse *l, int rang, int style);
 /* Le code, pour cette page, d'un point que lisse_code ne connaît pas ; 0 si les polices ne l'ont pas, ou si elle en emploie déjà trop. */
 int lisse_signe(struct Lisse *l, unsigned long point);
 void lisse_web_oublier(struct Lisse *l);             /* la page change ; oublie aussi les sortes s'il y en avait */

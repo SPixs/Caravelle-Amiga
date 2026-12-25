@@ -246,9 +246,15 @@ typedef enum OPCodeEnum OPCodeEnum;
 
 /* JS malloc */
 
+/* Caravelle: 4 on 32-bit machines, with closer block sizes */
+#if INTPTR_MAX < INT64_MAX
+#define JS_MALLOC_ALIGN 4
+#define JS_MALLOC_BLOCK_SIZE_COUNT 62
+#else
 #define JS_MALLOC_ALIGN 8
-#define JS_MALLOC_ARENA_SIZE 4096
 #define JS_MALLOC_BLOCK_SIZE_COUNT 31
+#endif
+#define JS_MALLOC_ARENA_SIZE 4096
 #define JS_MALLOC_MIN_SMALL_SIZE 16
 #define JS_MALLOC_MAX_SMALL_SIZE 512
 #if defined(__SANITIZE_ADDRESS__)
@@ -257,10 +263,6 @@ typedef enum OPCodeEnum OPCodeEnum;
 #else
 #define JS_MALLOC_LARGE_BLOCKS_ONLY 0
 #endif
-
-/* allow iteration among the allocated blocks. Currently not used. May
-   be used to suppress the memory overhead of JSGCObjectHeader */
-//#define JS_MALLOC_USE_ITER
 
 #define FREE_NIL 0xffff
 
@@ -273,46 +275,54 @@ typedef enum OPCodeEnum OPCodeEnum;
    block_size_idx), but it would require a division to recover the block
    index.
 */
+/* Caravelle: three kinds of blocks, each in its own arenas. GC: the objects the
+   collector follows; it walks the arenas, so they carry no list. RAW: tables
+   without a reference count; on 32-bit machines they have half a header, the
+   part next to user_data. */
+enum { JS_MALLOC_RC, JS_MALLOC_GC, JS_MALLOC_RAW, JS_MALLOC_KINDS };
+
 typedef struct JSMallocBlockHeader {
+    int ref_count; /* absent for RAW blocks when JS_MALLOC_ALIGN = 4 */
     union {
         uint16_t block_idx; /* FREE_NIL if large block */
         uint16_t free_next; /* FREE_NIL if none */
     } u;
-    uint8_t block_size_idx;
-    uint8_t gc_obj_type : 7;
+    uint8_t block_size_idx : 6;
+    uint8_t kind : 2;
+    uint8_t gc_obj_type : 5;
     uint8_t mark : 1;
-    int ref_count;
+    uint8_t scanned : 1; /* only used during GC */
     __attribute__((aligned(JS_MALLOC_ALIGN))) uint8_t user_data[];
 } JSMallocBlockHeader;
 
+#define JS_MALLOC_SKIP(kind) ((kind) == JS_MALLOC_RAW && JS_MALLOC_ALIGN == 4 ? 4 : 0)
+
 typedef struct JSMallocLargeBlockHeader {
-#ifdef JS_MALLOC_USE_ITER    
-    struct list_head link;
-#endif
     JSMallocBlockHeader header;
 } JSMallocLargeBlockHeader;
+
+typedef struct JSMallocLargeGCBlockHeader {
+    struct list_head link; /* large_gc_list */
+    JSMallocBlockHeader header;
+} JSMallocLargeGCBlockHeader;
 
 typedef struct {
     struct list_head free_link;
     struct list_head link;
     uint8_t block_size_idx;
+    uint8_t kind;
     uint16_t n_used_blocks; /* number of allocated blocks */
     uint16_t n_blocks; /* total number of blocks */
     uint16_t first_free_block; /* FREE_NIL if none */
-#ifdef JS_MALLOC_USE_ITER    
-    /* bit set to 1 for allocated block */
-    uint32_t bitmap[((JS_MALLOC_ARENA_SIZE / JS_MALLOC_MIN_SMALL_SIZE) + 31) / 32]; 
-#endif
     /* n_blocks memory blocks of identical size */
     __attribute__((aligned(JS_MALLOC_ALIGN))) uint8_t blocks[];
 } JSMallocArena;
 
 typedef struct {
-    struct list_head arena_list[JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.link (all arenas) */
-    struct list_head free_arena_list[JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.free_link (arenas where n_used_blocks < n_blocks) */
-#ifdef JS_MALLOC_USE_ITER
-    struct list_head large_block_list; /* list of JSMallocLargeBlockHeader.link */
-#endif
+    struct list_head arena_list[JS_MALLOC_KINDS][JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.link (all arenas) */
+    struct list_head free_arena_list[JS_MALLOC_KINDS][JS_MALLOC_BLOCK_SIZE_COUNT]; /* list of JSMallocArena.free_link (arenas where n_used_blocks < n_blocks) */
+    struct list_head large_gc_list; /* list of JSMallocLargeGCBlockHeader.link */
+    BOOL keep_arenas; /* the collector walks them: do not free the empty ones yet */
     __attribute__((aligned(JS_MALLOC_ALIGN))) uint8_t zero_size_block[sizeof(JSMallocBlockHeader)];
 
     /* callbacks to the host malloc */
@@ -338,12 +348,17 @@ struct JSRuntime {
     JSClass *class_array;
 
     struct list_head context_list; /* list of JSContext.link */
-    /* list of JSGCObjectHeader.link. List of allocated GC objects (used
-       by the garbage collector) */
-    struct list_head gc_obj_list;
-    /* list of JSGCObjectHeader.link. Used during JS_FreeValueRT() */
-    struct list_head gc_zero_ref_count_list;
-    struct list_head tmp_obj_list; /* used during GC */
+    /* Caravelle: the objects whose reference count is zero, to free after the one
+       being freed; 'lost': some did not fit, they are found by walking the memory */
+    JSGCObjectHeader **zero_tab;
+    int zero_count, zero_size;
+    BOOL zero_lost;
+    /* only used during GC: marked objects whose children are still to be marked */
+    JSGCObjectHeader **scan_tab;
+    int scan_count, scan_size;
+    BOOL scan_lost;
+    BOOL weak_lost;
+    struct JSWeakCount *weak_counts[256]; /* Caravelle: see has_weakref */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
     struct list_head weakref_list; /* list of JSWeakRefHeader.link */
@@ -433,13 +448,19 @@ typedef enum {
     JS_GC_OBJ_TYPE_ASYNC_FUNCTION,
     JS_GC_OBJ_TYPE_JS_CONTEXT,
     JS_GC_OBJ_TYPE_MODULE,
+    /* only used during GC: an empty structure still referenced by its cycle */
+    JS_GC_OBJ_TYPE_ZOMBIE_OBJECT,
+    JS_GC_OBJ_TYPE_ZOMBIE,
+    /* not followed by the collector */
+    JS_GC_BLOCK_NONE,
+    JS_GC_BLOCK_FREE,
 } JSGCObjectTypeEnum;
 
 /* header for GC objects. GC objects are C data structures with a
    reference count that can reference other GC objects. JS Objects are
    a particular type of GC object. */
+/* Caravelle: no list, see JSGCIter */
 struct JSGCObjectHeader {
-    struct list_head link;
 };
 
 typedef enum {
@@ -970,14 +991,27 @@ typedef struct {
     void *opaque;
 } JSPropertyAutoInit;
 
+/* Caravelle: a property is one machine word. A page built with React holds millions
+   of them and nearly all are pointers or small integers. The two low bits say
+   which: 0 an object, 1 an integer, 2 a string, 3 a small constant or a pointer
+   to a separate JSValue (floats, symbols, ropes, large integers). */
+typedef uintptr_t JSCompact;
 typedef struct JSProperty {
     union {
-        JSValue value;      /* JS_PROP_NORMAL */
+        JSCompact value;    /* JS_PROP_NORMAL: prop_get(), prop_init(), prop_put(), prop_free() */
         JSPropertyGetSet *getset;            /* JS_PROP_GETSET */
         JSVarRef *var_ref;  /* JS_PROP_VARREF */
         JSPropertyAutoInit *init;            /* JS_PROP_AUTOINIT */
     } u;
 } JSProperty;
+
+#define COMPACT_CONSTANTS 1024
+#define COMPACT_SYMBOLS 64
+/* the first symbols stored in a property (every React element has one): kept until
+   the runtime is freed, then a property holds their number. One runtime at a time. */
+static JSRuntime *compact_rt;
+static struct JSString *compact_symbols[COMPACT_SYMBOLS];
+static int compact_nb_symbols;
 
 #define JS_PROP_INITIAL_SIZE 2
 #define JS_PROP_INITIAL_HASH_SIZE 4 /* must be a power of two */
@@ -1022,11 +1056,9 @@ struct JSObject {
     uint8_t has_immutable_prototype : 1; /* cannot modify the prototype */
     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
+    uint8_t has_weakref : 1; /* Caravelle: weak references exist, counted in rt->weak_counts. The object
+                                structure is freed only if header.ref_count = 0 and there is none */
     uint16_t class_id; /* see JS_CLASS_x */
-    /* count the number of weak references to this object. The object
-       structure is freed only if header.ref_count = 0 and
-       weakref_count = 0 */
-    uint32_t weakref_count; 
     JSShape *shape; /* prototype and property names + flag */
     JSProperty *prop; /* array of properties */
     union {
@@ -1458,6 +1490,28 @@ static JSClassID js_class_id_alloc = JS_CLASS_INIT_COUNT;
 
 /* JS malloc */
 
+#if JS_MALLOC_ALIGN == 4
+static const uint16_t js_malloc_block_sizes[JS_MALLOC_BLOCK_SIZE_COUNT] = {
+    12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88,
+    92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 136, 144, 152, 160, 168, 176,
+    184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352,
+    368, 384, 400, 416, 432, 448, 464, 480, 496, 512,
+};
+
+static int get_block_size_index(size_t size)
+{
+    if (size <= 12)
+        return 0;
+    else if (size <= 128)
+        return (size + 3) / 4 - 3;
+    else if (size <= 256)
+        return (size + 7) / 8 + 13;
+    else if (size <= 512)
+        return (size + 15) / 16 + 29;
+    else
+        return JS_MALLOC_BLOCK_SIZE_COUNT;
+}
+#else
 /* max overhead for size >= 64: 12.5% */
 static const uint16_t js_malloc_block_sizes[JS_MALLOC_BLOCK_SIZE_COUNT] = {
     16,
@@ -1508,6 +1562,8 @@ static int get_block_size_index(size_t size)
     }
 }
 
+#endif
+
 static JSMallocBlockHeader *get_zero_size_block(JSMallocContext *s)
 {
     return (JSMallocBlockHeader *)s->zero_size_block;
@@ -1515,16 +1571,16 @@ static JSMallocBlockHeader *get_zero_size_block(JSMallocContext *s)
 
 static void js_malloc_init(JSMallocContext *s)
 {
-    int i;
+    int i, k;
     memset(s, 0, sizeof(*s));
     get_zero_size_block(s)->u.block_idx = FREE_NIL;
-    for(i = 0; i < JS_MALLOC_BLOCK_SIZE_COUNT; i++) {
-        init_list_head(&s->arena_list[i]);
-        init_list_head(&s->free_arena_list[i]);
+    for(k = 0; k < JS_MALLOC_KINDS; k++) {
+        for(i = 0; i < JS_MALLOC_BLOCK_SIZE_COUNT; i++) {
+            init_list_head(&s->arena_list[k][i]);
+            init_list_head(&s->free_arena_list[k][i]);
+        }
     }
-#ifdef JS_MALLOC_USE_ITER
-    init_list_head(&s->large_block_list);
-#endif
+    init_list_head(&s->large_gc_list);
 }
 
 static void *get_arena_block(JSMallocArena *ar, unsigned int idx, unsigned int block_size)
@@ -1537,7 +1593,13 @@ static inline JSMallocBlockHeader *js_rc(void *ptr)
     return container_of(ptr, JSMallocBlockHeader, user_data);
 }
 
-static no_inline JSMallocArena *js_malloc_new_arena(JSMallocContext *s, int block_size_idx)
+/* the header of a block of an arena; only its last part exists for some RAW blocks */
+static inline JSMallocBlockHeader *arena_header(JSMallocArena *ar, unsigned int idx, unsigned int block_size)
+{
+    return (JSMallocBlockHeader *)((uint8_t *)get_arena_block(ar, idx, block_size) - JS_MALLOC_SKIP(ar->kind));
+}
+
+static no_inline JSMallocArena *js_malloc_new_arena(JSMallocContext *s, int block_size_idx, int kind)
 {
     JSMallocBlockHeader *b;
     JSMallocArena *ar;
@@ -1550,46 +1612,50 @@ static no_inline JSMallocArena *js_malloc_new_arena(JSMallocContext *s, int bloc
         return NULL;
 
     ar->block_size_idx = block_size_idx;
+    ar->kind = kind;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
     ar->first_free_block = 0;
-#ifdef JS_MALLOC_USE_ITER
-    {
-        int n_bitmap_words = (n_blocks + 31) / 32;
-        for(i = 0; i < n_bitmap_words; i++)
-            ar->bitmap[i] = 0;
-    }
-#endif
-    for(i = 0; i < n_blocks - 1; i++) {
-        b = get_arena_block(ar, i, block_size);
-        b->u.free_next = i + 1;
+    for(i = 0; i < n_blocks; i++) {
+        b = arena_header(ar, i, block_size);
+        b->u.free_next = i + 1 < n_blocks ? i + 1 : FREE_NIL;
         b->block_size_idx = block_size_idx;
+        b->kind = kind;
+        b->gc_obj_type = JS_GC_BLOCK_FREE;
+        b->mark = 0;
+        b->scanned = 0;
     }
-    b = get_arena_block(ar, n_blocks - 1, block_size);
-    b->u.free_next = FREE_NIL;
-    b->block_size_idx = block_size_idx;
     
     /* add to the head */
-    list_add(&ar->link, &s->arena_list[block_size_idx]);
-    list_add(&ar->free_link, &s->free_arena_list[block_size_idx]);
+    list_add(&ar->link, &s->arena_list[kind][block_size_idx]);
+    list_add(&ar->free_link, &s->free_arena_list[kind][block_size_idx]);
     return ar;
 }
 
-static no_inline void *js_malloc_large(JSMallocContext *s, size_t size)
+static no_inline void *js_malloc_large(JSMallocContext *s, size_t size, int kind)
 {
-    JSMallocLargeBlockHeader *b;
-    b = s->mf.js_malloc(&s->malloc_state, sizeof(JSMallocLargeBlockHeader) + size);
-    if (!b)
-        return NULL;
-    b->header.u.block_idx = FREE_NIL;
-    b->header.block_size_idx = 0xff; /* fail safe */
-#ifdef JS_MALLOC_USE_ITER
-    list_add_tail(&b->link, &s->large_block_list);
-#endif
-    return b->header.user_data;
+    JSMallocBlockHeader *b;
+    if (kind == JS_MALLOC_GC) {
+        JSMallocLargeGCBlockHeader *g = s->mf.js_malloc(&s->malloc_state, sizeof(*g) + size);
+        if (!g)
+            return NULL;
+        list_add_tail(&g->link, &s->large_gc_list);
+        b = &g->header;
+    } else {
+        b = s->mf.js_malloc(&s->malloc_state, sizeof(*b) + size);
+        if (!b)
+            return NULL;
+    }
+    b->u.block_idx = FREE_NIL;
+    b->block_size_idx = 0;
+    b->kind = kind;
+    b->gc_obj_type = JS_GC_BLOCK_NONE;
+    b->mark = 0;
+    b->scanned = 0;
+    return b->user_data;
 }
 
-static void *__js_malloc(JSMallocContext *s, size_t size)
+static void *__js_malloc_kind(JSMallocContext *s, size_t size, int kind)
 {
     size_t total_size;
     if (unlikely(size == 0)) {
@@ -1597,7 +1663,7 @@ static void *__js_malloc(JSMallocContext *s, size_t size)
         return b->user_data;
     } else {
         total_size = ((size + JS_MALLOC_ALIGN - 1) & ~(JS_MALLOC_ALIGN - 1)) +
-            sizeof(JSMallocBlockHeader);
+            sizeof(JSMallocBlockHeader) - JS_MALLOC_SKIP(kind);
         if (!JS_MALLOC_LARGE_BLOCKS_ONLY &&
             total_size <= JS_MALLOC_MAX_SMALL_SIZE) {
             int block_size_idx;
@@ -1608,31 +1674,42 @@ static void *__js_malloc(JSMallocContext *s, size_t size)
             
             block_size_idx = get_block_size_index(total_size);
             block_size = js_malloc_block_sizes[block_size_idx];
-            head = &s->free_arena_list[block_size_idx];
+            head = &s->free_arena_list[kind][block_size_idx];
             el = head->next;
             if (unlikely(el == head)) {
-                ar = js_malloc_new_arena(s, block_size_idx);
+                ar = js_malloc_new_arena(s, block_size_idx, kind);
                 if (!ar)
                     return NULL;
             } else {
                 ar = list_entry(el, JSMallocArena, free_link);
             }
             block_idx = ar->first_free_block;
-            b = get_arena_block(ar, ar->first_free_block, block_size);
+            b = arena_header(ar, block_idx, block_size);
             ar->first_free_block = b->u.free_next;
             b->u.block_idx = block_idx;
+            b->gc_obj_type = JS_GC_BLOCK_NONE;
+            b->mark = 0;
             ar->n_used_blocks++;
             if (unlikely(ar->n_used_blocks == ar->n_blocks)) {
                 list_del(&ar->free_link);
             }
-#ifdef JS_MALLOC_USE_ITER
-            ar->bitmap[block_idx / 32] |= 1 << (block_idx % 32);
-#endif
             return b->user_data;
         } else {
-            return js_malloc_large(s, size);
+            return js_malloc_large(s, size, kind);
         }
     }
+}
+
+static void *__js_malloc(JSMallocContext *s, size_t size)
+{
+    return __js_malloc_kind(s, size, JS_MALLOC_RC);
+}
+
+static void js_malloc_free_arena(JSMallocContext *s, JSMallocArena *ar)
+{
+    list_del(&ar->link);
+    list_del(&ar->free_link);
+    s->mf.js_free(&s->malloc_state, ar);
 }
 
 static void __js_free(JSMallocContext *s, void *ptr)
@@ -1646,32 +1723,30 @@ static void __js_free(JSMallocContext *s, void *ptr)
         /* large or zero size block */
         if (b == get_zero_size_block(s)) {
             /* nothing to do */
+        } else if (b->kind == JS_MALLOC_GC) {
+            JSMallocLargeGCBlockHeader *g = container_of(b, JSMallocLargeGCBlockHeader, header);
+            list_del(&g->link);
+            s->mf.js_free(&s->malloc_state, g);
         } else {
-            JSMallocLargeBlockHeader *lb = container_of(ptr, JSMallocLargeBlockHeader, header.user_data);
-#ifdef JS_MALLOC_USE_ITER
-            list_del(&lb->link);
-#endif
-            s->mf.js_free(&s->malloc_state, lb);
+            s->mf.js_free(&s->malloc_state, b);
         }
     } else {
         unsigned int block_idx = b->u.block_idx;
         unsigned int block_size_idx = b->block_size_idx;
         unsigned int block_size = js_malloc_block_sizes[block_size_idx];
-        JSMallocArena *ar = (JSMallocArena *)((uint8_t *)b - block_size * block_idx - sizeof(JSMallocArena));
+        int kind = b->kind;
+        JSMallocArena *ar = (JSMallocArena *)((uint8_t *)b + JS_MALLOC_SKIP(kind) -
+                                              block_size * block_idx - sizeof(JSMallocArena));
         b->u.free_next = ar->first_free_block;
+        b->gc_obj_type = JS_GC_BLOCK_FREE;
         ar->first_free_block = block_idx;
-#ifdef JS_MALLOC_USE_ITER
-        ar->bitmap[block_idx / 32] &= ~(1 << (block_idx % 32));
-#endif
         /* add back to the free list if needed */
         if (unlikely(ar->n_used_blocks == ar->n_blocks)) {
-            list_add(&ar->free_link, &s->free_arena_list[block_size_idx]);
+            list_add(&ar->free_link, &s->free_arena_list[kind][block_size_idx]);
         }
         ar->n_used_blocks--;
-        if (unlikely(ar->n_used_blocks == 0)) {
-            list_del(&ar->link);
-            list_del(&ar->free_link);
-            s->mf.js_free(&s->malloc_state, ar);
+        if (unlikely(ar->n_used_blocks == 0) && !(s->keep_arenas && kind == JS_MALLOC_GC)) {
+            js_malloc_free_arena(s, ar);
         }
     }
 }
@@ -1690,47 +1765,38 @@ static void *__js_realloc(JSMallocContext *s, void *ptr, size_t size)
         if (b == get_zero_size_block(s)) {
             return __js_malloc(s, size);
         } else {
-            JSMallocLargeBlockHeader *lb, *new_lb;
-            lb = container_of(ptr, JSMallocLargeBlockHeader, header.user_data);
-#ifdef JS_MALLOC_USE_ITER
-            list_del(&lb->link);
-#endif
-            new_lb = s->mf.js_realloc(&s->malloc_state, lb, sizeof(JSMallocLargeBlockHeader) + size);
-            if (!new_lb) {
-#ifdef JS_MALLOC_USE_ITER
-                /* add again in the list */
-                list_add_tail(&lb->link, &s->large_block_list);
-#endif
+            JSMallocBlockHeader *new_b;
+            assert(b->kind != JS_MALLOC_GC);
+            new_b = s->mf.js_realloc(&s->malloc_state, b, sizeof(*b) + size);
+            if (!new_b)
                 return NULL;
-            }
-            new_lb->header.u.block_idx = FREE_NIL;
-            new_lb->header.block_size_idx = 0xff; /* fail safe */
-#ifdef JS_MALLOC_USE_ITER
-            list_add_tail(&new_lb->link, &s->large_block_list);
-#endif
-            return new_lb->header.user_data;
+            return new_b->user_data;
         }
     } else {
         unsigned int block_size_idx = b->block_size_idx;
         size_t block_size = js_malloc_block_sizes[block_size_idx];
         size_t total_size, old_size;
+        int kind = b->kind;
         void *new_ptr;
-        JSMallocBlockHeader *new_b;
 
         total_size = ((size + JS_MALLOC_ALIGN - 1) & ~(JS_MALLOC_ALIGN - 1)) +
-            sizeof(JSMallocBlockHeader);
-        if (total_size <= block_size)
+            sizeof(JSMallocBlockHeader) - JS_MALLOC_SKIP(kind);
+        /* Caravelle: a smaller block is really given back */
+        if (total_size <= block_size &&
+            get_block_size_index(total_size) == block_size_idx)
             return ptr;
-        new_ptr = __js_malloc(s, size);
+        new_ptr = __js_malloc_kind(s, size, kind);
         if (!new_ptr)
-            return NULL;
-        new_b = container_of(new_ptr, JSMallocBlockHeader, user_data);
-        /* copy the GC data */
-        new_b->gc_obj_type = b->gc_obj_type;
-        new_b->mark = b->mark;
-        new_b->ref_count = b->ref_count;
+            return total_size <= block_size ? ptr : NULL;
+        if (kind != JS_MALLOC_RAW) {
+            /* copy the GC data */
+            JSMallocBlockHeader *new_b = container_of(new_ptr, JSMallocBlockHeader, user_data);
+            new_b->gc_obj_type = b->gc_obj_type;
+            new_b->mark = b->mark;
+            new_b->ref_count = b->ref_count;
+        }
         /* copy the data */
-        old_size = block_size - sizeof(JSMallocBlockHeader);
+        old_size = block_size - sizeof(JSMallocBlockHeader) + JS_MALLOC_SKIP(kind);
         if (size > old_size)
             size = old_size;
         memcpy(new_ptr, ptr, size);
@@ -1746,79 +1812,78 @@ static size_t __js_malloc_usable_size(JSMallocContext *s, const char *ptr)
         return 0;
     b = container_of(ptr, JSMallocBlockHeader, user_data);
     if (b->u.block_idx == FREE_NIL) {
-        if (b == get_zero_size_block(s)) {
+        size_t size;
+        if (b == get_zero_size_block(s) || b->kind == JS_MALLOC_GC || !s->mf.js_malloc_usable_size)
             return 0;
-        } else {
-            JSMallocLargeBlockHeader *lb;
-            size_t size;
-            lb = container_of(ptr, JSMallocLargeBlockHeader, header.user_data);
-            if (s->mf.js_malloc_usable_size) {
-                size = s->mf.js_malloc_usable_size(lb);
-                if (size != 0)
-                    size -= sizeof(JSMallocLargeBlockHeader);
-                return size;
-            } else {
-                return 0;
-            }
-        }
+        size = s->mf.js_malloc_usable_size(b);
+        return size ? size - sizeof(*b) : 0;
     } else {
-        size_t block_size = js_malloc_block_sizes[b->block_size_idx];
-        return block_size - sizeof(*b);
+        return js_malloc_block_sizes[b->block_size_idx] - sizeof(*b) + JS_MALLOC_SKIP(b->kind);
     }
 }
 
-static __maybe_unused void js_malloc_dump_arenas(JSMallocContext *s)
-{
-    struct list_head *el;
-    int block_size_idx;
+/* Caravelle: every object the collector follows, in the order of the memory. An
+   object may be freed while it is visited if keep_arenas is set, except a large one. */
+typedef struct {
+    int size_idx, block;
+    struct list_head *arena, *large;
+} JSGCIter;
 
-    printf("%20s %10s %10s\n", "PTR", "BLK_SIZE", "ALLOC");
-    for(block_size_idx = 0; block_size_idx < JS_MALLOC_BLOCK_SIZE_COUNT; block_size_idx++) {
-        int block_size = js_malloc_block_sizes[block_size_idx];
-        list_for_each(el, &s->arena_list[block_size_idx]) {
-            JSMallocArena *ar = list_entry(el, JSMallocArena, link);
-            printf("%20p %10u %9.1f%%\n",
-                   ar, block_size,
-                   (double)ar->n_used_blocks / ar->n_blocks * 100);
-        }
-    }
+static void gc_iter_start(JSMallocContext *s, JSGCIter *it)
+{
+    it->size_idx = 0;
+    it->block = 0;
+    it->arena = s->arena_list[JS_MALLOC_GC][0].next;
+    it->large = s->large_gc_list.next;
 }
 
-#ifdef JS_MALLOC_USE_ITER
-typedef void JSMallocIterFunc(void *opaque, void *ptr);
-
-/* iterate thru allocated blocks. The allocated block list should not
-   be modified while iterating. */
-static __maybe_unused void js_malloc_iter(JSMallocContext *s, JSMallocIterFunc *iter_func, void *iter_opaque)
+static JSGCObjectHeader *gc_iter_next(JSMallocContext *s, JSGCIter *it)
 {
-    struct list_head *el;
-    int block_size_idx;
-    int i, j, n_words;
-    uint32_t bmp;
-    
-    for(block_size_idx = 0; block_size_idx < JS_MALLOC_BLOCK_SIZE_COUNT; block_size_idx++) {
-        unsigned int block_size = js_malloc_block_sizes[block_size_idx];
-        list_for_each(el, &s->arena_list[block_size_idx]) {
-            JSMallocArena *ar = list_entry(el, JSMallocArena, link);
-            n_words = (ar->n_blocks + 31) / 32;
-            for(i = 0; i < n_words; i++) {
-                bmp = ar->bitmap[i];
-                while (bmp != 0) {
-                    j = ctz32(bmp);
-                    bmp &= ~(1 << j);
-                    iter_func(iter_opaque, get_arena_block(ar, i * 32+ j, block_size));
-                }
+    while (it->size_idx < JS_MALLOC_BLOCK_SIZE_COUNT) {
+        if (it->arena != &s->arena_list[JS_MALLOC_GC][it->size_idx]) {
+            JSMallocArena *ar = list_entry(it->arena, JSMallocArena, link);
+            unsigned int block_size = js_malloc_block_sizes[it->size_idx];
+            while (it->block < ar->n_blocks) {
+                JSMallocBlockHeader *b = arena_header(ar, it->block++, block_size);
+                if (b->gc_obj_type < JS_GC_BLOCK_NONE)
+                    return (JSGCObjectHeader *)b->user_data;
             }
+            it->arena = it->arena->next;
+            it->block = 0;
+        } else if (++it->size_idx < JS_MALLOC_BLOCK_SIZE_COUNT) {
+            it->arena = s->arena_list[JS_MALLOC_GC][it->size_idx].next;
         }
     }
-    list_for_each(el, &s->large_block_list) {
-        JSMallocLargeBlockHeader *lb = list_entry(el, JSMallocLargeBlockHeader, link);
-        iter_func(iter_opaque, lb->header.user_data);
+    while (it->large != &s->large_gc_list) {
+        JSMallocBlockHeader *b = &list_entry(it->large, JSMallocLargeGCBlockHeader, link)->header;
+        it->large = it->large->next;
+        if (b->gc_obj_type < JS_GC_BLOCK_NONE)
+            return (JSGCObjectHeader *)b->user_data;
     }
+    return NULL;
 }
-#endif
 
-/* end JS malloc */
+static JSGCObjectHeader *gc_first(JSRuntime *rt, JSGCIter *it)
+{
+    gc_iter_start(&rt->malloc_ctx, it);
+    return gc_iter_next(&rt->malloc_ctx, it);
+}
+#define for_each_gc_object(rt, it, p) \
+    for((p) = gc_first(rt, &(it)); (p) != NULL; (p) = gc_iter_next(&(rt)->malloc_ctx, &(it)))
+static void js_zero_push(JSRuntime *rt, JSGCObjectHeader *p);
+static void js_zero_free(JSRuntime *rt);
+
+/* a block for an object followed by the collector, then a table without a reference count */
+static void *js_malloc_kind(JSContext *ctx, size_t size, int kind)
+{
+    void *ptr = __js_malloc_kind(&ctx->rt->malloc_ctx, size, kind);
+    if (unlikely(!ptr))
+        JS_ThrowOutOfMemory(ctx);
+    return ptr;
+}
+#define js_malloc_gc(ctx, size) js_malloc_kind(ctx, size, JS_MALLOC_GC)
+#define js_malloc_raw(ctx, size) js_malloc_kind(ctx, size, JS_MALLOC_RAW)
+#define js_malloc_raw_rt(rt, size) __js_malloc_kind(&(rt)->malloc_ctx, size, JS_MALLOC_RAW)
 
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
@@ -1837,6 +1902,13 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
         JS_RunGC(rt);
         rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
             (rt->malloc_ctx.malloc_state.malloc_size >> 1);
+        /* Caravelle: near the memory limit, collect again before it is reached */
+        if (rt->malloc_ctx.malloc_state.malloc_limit > rt->malloc_ctx.malloc_state.malloc_size) {
+            size_t room = (rt->malloc_ctx.malloc_state.malloc_limit - rt->malloc_ctx.malloc_state.malloc_size) / 3;
+            if (room < 1024 * 1024) room = 1024 * 1024;
+            room += rt->malloc_ctx.malloc_state.malloc_size;
+            if (rt->malloc_gc_threshold > room) rt->malloc_gc_threshold = room;
+        }
     }
 }
 
@@ -2222,10 +2294,10 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     rt->malloc_ctx.mf = *mf;
     rt->malloc_ctx.malloc_state = ms;
     rt->malloc_gc_threshold = 256 * 1024;
+    if (!compact_rt)
+        compact_rt = rt;
 
     init_list_head(&rt->context_list);
-    init_list_head(&rt->gc_obj_list);
-    init_list_head(&rt->gc_zero_ref_count_list);
     rt->gc_phase = JS_GC_PHASE_NONE;
     init_list_head(&rt->weakref_list);
 
@@ -2588,47 +2660,20 @@ void JS_FreeRuntime(JSRuntime *rt)
     /* don't remove the weak objects to avoid create new jobs with
        FinalizationRegistry */
     JS_RunGCInternal(rt, FALSE);
-
-#ifdef DUMP_LEAKS
-    /* leaking objects */
-    {
-        BOOL header_done;
-        JSGCObjectHeader *p;
-        int count;
-
-        /* remove the internal refcounts to display only the object
-           referenced externally */
-        list_for_each(el, &rt->gc_obj_list) {
-            p = list_entry(el, JSGCObjectHeader, link);
-            js_rc(p)->mark = 0;
-        }
-        gc_decref(rt);
-
-        header_done = FALSE;
-        list_for_each(el, &rt->gc_obj_list) {
-            p = list_entry(el, JSGCObjectHeader, link);
-            if (js_rc(p)->ref_count != 0) {
-                if (!header_done) {
-                    printf("Object leaks:\n");
-                    JS_DumpObjectHeader(rt);
-                    header_done = TRUE;
-                }
-                JS_DumpGCObject(rt, p);
-            }
-        }
-
-        count = 0;
-        list_for_each(el, &rt->gc_obj_list) {
-            p = list_entry(el, JSGCObjectHeader, link);
-            if (js_rc(p)->ref_count == 0) {
-                count++;
-            }
-        }
-        if (count != 0)
-            printf("Secondary object leaks: %d\n", count);
+    if (compact_rt == rt) {
+        for(i = 0; i < compact_nb_symbols; i++)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_SYMBOL, compact_symbols[i]));
+        compact_nb_symbols = 0;
+        compact_rt = NULL;
     }
-#endif
-    assert(list_empty(&rt->gc_obj_list));
+
+    {
+        JSGCIter it;
+        JSGCObjectHeader *gp = gc_first(rt, &it);
+        assert(gp == NULL);
+        (void)gp;
+    }
+    js_zero_free(rt);
     assert(list_empty(&rt->weakref_list));
 
     /* free the classes */
@@ -2762,7 +2807,9 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
     JSContext *ctx;
     int i;
 
-    ctx = js_mallocz_rt(rt, sizeof(JSContext));
+    ctx = __js_malloc_kind(&rt->malloc_ctx, sizeof(JSContext), JS_MALLOC_GC);
+    if (ctx)
+        memset(ctx, 0, sizeof(JSContext));
     if (!ctx)
         return NULL;
     js_rc(ctx)->ref_count = 1;
@@ -2829,6 +2876,114 @@ void JS_SetContextOpaque(JSContext *ctx, void *opaque)
 
 /* set the new value and free the old value after (freeing the value
    can reallocate the object data) */
+#define COMPACT_INT_BITS (sizeof(JSCompact) == 4 ? 30 : 32)
+
+static inline JSValue prop_get(const JSProperty *pr)
+{
+    JSCompact c = pr->u.value;
+    switch(c & 3) {
+    case 0:
+        return JS_MKPTR(JS_TAG_OBJECT, (void *)c);
+    case 1:
+        return JS_MKVAL(JS_TAG_INT, (int32_t)((intptr_t)c >> 2));
+    case 2:
+        return JS_MKPTR(JS_TAG_STRING, (void *)(c - 2));
+    default:
+        if (c < COMPACT_CONSTANTS) {
+            if (c >= 256)
+                return JS_MKPTR(JS_TAG_SYMBOL, compact_symbols[(c - 256) >> 2]);
+            return JS_MKVAL((int)(c >> 3), (int)(c >> 2) & 1);
+        }
+        return *(JSValue *)(c - 3);
+    }
+}
+
+/* 'v' is owned by the property. If a separate JSValue is needed and the
+   memory is exhausted, the property is undefined. */
+static no_inline JSCompact compact_box(JSRuntime *rt, JSValue v)
+{
+    JSValue *pv = js_malloc_raw_rt(rt, sizeof(JSValue));
+    if (unlikely(!pv)) {
+        JS_FreeValueRT(rt, v);
+        return ((JSCompact)JS_TAG_UNDEFINED << 3) | 3;
+    }
+    *pv = v;
+    return (JSCompact)pv + 3;
+}
+
+static inline JSCompact compact_value(JSRuntime *rt, JSValue v)
+{
+    switch(JS_VALUE_GET_TAG(v)) {
+    case JS_TAG_OBJECT:
+        return (JSCompact)JS_VALUE_GET_PTR(v);
+    case JS_TAG_STRING:
+        return (JSCompact)JS_VALUE_GET_PTR(v) + 2;
+    case JS_TAG_INT:
+        {
+            int32_t i = JS_VALUE_GET_INT(v);
+            if (COMPACT_INT_BITS == 32 || (i >= -(1 << 29) && i < (1 << 29)))
+                return ((JSCompact)(intptr_t)i << 2) | 1;
+        }
+        break;
+    case JS_TAG_BOOL:
+    case JS_TAG_NULL:
+    case JS_TAG_UNDEFINED:
+    case JS_TAG_UNINITIALIZED:
+        return ((JSCompact)JS_VALUE_GET_TAG(v) << 3) | ((JSCompact)(JS_VALUE_GET_INT(v) & 1) << 2) | 3;
+    case JS_TAG_SYMBOL:
+        {
+            int i;
+            if (compact_rt != rt)
+                break;
+            for(i = 0; i < compact_nb_symbols; i++) {
+                if (compact_symbols[i] == JS_VALUE_GET_PTR(v)) {
+                    js_rc(JS_VALUE_GET_PTR(v))->ref_count--;     /* compact_symbols has one */
+                    return ((JSCompact)i << 2) + 256 + 3;
+                }
+            }
+            if (i < COMPACT_SYMBOLS) {
+                compact_symbols[compact_nb_symbols++] = JS_VALUE_GET_PTR(v);
+                return ((JSCompact)i << 2) + 256 + 3;
+            }
+        }
+        break;
+    }
+    return compact_box(rt, v);
+}
+
+static inline BOOL compact_is_boxed(JSCompact c)
+{
+    return (c & 3) == 3 && c >= COMPACT_CONSTANTS;
+}
+
+static inline void prop_init(JSRuntime *rt, JSProperty *pr, JSValue v)
+{
+    pr->u.value = compact_value(rt, v);
+}
+
+static inline void prop_free(JSRuntime *rt, JSProperty *pr)
+{
+    JSCompact c = pr->u.value;
+    if (c < COMPACT_CONSTANTS)
+        return;
+    JS_FreeValueRT(rt, prop_get(pr));
+    if (unlikely(compact_is_boxed(c)))
+        js_free_rt(rt, (JSValue *)(c - 3));
+}
+
+static inline void prop_put(JSContext *ctx, JSProperty *pr, JSValue v)
+{
+    JSProperty old = *pr;
+    if (compact_is_boxed(old.u.value) && JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v))) {   /* a number that changes: in place */
+        JSValue *pv = (JSValue *)(old.u.value - 3), a = *pv;
+        *pv = v;
+        JS_FreeValue(ctx, a);
+        return;
+    }
+    pr->u.value = compact_value(ctx->rt, v);
+    prop_free(ctx->rt, &old);
+}
+
 static inline void set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
 {
     JSValue old_val;
@@ -2953,8 +3108,8 @@ void JS_FreeContext(JSContext *ctx)
         JSGCObjectHeader *p;
         printf("JSObjects: {\n");
         JS_DumpObjectHeader(ctx->rt);
-        list_for_each(el, &rt->gc_obj_list) {
-            p = list_entry(el, JSGCObjectHeader, link);
+        JSGCIter it;
+        for_each_gc_object(rt, it, p) {
             JS_DumpGCObject(rt, p);
         }
         printf("}\n");
@@ -4995,6 +5150,53 @@ static JSString *string_rope_iter_next(JSStringRopeIter *s)
     }
 }
 
+/* Caravelle: a string in UTF-8, without any other copy; 'buf' NULL: only its length.
+   No final zero. */
+static size_t utf8_put(char *buf, size_t n, uint32_t c)
+{
+    uint8_t t[UTF8_CHAR_LEN_MAX];
+    int k = c < 0x80 ? 1 : unicode_to_utf8(t, c);
+    if (buf) {
+        if (c < 0x80)
+            buf[n] = c;
+        else
+            memcpy(buf + n, t, k);
+    }
+    return n + k;
+}
+
+size_t JS_StringToUTF8(JSValueConst val, char *buf)
+{
+    JSStringRopeIter it;
+    JSString *p;
+    uint32_t i, c, hi = 0;
+    size_t n = 0;
+
+    if (!JS_IsString(val))
+        return 0;
+    string_rope_iter_init(&it, val);
+    while ((p = string_rope_iter_next(&it)) != NULL) {
+        for(i = 0; i < p->len; i++) {
+            c = p->is_wide_char ? p->u.str16[i] : p->u.str8[i];
+            if (hi) {
+                if ((c & 0xfc00) == 0xdc00) {
+                    c = 0x10000 + ((hi & 0x3ff) << 10) + (c & 0x3ff);
+                } else {
+                    n = utf8_put(buf, n, hi);
+                }
+                hi = 0;
+            }
+            if ((c & ~0x3ff) == 0xd800)
+                hi = c;
+            else
+                n = utf8_put(buf, n, c);
+        }
+    }
+    if (hi)
+        n = utf8_put(buf, n, hi);
+    return n;
+}
+
 static uint32_t string_rope_get_len(JSValueConst val)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING)
@@ -5443,7 +5645,7 @@ static inline JSShape *js_new_shape_nohash(JSContext *ctx, JSObject *proto,
     JSRuntime *rt = ctx->rt;
     JSShape *sh;
 
-    sh = js_malloc(ctx, get_shape_size(hash_size, prop_size));
+    sh = js_malloc_gc(ctx, get_shape_size(hash_size, prop_size));
     if (!sh)
         return NULL;
     js_rc(sh)->ref_count = 1;
@@ -5500,7 +5702,7 @@ static JSShape *js_clone_shape(JSContext *ctx, JSShape *sh1)
 
     hash_size = sh1->prop_hash_mask + 1;
     size = get_shape_size(hash_size, sh1->prop_size);
-    sh = js_malloc(ctx, size);
+    sh = js_malloc_gc(ctx, size);
     if (!sh)
         return NULL;
     memcpy(&sh->header + 1, &sh1->header + 1,
@@ -5583,7 +5785,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     /* resize the property shapes. Using js_realloc() is not possible in
        case the GC runs during the allocation */
     old_sh = sh;
-    sh = js_malloc(ctx, get_shape_size(new_hash_size, new_size));
+    sh = js_malloc_gc(ctx, get_shape_size(new_hash_size, new_size));
     if (!sh)
         return -1;
     remove_gc_object(&old_sh->header);
@@ -5646,7 +5848,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
 
     /* resize the hash table and the properties */
     old_sh = sh;
-    sh = js_malloc(ctx, get_shape_size(new_hash_size, new_size));
+    sh = js_malloc_gc(ctx, get_shape_size(new_hash_size, new_size));
     if (!sh)
         return -1;
     remove_gc_object(&old_sh->header);
@@ -5809,7 +6011,7 @@ static __maybe_unused void JS_DumpShapes(JSRuntime *rt)
 {
     int i;
     JSShape *sh;
-    struct list_head *el;
+    JSGCIter it;
     JSObject *p;
     JSGCObjectHeader *gp;
 
@@ -5822,8 +6024,7 @@ static __maybe_unused void JS_DumpShapes(JSRuntime *rt)
         }
     }
     /* dump non-hashed shapes */
-    list_for_each(el, &rt->gc_obj_list) {
-        gp = list_entry(el, JSGCObjectHeader, link);
+    for_each_gc_object(rt, it, gp) {
         if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) {
             p = (JSObject *)gp;
             if (!p->shape->is_hashed) {
@@ -5843,7 +6044,8 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     int i;
     
     js_trigger_gc(ctx->rt, sizeof(JSObject));
-    p = js_malloc(ctx, sizeof(JSObject));
+    /* Caravelle: a plain object never uses the last field */
+    p = js_malloc_gc(ctx, class_id == JS_CLASS_OBJECT ? offsetof(JSObject, u) : sizeof(JSObject));
     if (unlikely(!p))
         goto fail;
     p->class_id = class_id;
@@ -5856,10 +6058,11 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p->has_immutable_prototype = 0;
     p->tmp_mark = 0;
     p->is_HTMLDDA = 0;
-    p->weakref_count = 0;
-    p->u.opaque = NULL;
+    p->has_weakref = 0;
+    if (class_id != JS_CLASS_OBJECT)
+        p->u.opaque = NULL;
     p->shape = sh;
-    p->prop = js_malloc_array(ctx, sh->prop_size, sizeof(JSProperty));
+    p->prop = js_malloc_raw(ctx, sh->prop_size * sizeof(JSProperty));
     if (unlikely(!p->prop)) {
         js_free(ctx, p);
     fail:
@@ -5896,12 +6099,12 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
                     pr = add_property(ctx, p, JS_ATOM_length,
                                       JS_PROP_WRITABLE | JS_PROP_LENGTH);
                 }
-                pr->u.value = JS_NewInt32(ctx, 0);
+                prop_init(ctx->rt, pr, JS_NewInt32(ctx, 0));
             }
         }
         break;
     case JS_CLASS_C_FUNCTION:
-        p->prop[0].u.value = JS_UNDEFINED;
+        prop_init(ctx->rt, &p->prop[0], JS_UNDEFINED);
         break;
     case JS_CLASS_ARGUMENTS:
     case JS_CLASS_MAPPED_ARGUMENTS:
@@ -6339,7 +6542,7 @@ static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags)
             js_autoinit_free(rt, pr);
         }
     } else {
-        JS_FreeValueRT(rt, pr->u.value);
+        prop_free(rt, pr);
     }
 }
 
@@ -6598,23 +6801,25 @@ static void free_object(JSRuntime *rt, JSObject *p)
         (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
 
     /* fail safe */
+    if (p->class_id != JS_CLASS_OBJECT) {
+        p->u.opaque = NULL;
+        p->u.func.var_refs = NULL;
+        p->u.func.home_object = NULL;
+    }
     p->class_id = 0;
-    p->u.opaque = NULL;
-    p->u.func.var_refs = NULL;
-    p->u.func.home_object = NULL;
 
     remove_gc_object(&p->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES) {
-        if (js_rc(p)->ref_count == 0 && p->weakref_count == 0) {
+        if (js_rc(p)->ref_count == 0 && !p->has_weakref) {
             js_free_rt(rt, p);
         } else {
             /* keep the object structure because there are may be
                references to it */
-            list_add_tail(&p->header.link, &rt->gc_zero_ref_count_list);
+            js_rc(p)->gc_obj_type = JS_GC_OBJ_TYPE_ZOMBIE_OBJECT;
         }
     } else {
         /* keep the object structure in case there are weak references to it */
-        if (p->weakref_count == 0) {
+        if (!p->has_weakref) {
             js_free_rt(rt, p);
         } else {
             js_rc(p)->mark = 0; /* reset the mark so that the weakref can be freed */
@@ -6642,20 +6847,68 @@ static void free_gc_object(JSRuntime *rt, JSGCObjectHeader *gp)
     }
 }
 
+static void js_zero_push(JSRuntime *rt, JSGCObjectHeader *p)
+{
+    js_rc(p)->mark = 1; /* indicate that the object is about to be freed */
+    if (unlikely(rt->zero_count == rt->zero_size)) {
+        JSMallocState *ms = &rt->malloc_ctx.malloc_state;
+        int new_size = rt->zero_size ? rt->zero_size * 2 : 512;
+        size_t limit = ms->malloc_limit;
+        JSGCObjectHeader **tab;
+        ms->malloc_limit = -1;
+        tab = rt->malloc_ctx.mf.js_realloc(ms, rt->zero_tab, new_size * sizeof(tab[0]));
+        ms->malloc_limit = limit;
+        if (!tab) {
+            rt->zero_lost = TRUE;
+            return;
+        }
+        rt->zero_tab = tab;
+        rt->zero_size = new_size;
+    }
+    rt->zero_tab[rt->zero_count++] = p;
+}
+
+static void js_zero_free(JSRuntime *rt)
+{
+    if (rt->zero_tab)
+        rt->malloc_ctx.mf.js_free(&rt->malloc_ctx.malloc_state, rt->zero_tab);
+    rt->zero_tab = NULL;
+    rt->zero_size = rt->zero_count = 0;
+}
+
 static void free_zero_refcount(JSRuntime *rt)
 {
-    struct list_head *el;
     JSGCObjectHeader *p;
 
     rt->gc_phase = JS_GC_PHASE_DECREF;
     for(;;) {
-        el = rt->gc_zero_ref_count_list.next;
-        if (el == &rt->gc_zero_ref_count_list)
+        while (rt->zero_count > 0) {
+            p = rt->zero_tab[--rt->zero_count];
+            assert(js_rc(p)->ref_count == 0);
+            free_gc_object(rt, p);
+        }
+        if (likely(!rt->zero_lost))
             break;
-        p = list_entry(el, JSGCObjectHeader, link);
-        assert(js_rc(p)->ref_count == 0);
-        free_gc_object(rt, p);
+        rt->zero_lost = FALSE;
+        if (rt->zero_size == 0) {
+            /* not even a small table: they are lost until the runtime is freed */
+            break;
+        }
+        {
+            JSGCIter it;
+            for_each_gc_object(rt, it, p) {
+                if (js_rc(p)->ref_count == 0 && js_rc(p)->mark) {
+                    if (rt->zero_count == rt->zero_size) {
+                        rt->zero_lost = TRUE;
+                        break;
+                    }
+                    rt->zero_tab[rt->zero_count++] = p;
+                }
+            }
+        }
     }
+    if (rt->zero_size > 65536)
+        js_zero_free(rt);
     rt->gc_phase = JS_GC_PHASE_NONE;
 }
 
@@ -6705,9 +6958,7 @@ void __JS_FreeValueRT(JSRuntime *rt, JSValue v)
         {
             JSGCObjectHeader *p = JS_VALUE_GET_PTR(v);
             if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
-                list_del(&p->link);
-                list_add(&p->link, &rt->gc_zero_ref_count_list);
-                js_rc(p)->mark = 1; /* indicate that the object is about to be freed */
+                js_zero_push(rt, p);
                 if (rt->gc_phase == JS_GC_PHASE_NONE) {
                     free_zero_refcount(rt);
                 }
@@ -6771,14 +7022,14 @@ static void gc_remove_weak_objects(JSRuntime *rt)
 static void add_gc_object(JSRuntime *rt, JSGCObjectHeader *h,
                           JSGCObjectTypeEnum type)
 {
+    assert(js_rc(h)->kind == JS_MALLOC_GC);
     js_rc(h)->mark = 0;
     js_rc(h)->gc_obj_type = type;
-    list_add_tail(&h->link, &rt->gc_obj_list);
 }
 
 static void remove_gc_object(JSGCObjectHeader *h)
 {
-    list_del(&h->link);
+    js_rc(h)->gc_obj_type = JS_GC_BLOCK_NONE;
 }
 
 void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func)
@@ -6827,7 +7078,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
                             js_autoinit_mark(rt, pr, mark_func);
                         }
                     } else {
-                        JS_MarkValue(rt, pr->u.value, mark_func);
+                        JS_MarkValue(rt, prop_get(pr), mark_func);
                     }
                 }
                 prs++;
@@ -6919,43 +7170,30 @@ static void gc_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
 {
     assert(js_rc(p)->ref_count > 0);
     js_rc(p)->ref_count--;
-    if (js_rc(p)->ref_count == 0 && js_rc(p)->mark == 1) {
-        list_del(&p->link);
-        list_add_tail(&p->link, &rt->tmp_obj_list);
-    }
 }
 
+/* decrement the refcount of all the children of all the GC objects: what remains
+   comes from outside */
 static void gc_decref(JSRuntime *rt)
 {
-    struct list_head *el, *el1;
+    JSGCIter it;
     JSGCObjectHeader *p;
 
-    init_list_head(&rt->tmp_obj_list);
-
-    /* decrement the refcount of all the children of all the GC
-       objects and move the GC objects with zero refcount to
-       tmp_obj_list */
-    list_for_each_safe(el, el1, &rt->gc_obj_list) {
-        p = list_entry(el, JSGCObjectHeader, link);
+    for_each_gc_object(rt, it, p) {
         assert(js_rc(p)->mark == 0);
         mark_children(rt, p, gc_decref_child);
-        js_rc(p)->mark = 1;
-        if (js_rc(p)->ref_count == 0) {
-            list_del(&p->link);
-            list_add_tail(&p->link, &rt->tmp_obj_list);
-        }
     }
 }
 
 static void gc_scan_incref_child(JSRuntime *rt, JSGCObjectHeader *p)
 {
     js_rc(p)->ref_count++;
-    if (js_rc(p)->ref_count == 1) {
-        /* ref_count was 0: remove from tmp_obj_list and add at the
-           end of gc_obj_list */
-        list_del(&p->link);
-        list_add_tail(&p->link, &rt->gc_obj_list);
-        js_rc(p)->mark = 0; /* reset the mark for the next GC call */
+    if (!js_rc(p)->mark) {
+        js_rc(p)->mark = 1;
+        if (likely(rt->scan_count < rt->scan_size))
+            rt->scan_tab[rt->scan_count++] = p;
+        else
+            rt->scan_lost = TRUE;
     }
 }
 
@@ -6964,83 +7202,127 @@ static void gc_scan_incref_child2(JSRuntime *rt, JSGCObjectHeader *p)
     js_rc(p)->ref_count++;
 }
 
+/* keep the objects referenced from outside and their children, and restore their
+   refcounts. mark = 1 for the others after this pass. */
 static void gc_scan(JSRuntime *rt)
 {
-    struct list_head *el;
-    JSGCObjectHeader *p;
+    JSMallocState *ms = &rt->malloc_ctx.malloc_state;
+    JSGCObjectHeader *small_tab[64], *p;
+    size_t limit = ms->malloc_limit;
+    JSGCIter it;
 
-    /* keep the objects with a refcount > 0 and their children. */
-    list_for_each(el, &rt->gc_obj_list) {
-        p = list_entry(el, JSGCObjectHeader, link);
-        assert(js_rc(p)->ref_count > 0);
-        js_rc(p)->mark = 0; /* reset the mark for the next GC call */
-        mark_children(rt, p, gc_scan_incref_child);
+    rt->scan_size = 32768;
+    ms->malloc_limit = -1;
+    rt->scan_tab = rt->malloc_ctx.mf.js_malloc(ms, rt->scan_size * sizeof(p));
+    ms->malloc_limit = limit;
+    if (!rt->scan_tab) {
+        rt->scan_tab = small_tab;
+        rt->scan_size = countof(small_tab);
     }
+    rt->scan_count = 0;
+    do {
+        rt->scan_lost = FALSE;
+        for_each_gc_object(rt, it, p) {
+            if ((js_rc(p)->ref_count > 0 || js_rc(p)->mark) && !js_rc(p)->scanned) {
+                js_rc(p)->mark = 1;
+                js_rc(p)->scanned = 1;
+                mark_children(rt, p, gc_scan_incref_child);
+                while (rt->scan_count > 0) {
+                    JSGCObjectHeader *q = rt->scan_tab[--rt->scan_count];
+                    if (!js_rc(q)->scanned) {
+                        js_rc(q)->scanned = 1;
+                        mark_children(rt, q, gc_scan_incref_child);
+                    }
+                }
+            }
+        }
+    } while (rt->scan_lost);
+    if (rt->scan_tab != small_tab)
+        rt->malloc_ctx.mf.js_free(ms, rt->scan_tab);
+    rt->scan_tab = NULL;
 
     /* restore the refcount of the objects to be deleted. */
-    list_for_each(el, &rt->tmp_obj_list) {
-        p = list_entry(el, JSGCObjectHeader, link);
-        mark_children(rt, p, gc_scan_incref_child2);
+    for_each_gc_object(rt, it, p) {
+        if (js_rc(p)->mark) {
+            js_rc(p)->mark = 0;
+            js_rc(p)->scanned = 0;
+        } else {
+            js_rc(p)->mark = 1;
+            mark_children(rt, p, gc_scan_incref_child2);
+        }
+    }
+}
+
+/* Only need to free the GC object associated with JS values or async functions. The
+   rest will be automatically removed because they must be referenced by them. */
+static BOOL gc_is_garbage(JSGCObjectHeader *p)
+{
+    if (!js_rc(p)->mark)
+        return FALSE;
+    switch(js_rc(p)->gc_obj_type) {
+    case JS_GC_OBJ_TYPE_JS_OBJECT:
+    case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
+    case JS_GC_OBJ_TYPE_ASYNC_FUNCTION:
+    case JS_GC_OBJ_TYPE_MODULE:
+        return TRUE;
+    default:
+        return FALSE;
     }
 }
 
 static void gc_free_cycles(JSRuntime *rt)
 {
-    struct list_head *el, *el1;
+    JSMallocContext *s = &rt->malloc_ctx;
+    struct list_head *el, *el1, garbage;
     JSGCObjectHeader *p;
-#ifdef DUMP_GC_FREE
-    BOOL header_done = FALSE;
-#endif
+    JSGCIter it;
+    int i;
 
     rt->gc_phase = JS_GC_PHASE_REMOVE_CYCLES;
-
-    for(;;) {
-        el = rt->tmp_obj_list.next;
-        if (el == &rt->tmp_obj_list)
-            break;
-        p = list_entry(el, JSGCObjectHeader, link);
-        /* Only need to free the GC object associated with JS values
-           or async functions. The rest will be automatically removed
-           because they must be referenced by them. */
-        switch(js_rc(p)->gc_obj_type) {
-        case JS_GC_OBJ_TYPE_JS_OBJECT:
-        case JS_GC_OBJ_TYPE_FUNCTION_BYTECODE:
-        case JS_GC_OBJ_TYPE_ASYNC_FUNCTION:
-        case JS_GC_OBJ_TYPE_MODULE:
-#ifdef DUMP_GC_FREE
-            if (!header_done) {
-                printf("Freeing cycles:\n");
-                JS_DumpObjectHeader(rt);
-                header_done = TRUE;
-            }
-            JS_DumpGCObject(rt, p);
-#endif
+    s->keep_arenas = TRUE;
+    gc_iter_start(s, &it);
+    it.large = &s->large_gc_list; /* only the arenas */
+    while ((p = gc_iter_next(s, &it)) != NULL) {
+        if (gc_is_garbage(p))
             free_gc_object(rt, p);
-            break;
-        default:
-            list_del(&p->link);
-            list_add_tail(&p->link, &rt->gc_zero_ref_count_list);
-            break;
+    }
+    /* the large ones in a list of their own first: any other one may be freed too */
+    init_list_head(&garbage);
+    list_for_each_safe(el, el1, &s->large_gc_list) {
+        p = (JSGCObjectHeader *)list_entry(el, JSMallocLargeGCBlockHeader, link)->header.user_data;
+        if (js_rc(p)->gc_obj_type < JS_GC_OBJ_TYPE_ZOMBIE_OBJECT && gc_is_garbage(p)) {
+            list_del(el);
+            list_add_tail(el, &garbage);
         }
+    }
+    while (!list_empty(&garbage)) {
+        el = garbage.next;
+        list_del(el);
+        list_add_tail(el, &s->large_gc_list);
+        p = (JSGCObjectHeader *)list_entry(el, JSMallocLargeGCBlockHeader, link)->header.user_data;
+        free_gc_object(rt, p);
     }
     rt->gc_phase = JS_GC_PHASE_NONE;
 
-    list_for_each_safe(el, el1, &rt->gc_zero_ref_count_list) {
-        p = list_entry(el, JSGCObjectHeader, link);
-        assert(js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_FUNCTION_BYTECODE ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ASYNC_FUNCTION ||
-               js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_MODULE);
-        if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT &&
-            ((JSObject *)p)->weakref_count != 0) {
+    /* the structures that were still referenced */
+    for_each_gc_object(rt, it, p) {
+        if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ZOMBIE_OBJECT && ((JSObject *)p)->has_weakref) {
             /* keep the object because there are weak references to it */
+            js_rc(p)->gc_obj_type = JS_GC_BLOCK_NONE;
             js_rc(p)->mark = 0;
-        } else {
+        } else if (js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ZOMBIE ||
+                   js_rc(p)->gc_obj_type == JS_GC_OBJ_TYPE_ZOMBIE_OBJECT) {
             js_free_rt(rt, p);
         }
     }
-
-    init_list_head(&rt->gc_zero_ref_count_list);
+    s->keep_arenas = FALSE;
+    for(i = 0; i < JS_MALLOC_BLOCK_SIZE_COUNT; i++) {
+        list_for_each_safe(el, el1, &s->arena_list[JS_MALLOC_GC][i]) {
+            JSMallocArena *ar = list_entry(el, JSMallocArena, link);
+            if (ar->n_used_blocks == 0)
+                js_malloc_free_arena(s, ar);
+        }
+    }
 }
 
 static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects)
@@ -7061,6 +7343,128 @@ static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects)
 
     /* free the GC objects in a cycle */
     gc_free_cycles(rt);
+}
+
+/* Caravelle: equal strings become one: a page repeats its class names and addresses
+   thousands of times. 'tab' has 'size' entries, a power of two. */
+typedef struct { JSString **tab; uint32_t mask, count; } JSStringSet;
+
+static JSString *share_string(JSRuntime *rt, JSStringSet *set, JSString *p)
+{
+    uint32_t h, i;
+    size_t n = (size_t)p->len << p->is_wide_char;
+    JSString *q;
+    if (n > 4096 || p->atom_type == JS_ATOM_TYPE_SYMBOL || p->atom_type == JS_ATOM_TYPE_PRIVATE)
+        return p;
+    h = p->len * 263 + p->is_wide_char;
+    for(i = 0; i < n; i += 1 + (n >> 5))
+        h = (h ^ p->u.str8[i]) * 16777619;
+    if (n)
+        h = (h ^ p->u.str8[n - 1]) * 16777619;
+    for(i = (h ^ (h >> 15)) & set->mask; (q = set->tab[i]) != NULL; i = (i + 1) & set->mask) {
+        if (q == p)
+            return p;
+        if (q->len == p->len && q->is_wide_char == p->is_wide_char && !memcmp(q->u.str8, p->u.str8, n)) {
+            js_rc(q)->ref_count++;
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, p));
+            return q;
+        }
+    }
+    if (set->count * 4 < (size_t)set->mask * 3) {
+        set->tab[i] = p;
+        set->count++;
+    }
+    return p;
+}
+
+static void share_strings(JSRuntime *rt)
+{
+    JSGCIter it;
+    JSGCObjectHeader *gp;
+    JSStringSet set;
+    int i;
+    set.mask = 32767;
+    set.count = 0;
+    if (!(set.tab = js_mallocz_rt(rt, (set.mask + 1) * sizeof(set.tab[0]))))
+        return;
+    for_each_gc_object(rt, it, gp) {
+        if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) {
+            JSObject *p = (JSObject *)gp;
+            JSShapeProperty *prs;
+            if (!p->shape || !p->prop)
+                continue;
+            prs = get_shape_prop(p->shape);
+            for(i = 0; i < p->shape->prop_count; i++) {
+                JSCompact c = p->prop[i].u.value;
+                if (prs[i].atom != JS_ATOM_NULL && !(prs[i].flags & JS_PROP_TMASK) && (c & 3) == 2)
+                    p->prop[i].u.value = (JSCompact)share_string(rt, &set, (JSString *)(c - 2)) + 2;
+            }
+            if (p->class_id == JS_CLASS_ARRAY && p->fast_array) {
+                for(i = 0; i < p->u.array.count; i++) {
+                    JSValue v = p->u.array.u.values[i];
+                    if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING)
+                        p->u.array.u.values[i] = JS_MKPTR(JS_TAG_STRING, share_string(rt, &set, JS_VALUE_GET_STRING(v)));
+                }
+            }
+        } else if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_VAR_REF) {
+            JSVarRef *r = (JSVarRef *)gp;
+            if (r->is_detached && JS_VALUE_GET_TAG(r->value) == JS_TAG_STRING)
+                r->value = JS_MKPTR(JS_TAG_STRING, share_string(rt, &set, JS_VALUE_GET_STRING(r->value)));
+        }
+    }
+    js_free_rt(rt, set.tab);
+}
+
+/* Caravelle: give back the room kept for more properties and elements. Moving them
+   also gathers what remains in fewer arenas. Not from the collector: only between
+   two calls, when no C code holds a pointer to a property or an element. */
+void JS_Trim(JSRuntime *rt)
+{
+    JSGCIter it;
+    JSGCObjectHeader *gp;
+    for_each_gc_object(rt, it, gp) {
+        JSObject *p;
+        JSShape *sh;
+        if (js_rc(gp)->gc_obj_type != JS_GC_OBJ_TYPE_JS_OBJECT)
+            continue;
+        p = (JSObject *)gp;
+        sh = p->shape;
+        if (sh && p->prop && sh->prop_count > 0 && sh->prop_size > sh->prop_count) {
+            JSProperty *t = js_malloc_raw_rt(rt, sh->prop_count * sizeof(JSProperty));
+            if (t) {
+                memcpy(t, p->prop, sh->prop_count * sizeof(JSProperty));
+                js_free_rt(rt, p->prop);
+                p->prop = t;
+            }
+        }
+        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && p->u.array.u.values &&
+            p->u.array.u1.size > p->u.array.count) {
+            if (p->u.array.count == 0) {
+                js_free_rt(rt, p->u.array.u.values);
+                p->u.array.u.values = NULL;
+                p->u.array.u1.size = 0;
+            } else {
+                JSValue *t = js_malloc_raw_rt(rt, p->u.array.count * sizeof(JSValue));
+                if (t) {
+                    memcpy(t, p->u.array.u.values, p->u.array.count * sizeof(JSValue));
+                    js_free_rt(rt, p->u.array.u.values);
+                    p->u.array.u.values = t;
+                    p->u.array.u1.size = p->u.array.count;
+                }
+            }
+        }
+    }
+    share_strings(rt);
+    /* every object of a shape has at least prop_count slots now */
+    for_each_gc_object(rt, it, gp) {
+        if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_SHAPE && ((JSShape *)gp)->prop_count > 0)
+            ((JSShape *)gp)->prop_size = ((JSShape *)gp)->prop_count;
+    }
+}
+
+size_t JS_MallocSize(JSRuntime *rt)
+{
+    return rt->malloc_ctx.malloc_state.malloc_size;
 }
 
 void JS_RunGC(JSRuntime *rt)
@@ -7159,6 +7563,8 @@ static void compute_value_size(JSValueConst val, JSMemoryUsage_helper *hp)
 void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
 {
     struct list_head *el, *el1;
+    JSGCIter it;
+    JSGCObjectHeader *gp;
     int i;
     JSMemoryUsage_helper mem = { 0 }, *hp = &mem;
 
@@ -7218,8 +7624,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
         }
     }
 
-    list_for_each(el, &rt->gc_obj_list) {
-        JSGCObjectHeader *gp = list_entry(el, JSGCObjectHeader, link);
+    for_each_gc_object(rt, it, gp) {
         JSObject *p;
         JSShape *sh;
         JSShapeProperty *prs;
@@ -7242,7 +7647,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
             for(i = 0; i < sh->prop_count; i++) {
                 JSProperty *pr = &p->prop[i];
                 if (prs->atom != JS_ATOM_NULL && !(prs->flags & JS_PROP_TMASK)) {
-                    compute_value_size(pr->u.value, hp);
+                    compute_value_size(prop_get(pr), hp);
                 }
                 prs++;
             }
@@ -7405,7 +7810,7 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
             /* TODO */
         default:
             /* XXX: class definition should have an opaque block size */
-            if (p->u.opaque) {
+            if (p->class_id != 0 && p->u.opaque) {
                 s->memory_used_count += 1;
             }
             break;
@@ -7489,9 +7894,9 @@ void JS_DumpMemoryUsage(FILE *fp, const JSMemoryUsage *s, JSRuntime *rt)
         {
             int obj_classes[JS_CLASS_INIT_COUNT + 1] = { 0 };
             int class_id;
-            struct list_head *el;
-            list_for_each(el, &rt->gc_obj_list) {
-                JSGCObjectHeader *gp = list_entry(el, JSGCObjectHeader, link);
+            JSGCIter it;
+            JSGCObjectHeader *gp;
+            for_each_gc_object(rt, it, gp) {
                 JSObject *p;
                 if (js_rc(gp)->gc_obj_type == JS_GC_OBJ_TYPE_JS_OBJECT) {
                     p = (JSObject *)gp;
@@ -7757,7 +8162,7 @@ static const char *get_prop_string(JSContext *ctx, JSValueConst obj, JSAtom prop
     
     if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
         return NULL;
-    val = pr->u.value;
+    val = prop_get(pr);
     if (JS_VALUE_GET_TAG(val) != JS_TAG_STRING)
         return NULL;
     return JS_ToCString(ctx, val);
@@ -8459,8 +8864,8 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     } else {
         js_autoinit_free(ctx->rt, pr);
         prs->flags &= ~JS_PROP_TMASK;
-        pr->u.value = JS_UNDEFINED;
-        pr->u.value = val;
+        prop_init(ctx->rt, pr, JS_UNDEFINED);
+        prop_init(ctx->rt, pr, val);
     }
     return 0;
 }
@@ -8548,7 +8953,7 @@ JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                     continue;
                 }
             } else {
-                return JS_DupValue(ctx, pr->u.value);
+                return JS_DupValue(ctx, prop_get(pr));
             }
         }
         if (unlikely(p->is_exotic)) {
@@ -8666,7 +9071,7 @@ static int JS_DefinePrivateField(JSContext *ctx, JSValueConst obj,
         JS_FreeValue(ctx, val);
         return -1;
     }
-    pr->u.value = val;
+    prop_init(ctx->rt, pr, val);
     return 0;
 }
 
@@ -8690,7 +9095,7 @@ static JSValue JS_GetPrivateField(JSContext *ctx, JSValueConst obj,
         JS_ThrowTypeErrorPrivateNotFound(ctx, prop);
         return JS_EXCEPTION;
     }
-    return JS_DupValue(ctx, pr->u.value);
+    return JS_DupValue(ctx, prop_get(pr));
 }
 
 static int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
@@ -8719,7 +9124,7 @@ static int JS_SetPrivateField(JSContext *ctx, JSValueConst obj,
         JS_FreeValue(ctx, val);
         return -1;
     }
-    set_value(ctx, &pr->u.value, val);
+    prop_put(ctx, pr, val);
     return 0;
 }
 
@@ -8749,9 +9154,9 @@ static int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
             JS_FreeValue(ctx, brand);
             return -1;
         }
-        pr->u.value = JS_DupValue(ctx, brand);
+        prop_init(ctx->rt, pr, JS_DupValue(ctx, brand));
     } else {
-        brand = JS_DupValue(ctx, pr->u.value);
+        brand = JS_DupValue(ctx, prop_get(pr));
     }
     brand_atom = js_symbol_to_atom(ctx, brand);
 
@@ -8772,7 +9177,7 @@ static int JS_AddBrand(JSContext *ctx, JSValueConst obj, JSValueConst home_obj)
         JS_FreeAtom(ctx, brand_atom);
         if (!pr)
             return -1;
-        pr->u.value = JS_UNDEFINED;
+        prop_init(ctx->rt, pr, JS_UNDEFINED);
     } else {
         JS_FreeAtom(ctx, brand_atom);
     }
@@ -8802,7 +9207,7 @@ static int JS_CheckBrand(JSContext *ctx, JSValueConst obj, JSValueConst func)
         JS_ThrowTypeError(ctx, "expecting <brand> private field");
         return -1;
     }
-    brand = pr->u.value;
+    brand = prop_get(pr);
     /* safety check */
     if (unlikely(JS_VALUE_GET_TAG(brand) != JS_TAG_SYMBOL))
         goto not_obj;
@@ -9116,7 +9521,7 @@ retry:
                     goto retry;
                 }
             } else {
-                desc->value = JS_DupValue(ctx, pr->u.value);
+                desc->value = JS_DupValue(ctx, prop_get(pr));
             }
         } else {
             /* for consistency, send the exception even if desc is NULL */
@@ -9582,7 +9987,7 @@ static no_inline __exception int convert_fast_array_to_array(JSContext *ctx,
             /* add_property cannot fail here but
                __JS_AtomFromUInt32(i) fails for i > INT32_MAX */
             pr = add_property(ctx, p, __JS_AtomFromUInt32(i), JS_PROP_C_W_E);
-            pr->u.value = *tab++;
+            prop_init(ctx->rt, pr, *tab++);
         }
     }
     js_free(ctx, p->u.array.u.values);
@@ -9664,7 +10069,7 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
             /* put default values */
             pr->flags = 0;
             pr->atom = JS_ATOM_NULL;
-            pr1->u.value = JS_UNDEFINED;
+            prop_init(ctx->rt, pr1, JS_UNDEFINED);
 
             /* compact the properties if too many deleted properties */
             if (sh->deleted_prop_count >= 8 &&
@@ -9767,7 +10172,7 @@ static void delete_property_no_move(JSContext *ctx, JSObject *p, JSShapeProperty
             /* put default values */
             pr->flags = 0;
             pr->atom = JS_ATOM_NULL;
-            pr1->u.value = JS_UNDEFINED;
+            prop_init(ctx->rt, pr1, JS_UNDEFINED);
             return;
         }
         lpr = pr;
@@ -9799,11 +10204,11 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
             }
             p->u.array.count = len;
         }
-        p->prop[0].u.value = JS_NewUint32(ctx, len);
+        prop_init(ctx->rt, &p->prop[0], JS_NewUint32(ctx, len));
     } else {
         /* Note: length is always a uint32 because the object is an
            array */
-        JS_ToUint32(ctx, &cur_len, p->prop[0].u.value);
+        JS_ToUint32(ctx, &cur_len, prop_get(&p->prop[0]));
         if (len < cur_len) {
             uint32_t d;
             JSShape *sh;
@@ -9866,7 +10271,7 @@ static int set_array_length(JSContext *ctx, JSObject *p, JSValue val,
         } else {
             cur_len = len;
         }
-        set_value(ctx, &p->prop[0].u.value, JS_NewUint32(ctx, cur_len));
+        prop_put(ctx, &p->prop[0], JS_NewUint32(ctx, cur_len));
         if (unlikely(cur_len > len)) {
             return JS_ThrowTypeErrorOrFalse(ctx, flags, "not configurable");
         }
@@ -9900,8 +10305,8 @@ static inline int add_fast_array_element(JSContext *ctx, JSObject *p,
     new_len = p->u.array.count + 1;
     /* update the length if necessary. We assume that if the length is
        not an integer, then if it >= 2^31.  */
-    if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT)) {
-        array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
+    if (likely(JS_VALUE_GET_TAG(prop_get(&p->prop[0])) == JS_TAG_INT)) {
+        array_len = JS_VALUE_GET_INT(prop_get(&p->prop[0]));
         if (new_len > array_len) {
             if (unlikely(!(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE))) {
                 JS_FreeValue(ctx, val);
@@ -9913,7 +10318,7 @@ static inline int add_fast_array_element(JSContext *ctx, JSObject *p,
                     return -1;
                 }
             }
-            p->prop[0].u.value = JS_NewInt32(ctx, new_len);
+            prop_init(ctx->rt, &p->prop[0], JS_NewInt32(ctx, new_len));
         } else {
             goto test_resize;
         }
@@ -9955,7 +10360,7 @@ static JSValue js_allocate_fast_array(JSContext *ctx, int64_t len)
         for(i = 0; i < len; i++) 
             p->u.array.u.values[i] = JS_UNDEFINED;
         /* update the 'length' field */
-        set_value(ctx, &p->prop[0].u.value, JS_NewInt32(ctx, len));
+        prop_put(ctx, &p->prop[0], JS_NewInt32(ctx, len));
     }
     return arr;
 }
@@ -9979,7 +10384,7 @@ static JSValue js_create_array(JSContext *ctx, int len, JSValueConst *tab)
         for(i = 0; i < len; i++) 
             p->u.array.u.values[i] = JS_DupValue(ctx, tab[i]);
         /* update the 'length' field */
-        set_value(ctx, &p->prop[0].u.value, JS_NewInt32(ctx, len));
+        prop_put(ctx, &p->prop[0], JS_NewInt32(ctx, len));
     }
     return obj;
 }
@@ -10006,7 +10411,7 @@ static JSValue js_create_array_free(JSContext *ctx, int len, JSValue *tab)
         for(i = 0; i < len; i++) 
             p->u.array.u.values[i] = tab[i];
         /* update the 'length' field */
-        set_value(ctx, &p->prop[0].u.value, JS_NewInt32(ctx, len));
+        prop_put(ctx, &p->prop[0], JS_NewInt32(ctx, len));
     }
     return obj;
 }
@@ -10071,7 +10476,7 @@ int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj,
         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                   JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
             /* fast case */
-            set_value(ctx, &pr->u.value, val);
+            prop_put(ctx, pr, val);
             return TRUE;
         } else if (prs->flags & JS_PROP_LENGTH) {
             assert(p->class_id == JS_CLASS_ARRAY);
@@ -10270,7 +10675,7 @@ int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj,
                 JS_FreeValue(ctx, val);
                 return -1;
             }
-            pr->u.value = val;
+            prop_init(ctx->rt, pr, val);
             return TRUE;
         }
     } else {
@@ -10577,7 +10982,7 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
                 if (!p->extensible)
                     goto not_extensible;
                 plen = &p->prop[0];
-                JS_ToUint32(ctx, &len, plen->u.value);
+                JS_ToUint32(ctx, &len, prop_get(plen));
                 if ((idx + 1) > len) {
                     pslen = get_shape_prop(p->shape);
                     if (unlikely(!(pslen->flags & JS_PROP_WRITABLE)))
@@ -10585,7 +10990,7 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
                     /* XXX: should update the length after defining
                        the property */
                     len = idx + 1;
-                    set_value(ctx, &plen->u.value, JS_NewUint32(ctx, len));
+                    prop_put(ctx, plen, JS_NewUint32(ctx, len));
                 }
             }
         } else if (p->class_id >= JS_CLASS_UINT8C_ARRAY &&
@@ -10680,9 +11085,9 @@ static int JS_CreateProperty(JSContext *ctx, JSObject *p,
         }
     } else {
         if (flags & JS_PROP_HAS_VALUE) {
-            pr->u.value = JS_DupValue(ctx, val);
+            prop_init(ctx->rt, pr, JS_DupValue(ctx, val));
         } else {
-            pr->u.value = JS_UNDEFINED;
+            prop_init(ctx->rt, pr, JS_UNDEFINED);
         }
     }
     return TRUE;
@@ -10846,7 +11251,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                         }
                         free_var_ref(ctx->rt, pr->u.var_ref);
                     } else {
-                        JS_FreeValue(ctx, pr->u.value);
+                        prop_free(ctx->rt, pr);
                     }
                     prs->flags = (prs->flags &
                                   (JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE)) |
@@ -10907,14 +11312,14 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                         pr->u.var_ref = var_ref;
                     } else {
                         prs->flags &= ~(JS_PROP_TMASK | JS_PROP_WRITABLE);
-                        pr->u.value = JS_UNDEFINED;
+                        prop_init(ctx->rt, pr, JS_UNDEFINED);
                     }
                 } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
                     /* Note: JS_PROP_VARREF is always writable */
                 } else {
                     if ((prs->flags & (JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE)) == 0 &&
                         (flags & JS_PROP_HAS_VALUE)) {
-                        if (!js_same_value(ctx, val, pr->u.value)) {
+                        if (!js_same_value(ctx, val, prop_get(pr))) {
                             goto not_configurable;
                         } else {
                             return TRUE;
@@ -10950,7 +11355,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                                reference (for mapped arguments) */
                             val1 = JS_DupValue(ctx, *pr->u.var_ref->pvalue);
                             free_var_ref(ctx->rt, pr->u.var_ref);
-                            pr->u.value = val1;
+                            prop_init(ctx->rt, pr, val1);
                             prs->flags &= ~(JS_PROP_TMASK | JS_PROP_WRITABLE);
                         }
                     }
@@ -10977,8 +11382,7 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
                     return res;
                 } else {
                     if (flags & JS_PROP_HAS_VALUE) {
-                        JS_FreeValue(ctx, pr->u.value);
-                        pr->u.value = JS_DupValue(ctx, val);
+                        prop_put(ctx, pr, JS_DupValue(ctx, val));
                     }
                     if (flags & JS_PROP_HAS_WRITABLE) {
                         if (js_update_property_flags(ctx, p, &prs,
@@ -11226,7 +11630,7 @@ static BOOL js_object_has_name(JSContext *ctx, JSValueConst obj)
         return FALSE;
     if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
         return TRUE;
-    val = pr->u.value;
+    val = prop_get(pr);
     if (JS_VALUE_GET_TAG(val) != JS_TAG_STRING)
         return TRUE;
     p = JS_VALUE_GET_STRING(val);
@@ -14399,7 +14803,7 @@ static uint32_t js_print_array_get_length(JSObject *p)
         return 0;
     if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
         return 0;
-    val = pr->u.value;
+    val = prop_get(pr);
     switch(JS_VALUE_GET_NORM_TAG(val)) {
     case JS_TAG_INT:
         return JS_VALUE_GET_INT(val);
@@ -14746,7 +15150,7 @@ static void js_print_object(JSPrintValueState *s, JSObject *p)
                             js_printf(s, "[autoinit]");
                         }
                     } else {
-                        js_print_value(s, pr->u.value);
+                        js_print_value(s, prop_get(pr));
                     }
                 }
                 j++;
@@ -16787,8 +17191,8 @@ static JSValue js_build_arguments(JSContext *ctx, int argc, JSValueConst *argv)
     getset = js_malloc(ctx, sizeof(*getset));
     if (!getset)
         return JS_EXCEPTION;
-    props[0].u.value = JS_NewInt32(ctx, argc); /* length */
-    props[1].u.value = JS_DupValue(ctx, ctx->array_proto_values); /* Symbol.iterator */
+    prop_init(ctx->rt, &props[0], JS_NewInt32(ctx, argc)); /* length */
+    prop_init(ctx->rt, &props[1], JS_DupValue(ctx, ctx->array_proto_values)); /* Symbol.iterator */
     getset->getter = JS_VALUE_GET_OBJ(JS_DupValue(ctx, ctx->throw_type_error)); /* callee */
     getset->setter = JS_VALUE_GET_OBJ(JS_DupValue(ctx, ctx->throw_type_error)); /* callee */
     props[2].u.getset = getset;
@@ -16852,9 +17256,9 @@ static JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
     JSObject *p;
     int i, j;
 
-    props[0].u.value = JS_NewInt32(ctx, argc); /* length */
-    props[1].u.value = JS_DupValue(ctx, ctx->array_proto_values); /* Symbol.iterator */
-    props[2].u.value = JS_DupValue(ctx, ctx->rt->current_stack_frame->cur_func); /* callee */
+    prop_init(ctx->rt, &props[0], JS_NewInt32(ctx, argc)); /* length */
+    prop_init(ctx->rt, &props[1], JS_DupValue(ctx, ctx->array_proto_values)); /* Symbol.iterator */
+    prop_init(ctx->rt, &props[2], JS_DupValue(ctx, ctx->rt->current_stack_frame->cur_func)); /* callee */
     
     val = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->mapped_arguments_shape),
                                 JS_CLASS_MAPPED_ARGUMENTS, props);
@@ -17696,7 +18100,7 @@ static JSValueConst JS_GetActiveFunction(JSContext *ctx)
 static JSVarRef *js_create_var_ref(JSContext *ctx, BOOL is_lexical)
 {
     JSVarRef *var_ref;
-    var_ref = js_malloc(ctx, sizeof(JSVarRef));
+    var_ref = js_malloc_gc(ctx, sizeof(JSVarRef));
     if (!var_ref)
         return NULL;
     js_rc(var_ref)->ref_count = 1;
@@ -17744,7 +18148,7 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
     }
 
     /* create a new one */
-    var_ref = js_malloc(ctx, sizeof(JSVarRef));
+    var_ref = js_malloc_gc(ctx, sizeof(JSVarRef));
     if (!var_ref)
         return NULL;
     js_rc(var_ref)->ref_count = 1;
@@ -17992,7 +18396,9 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
     if (b->closure_var_count) {
-        var_refs = js_mallocz_array(ctx, b->closure_var_count, sizeof(var_refs[0]));
+        var_refs = js_malloc_raw(ctx, b->closure_var_count * sizeof(var_refs[0]));
+        if (var_refs)
+            memset(var_refs, 0, b->closure_var_count * sizeof(var_refs[0]));
         if (!var_refs)
             goto fail;
         p->u.func.var_refs = var_refs;
@@ -19983,7 +20389,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                             /* found */                                 \
                             if (unlikely(prs->flags & JS_PROP_TMASK))   \
                                     goto name ## _slow_path;            \
-                            val = JS_DupValue(ctx, pr->u.value);        \
+                            val = JS_DupValue(ctx, prop_get(pr));        \
                             break;                                      \
                         }                                               \
                         if (unlikely(p->is_exotic)) {                   \
@@ -20050,7 +20456,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                               JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
                         /* fast path */
-                        set_value(ctx, &pr->u.value, sp[-1]);
+                        prop_put(ctx, pr, sp[-1]);
                     } else {
                         goto put_field_slow_path;
                     }
@@ -20417,17 +20823,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                      !can_extend_fast_array(p))) {
                             goto put_array_el_slow_path;
                         }
-                        if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) != JS_TAG_INT))
+                        if (likely(JS_VALUE_GET_TAG(prop_get(&p->prop[0])) != JS_TAG_INT))
                             goto put_array_el_slow_path;
                         /* cannot overflow otherwise the length would not be an integer */
                         new_len = idx + 1;
                         if (unlikely(new_len > p->u.array.u1.size))
                             goto put_array_el_slow_path;
-                        array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
+                        array_len = JS_VALUE_GET_INT(prop_get(&p->prop[0]));
                         if (new_len > array_len) {
                             if (unlikely(!(get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE)))
                                 goto put_array_el_slow_path;
-                            p->prop[0].u.value = JS_NewInt32(ctx, new_len);
+                            prop_init(ctx->rt, &p->prop[0], JS_NewInt32(ctx, new_len));
                         }
                         p->u.array.count = new_len;
                         p->u.array.u.values[idx] = sp[-1];
@@ -21760,7 +22166,7 @@ static JSAsyncFunctionState *async_func_init(JSContext *ctx,
     p = JS_VALUE_GET_OBJ(func_obj);
     b = p->u.func.function_bytecode;
     arg_buf_len = max_int(b->arg_count, argc);
-    s = js_malloc(ctx, sizeof(*s) + sizeof(JSValue) * (arg_buf_len + b->var_count + b->stack_size) + sizeof(JSVarRef *) * b->var_ref_count);
+    s = js_malloc_gc(ctx, sizeof(*s) + sizeof(JSValue) * (arg_buf_len + b->var_count + b->stack_size) + sizeof(JSVarRef *) * b->var_ref_count);
     if (!s)
         return NULL;
     memset(s, 0, sizeof(*s));
@@ -21855,7 +22261,7 @@ static void __async_func_free(JSRuntime *rt, JSAsyncFunctionState *s)
 
     remove_gc_object(&s->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && js_rc(s)->ref_count != 0) {
-        list_add_tail(&s->header.link, &rt->gc_zero_ref_count_list);
+        js_rc(s)->gc_obj_type = JS_GC_OBJ_TYPE_ZOMBIE;
     } else {
         js_free_rt(rt, s);
     }
@@ -21865,8 +22271,7 @@ static void async_func_free(JSRuntime *rt, JSAsyncFunctionState *s)
 {
     if (--js_rc(s)->ref_count == 0) {
         if (rt->gc_phase != JS_GC_PHASE_REMOVE_CYCLES) {
-            list_del(&s->header.link);
-            list_add(&s->header.link, &rt->gc_zero_ref_count_list);
+            js_zero_push(rt, &s->header);
             if (rt->gc_phase == JS_GC_PHASE_NONE) {
                 free_zero_refcount(rt);
             }
@@ -30938,7 +31343,9 @@ fail:
 static JSModuleDef *js_new_module_def(JSContext *ctx, JSAtom name)
 {
     JSModuleDef *m;
-    m = js_mallocz(ctx, sizeof(*m));
+    m = js_malloc_gc(ctx, sizeof(*m));
+    if (m)
+        memset(m, 0, sizeof(*m));
     if (!m) {
         JS_FreeAtom(ctx, name);
         return NULL;
@@ -31035,7 +31442,7 @@ static void js_free_module_def(JSRuntime *rt, JSModuleDef *m)
     }
     remove_gc_object(&m->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && js_rc(m)->ref_count != 0) {
-        list_add_tail(&m->header.link, &rt->gc_zero_ref_count_list);
+        js_rc(m)->gc_obj_type = JS_GC_OBJ_TYPE_ZOMBIE;
     } else {
         js_free_rt(rt, m);
     }
@@ -31308,7 +31715,7 @@ static BOOL js_module_attributes_equal(JSContext *ctx, JSValueConst attr1,
                 return FALSE;
             assert((prs2->flags & JS_PROP_TMASK) == 0);
             pr1 = &p1->prop[i];
-            if (!js_same_value(ctx, pr1->u.value, pr2->u.value))
+            if (!js_same_value(ctx, prop_get(pr1), prop_get(pr2)))
                 return FALSE;
         }
     }
@@ -37660,7 +38067,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     byte_code_offset = function_size;
     function_size += fd->byte_code.size;
 
-    b = js_mallocz(ctx, function_size);
+    b = js_malloc_gc(ctx, function_size);
+    if (b)
+        memset(b, 0, function_size);
     if (!b)
         goto fail;
     js_rc(b)->ref_count = 1;
@@ -37846,7 +38255,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && js_rc(b)->ref_count != 0) {
-        list_add_tail(&b->header.link, &rt->gc_zero_ref_count_list);
+        js_rc(b)->gc_obj_type = JS_GC_OBJ_TYPE_ZOMBIE;
     } else {
         js_free_rt(rt, b);
     }
@@ -39551,7 +39960,7 @@ static int JS_WriteArray(BCWriterState *s, JSValueConst obj)
                     JS_ThrowTypeError(ctx, "only value properties are supported");
                     goto fail;
                 }
-                ret = JS_WriteObjectRec(s, pr->u.value);
+                ret = JS_WriteObjectRec(s, prop_get(pr));
                 if (ret)
                     goto fail;
             } else {
@@ -39569,7 +39978,7 @@ static int JS_WriteArray(BCWriterState *s, JSValueConst obj)
                 JS_ThrowTypeError(ctx, "only value properties are supported");
                 goto fail;
             }
-            ret = JS_WriteObjectRec(s, pr->u.value);
+            ret = JS_WriteObjectRec(s, prop_get(pr));
             if (ret)
                 goto fail;
         } else {
@@ -39611,7 +40020,7 @@ static int JS_WriteObjectTag(BCWriterState *s, JSValueConst obj)
                     prop_count++;
                 } else {
                     bc_put_atom(s, atom);
-                    if (JS_WriteObjectRec(s, p->prop[i].u.value))
+                    if (JS_WriteObjectRec(s, prop_get(&p->prop[i])))
                         goto fail;
                 }
             }
@@ -40350,7 +40759,9 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     if (function_size > INT32_MAX)
         return JS_ThrowOutOfMemory(ctx);
 
-    b = js_mallocz(ctx, function_size);
+    b = js_malloc_gc(ctx, function_size);
+    if (b)
+        memset(b, 0, function_size);
     if (!b)
         return JS_EXCEPTION;
 
@@ -44941,8 +45352,8 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
         JSObject *p = JS_VALUE_GET_OBJ(this_val);
         if (likely(p->class_id == JS_CLASS_ARRAY && p->fast_array &&
                    can_extend_fast_array(p) &&
-                   JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
-                   JS_VALUE_GET_INT(p->prop[0].u.value) == p->u.array.count &&
+                   JS_VALUE_GET_TAG(prop_get(&p->prop[0])) == JS_TAG_INT &&
+                   JS_VALUE_GET_INT(prop_get(&p->prop[0])) == p->u.array.count &&
                    (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE) != 0)) {
             /* fast case */
             uint32_t new_len;
@@ -44954,7 +45365,7 @@ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
                 }
                 for(i = 0; i < argc; i++)
                     p->u.array.u.values[p->u.array.count + i] = JS_DupValue(ctx, argv[i]);
-                p->prop[0].u.value = JS_NewInt32(ctx, new_len);
+                prop_init(ctx->rt, &p->prop[0], JS_NewInt32(ctx, new_len));
                 p->u.array.count = new_len;
                 return JS_NewInt32(ctx, new_len);
             }
@@ -50697,7 +51108,8 @@ static int getTimezoneOffset(int64_t time)
         struct tm tm;
         localtime_r(&ti, &tm);
 #ifdef __amigaos__
-        res = 0;
+        extern int js_fuseau(long long s);
+        res = -js_fuseau((long long)ti);
 #else
         res = -tm.tm_gmtoff / 60;
 #endif
@@ -50855,7 +51267,7 @@ static JSValue JS_NewRegexp(JSContext *ctx, JSValue pattern, JSValue bc)
         JS_ThrowTypeError(ctx, "string expected");
         goto fail;
     }
-    props[0].u.value = JS_NewInt32(ctx, 0); /* lastIndex */
+    prop_init(ctx->rt, &props[0], JS_NewInt32(ctx, 0)); /* lastIndex */
     obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_shape), JS_CLASS_REGEXP, props);
     if (JS_IsException(obj))
         goto fail;
@@ -51280,11 +51692,11 @@ static force_inline int js_regexp_get_lastIndex(JSContext *ctx, int64_t *plast_i
     JSObject *p = JS_VALUE_GET_OBJ(this_val);
     
     /* lastIndex is always the first property (it is not configurable) */
-    if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT)) {
-        *plast_index = max_int(JS_VALUE_GET_INT(p->prop[0].u.value), 0);
+    if (likely(JS_VALUE_GET_TAG(prop_get(&p->prop[0])) == JS_TAG_INT)) {
+        *plast_index = max_int(JS_VALUE_GET_INT(prop_get(&p->prop[0])), 0);
         return 0;
     } else {
-        return JS_ToLengthFree(ctx, plast_index, JS_DupValue(ctx, p->prop[0].u.value));
+        return JS_ToLengthFree(ctx, plast_index, JS_DupValue(ctx, prop_get(&p->prop[0])));
     }
 }
 
@@ -51295,9 +51707,9 @@ static force_inline int js_regexp_set_lastIndex(JSContext *ctx, JSValueConst thi
     JSObject *p = JS_VALUE_GET_OBJ(this_val);
     
     /* lastIndex is always the first property (it is not configurable) */
-    if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT &&
+    if (likely(JS_VALUE_GET_TAG(prop_get(&p->prop[0])) == JS_TAG_INT &&
                (get_shape_prop(p->shape)->flags & JS_PROP_WRITABLE))) {
-        set_value(ctx, &p->prop[0].u.value, JS_NewInt32(ctx, last_index));
+        prop_put(ctx, &p->prop[0], JS_NewInt32(ctx, last_index));
     } else {
         if (JS_SetProperty(ctx, this_val, JS_ATOM_lastIndex,
                            JS_NewInt32(ctx, last_index)) < 0)
@@ -51402,10 +51814,10 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
             }
         }
 
-        props[0].u.value = JS_NewInt32(ctx, capture_count); /* length */
-        props[1].u.value = JS_NewInt32(ctx, (capture[0] - str_buf) >> shift); /* index */
-        props[2].u.value = str_val; /* input */
-        props[3].u.value = JS_DupValue(ctx, groups); /* groups */
+        prop_init(ctx->rt, &props[0], JS_NewInt32(ctx, capture_count)); /* length */
+        prop_init(ctx->rt, &props[1], JS_NewInt32(ctx, (capture[0] - str_buf) >> shift)); /* index */
+        prop_init(ctx->rt, &props[2], str_val); /* input */
+        prop_init(ctx->rt, &props[3], JS_DupValue(ctx, groups)); /* groups */
 
         str_val = JS_UNDEFINED;
         obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_result_shape),
@@ -52005,7 +52417,7 @@ static BOOL js_is_standard_regexp(JSContext *ctx, JSValueConst obj)
     prs = find_own_property(&pr, p, JS_ATOM_lastIndex);
     if (!prs)
         return FALSE;
-    if (!JS_IsNumber(pr->u.value))
+    if (!JS_IsNumber(prop_get(pr)))
         return FALSE;
 
     /* check the 'exec' method. */
@@ -52014,7 +52426,7 @@ static BOOL js_is_standard_regexp(JSContext *ctx, JSValueConst obj)
         return FALSE;
     if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
         return FALSE;
-    if (!JS_IsCFunction(ctx, pr->u.value, js_regexp_exec, 0))
+    if (!JS_IsCFunction(ctx, prop_get(pr), js_regexp_exec, 0))
         return FALSE;
     /* check the flag getters */
     ft.getter = js_regexp_get_flags;
@@ -54967,17 +55379,50 @@ static BOOL js_weakref_is_live(JSValueConst val)
     return (js_rc(p)->ref_count != 0);
 }
 
+/* Caravelle: few objects are weakly referenced, so their count is not in each one */
+struct JSWeakCount { struct JSWeakCount *next; JSObject *obj; uint32_t count; };
+
+static void weak_count_change(JSRuntime *rt, JSObject *p, int delta)
+{
+    struct JSWeakCount **q = &rt->weak_counts[((uintptr_t)p >> 4) & 255], *w;
+    while ((w = *q) != NULL && w->obj != p)
+        q = &w->next;
+    if (!w) {
+        if (delta < 0)
+            return; /* see weak_lost */
+        w = js_malloc_rt(rt, sizeof(*w));
+        if (!w) {
+            /* no memory to count: from now on the objects weakly referenced
+               keep their structure until the runtime is freed */
+            p->has_weakref = 1;
+            rt->weak_lost = TRUE;
+            return;
+        }
+        w->next = NULL;
+        w->obj = p;
+        w->count = 0;
+        *q = w;
+        p->has_weakref = 1;
+    }
+    w->count += delta;
+    if (w->count == 0) {
+        *q = w->next;
+        js_free_rt(rt, w);
+        if (!rt->weak_lost)
+            p->has_weakref = 0;
+    }
+}
+
 /* 'val' can be JS_UNDEFINED */
 static void js_weakref_free(JSRuntime *rt, JSValue val)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(val);
-        assert(p->weakref_count >= 1);
-        p->weakref_count--;
+        weak_count_change(rt, p, -1);
         /* 'mark' is tested to avoid freeing the object structure when
            it is about to be freed in a cycle or in
            free_zero_refcount() */
-        if (p->weakref_count == 0 && js_rc(p)->ref_count == 0 &&
+        if (!p->has_weakref && js_rc(p)->ref_count == 0 &&
             js_rc(p)->mark == 0) {
             js_free_rt(rt, p);
         }
@@ -54998,7 +55443,7 @@ static JSValue js_weakref_new(JSContext *ctx, JSValueConst val)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT) {
         JSObject *p = JS_VALUE_GET_OBJ(val);
-        p->weakref_count++;
+        weak_count_change(ctx->rt, p, 1);
     } else if (JS_VALUE_GET_TAG(val) == JS_TAG_SYMBOL) {
         JSString *p = JS_VALUE_GET_STRING(val);
         /* XXX: could return an exception if too many references */

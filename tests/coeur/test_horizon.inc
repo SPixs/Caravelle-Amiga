@@ -462,6 +462,10 @@ static void essais_scripts(void)
     VERIFIER(!scripts_suivant(suite, sizeof(suite) - 1, &i, &l));
 
     VERIFIER(scripts_acceptable(1000, 900) && !scripts_acceptable(5000, 4400) && scripts_acceptable(205, 150) && !scripts_acceptable(365, 4) && scripts_acceptable(20, 5));
+    {
+        static const char t[] = "<title>Non</title><style>a{b:c}</style><p class='x'>Un <b>deux</b> \xC3\xA9t\xC3\xA9<script>var a = '</p>';</script><svg><text>rien</text></svg><br/>fin <style";
+        VERIFIER(scripts_texte(t, sizeof(t) - 1) == 12 && !scripts_texte("", 0) && !scripts_texte("<script>abc", 11) && scripts_texte("<svg/>ab", 8) == 2);
+    }
     VERIFIER(!scripts_acceptable(20, 0) && scripts_acceptable(0, 0) && scripts_acceptable(68, 500) && !scripts_acceptable(390, 190));
 
     /* un élément qu'un script écoute est un lien ; ceux qu'il contient aussi, avec l'adresse qu'ils auraient sans lui */

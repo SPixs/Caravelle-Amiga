@@ -21,14 +21,17 @@ struct FichiersMesure {
 struct Mesure;
 
 struct Mesure *mesure_ouvrir(const struct FichiersMesure *f, const char *adresse, int largeur, int hauteur);
-/* La géométrie (geometrie.h) de cette page, en UTF-8 ; bonne jusqu'au prochain appel ; NULL si la mémoire manque. */
-const char *mesure_faire(struct Mesure *m, const char *html, unsigned long n, unsigned long *l);
+/* La géométrie (geometrie.h) d'une page en UTF-8, donnée par morceaux. debut : son adresse et sa taille ; une autre adresse que celle de
+   mesure_ouvrir est la page d'un cadre. fin : nombre, son plus grand data-cvl, ou -1 pour y renoncer ; le texte est bon jusqu'au prochain appel,
+   NULL si la mémoire manque. */
+int mesure_debut(struct Mesure *m, const char *adresse, int largeur, int hauteur);
+void mesure_suite(struct Mesure *m, const char *html, unsigned long n);
+const char *mesure_fin(struct Mesure *m, int nombre, unsigned long *l);
 void mesure_taille(struct Mesure *m, int largeur, int hauteur);   /* la fenêtre a changé */
-/* La même pour la page d'un cadre : son adresse et sa taille. */
-const char *mesure_cadre(struct Mesure *m, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *l);
 /* Une feuille de la dernière mesure de cette page nomme-t-elle « .classe » ou « [attribut » ? 1 dans le doute. */
 int mesure_nomme(const struct Mesure *m, const char *adresse, const char *nom);
-/* Les lettres que cette page montre (moteur_lettres), et ses feuilles demandées. */
+/* Les lettres que cette page montre (moteur_lettres), et ses feuilles demandées ; 0 si la mémoire a manqué. */
 unsigned long mesure_lettres(struct Mesure *m, const char *html, unsigned long n);
+void mesure_alleger(struct Mesure *m);                    /* rend les règles gardées d'une mise en page à l'autre : la prochaine les relira */
 void mesure_fermer(struct Mesure *m);
 #endif

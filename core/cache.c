@@ -42,7 +42,7 @@ static void oublier(struct Cache *c, struct CacheImage **lien)
 }
 
 /* Oublie la plus anciennement vue hors de la page affichée tant que le budget est dépassé. */
-static void reduire(struct Cache *c)
+void cache_reduire(struct Cache *c)
 {
     while (c->total > c->budget) {
         struct CacheImage **lien, **ancienne = 0;
@@ -82,7 +82,7 @@ const struct CacheImage *cache_ajouter(struct Cache *c, const char *adresse, int
     c->tete = e;
     c->total += octets;
     c->nombre++;
-    reduire(c);
+    cache_reduire(c);
     return e;
 }
 
@@ -96,11 +96,16 @@ void cache_retirer(struct Cache *c, const unsigned char *pixels)
         }
 }
 
-void cache_nouvelle_page(struct Cache *c)
+void cache_deproteger(struct Cache *c)
 {
     struct CacheImage *e;
     for (e = c->tete; e; e = e->suivante) e->page = 0;
-    reduire(c);
+}
+
+void cache_nouvelle_page(struct Cache *c)
+{
+    cache_deproteger(c);
+    cache_reduire(c);
 }
 
 void cache_fermer(struct Cache *c)

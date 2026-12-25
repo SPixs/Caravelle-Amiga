@@ -5,7 +5,7 @@
 #include "ressources.h"
 #include "scripts_js.h"
 
-#define SCRIPTS_SOURCE (4UL * 1024UL * 1024UL)   /* une page plus longue garde sa version sans scripts */
+#define SCRIPTS_SOURCE (16UL * 1024UL * 1024UL)   /* une page plus longue garde sa version sans scripts */
 #define SCRIPTS_ORDRES 8
 struct ScriptsPage {
     struct LiaisonJs js;

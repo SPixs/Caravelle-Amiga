@@ -40,8 +40,11 @@ const struct CacheImage *cache_ajouter(struct Cache *c, const char *adresse, int
                                        unsigned char *pixels, unsigned long octets);
 /* Oublie l'image qui a ces pixels, même de la page affichée : l'appelant ne les dessine plus. */
 void cache_retirer(struct Cache *c, const unsigned char *pixels);
+/* Revient dans son budget (qui vient de baisser) : les images hors de la page affichée s'en vont. */
+void cache_reduire(struct Cache *c);
 /* La page affichée change : ses images ne sont plus protégées ; le cache revient dans son budget. */
 void cache_nouvelle_page(struct Cache *c);
+void cache_deproteger(struct Cache *c);                /* la même, sans rien oublier encore : cache_trouver protégera celles qui resservent */
 /* Rend tout. */
 void cache_fermer(struct Cache *c);
 #endif

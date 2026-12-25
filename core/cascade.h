@@ -177,6 +177,9 @@ struct Cascade {
     unsigned char filtre[1024];                          /* les ancêtres de l'élément en cours */
     unsigned long nb_styles, nb_calculs;
     int plein;
+    int (*zero)(void *ctx, const struct Style *s);       /* la largeur du 0 dans la police de page de ce style, en dix-millièmes de cadratin ; 0 : pas encore là. NULL sans */
+    void *zero_ctx;
+    int zero_vu;                                         /* une longueur en « ch » dans une police de page : à refaire quand elle arrive */
 };
 
 void cascade_ouvrir(struct Cascade *c, struct Arbre *a, int vue_l, int vue_h);
@@ -196,6 +199,8 @@ int cascade_media(const char *t, int vue_l);
 /* Le style d'une boîte sans élément, enfant de parent (boîtes anonymes) : ce qui s'hérite, affiche donné. */
 const struct Style *cascade_anonyme(struct Cascade *c, const struct Style *parent, int affiche);
 const struct PoliceWeb *cascade_police(struct Cascade *c, unsigned famille, int poids, int italique);   /* S171 : la plus proche de ce poids, comme le dit CSS */
+/* Le var(…) écrit en t, valeur prise dans ce style, dans b ; *lus : sa longueur dans t. Rend celle de la valeur, -1 sans. */
+int cascade_var(struct Cascade *c, const struct Style *s, const char *t, int n, int *lus, char *b, int taille);
 /* Une couleur seule ; rend 0 si elle n'en est pas une. */
 int cascade_couleur(const char *t, int n, unsigned *rvb, int *alpha);
 #endif

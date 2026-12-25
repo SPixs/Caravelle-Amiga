@@ -502,6 +502,13 @@ static void degrade(const struct Cadre *k, const struct Affiche *a, const struct
 }
 
 /* Des bords de couleurs, de traits ou de coins quelconques : pixel par pixel, sur le tour seulement. */
+/* Le côté d'un point, en 8es de pixel depuis la boîte : celui dont il est le plus près, à proportion des épaisseurs. */
+static int cote_de(const short *b, int x, int y, int xs, int ys)
+{
+    int bh = b[0] ? y * 256 / b[0] : 0x7FFFFF, bb = b[2] ? ys * 256 / b[2] : 0x7FFFFF, bg = b[3] ? x * 256 / b[3] : 0x7FFFFF, bd = b[1] ? xs * 256 / b[1] : 0x7FFFFF;
+    return min2(bh, bb) <= min2(bg, bd) ? (bh <= bb ? 0 : 2) : bg <= bd ? 3 : 1;
+}
+
 static void cadre(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
 {
     const struct Coins *c = (const struct Coins *)o->p;
@@ -528,10 +535,23 @@ static void cadre(const struct Cadre *k, const struct Affiche *a, const struct O
             }
             if (!plein && x >= b[3] && xs >= b[1]) al = al * (255 - masque[i]) / 255;
             if (!al) continue;
-            {                                            /* le côté : celui dont ce pixel est le plus près, à proportion des épaisseurs */
-                int bh = b[0] ? y * 256 / b[0] : 0x7FFFFF, bb = b[2] ? ys * 256 / b[2] : 0x7FFFFF, bg = b[3] ? x * 256 / b[3] : 0x7FFFFF, bd = b[1] ? xs * 256 / b[1] : 0x7FFFFF;
-                int v = min2(bh, bb), w = min2(bg, bd);
-                cote = v <= w ? (bh <= bb ? 0 : 2) : bg <= bd ? 3 : 1;
+            cote = cote_de(b, 8 * x + 4, 8 * y + 4, 8 * xs + 4, 8 * ys + 4);
+            if (plein && (x < b[3] || xs < b[1])) {      /* un coin : l'arête entre deux côtés est lissée */
+                int u = cote_de(b, 8 * x, 8 * y, 8 * xs + 8, 8 * ys + 8), v = cote_de(b, 8 * x + 8, 8 * y, 8 * xs, 8 * ys + 8);
+                int w = cote_de(b, 8 * x, 8 * y + 8, 8 * xs + 8, 8 * ys), t = cote_de(b, 8 * x + 8, 8 * y + 8, 8 * xs, 8 * ys), parts[4] = {0, 0, 0, 0}, reste = 16, sx, sy;
+                if ((u != v || u != w || u != t) && c->s[0] <= BS_PLEIN && c->s[1] <= BS_PLEIN && c->s[2] <= BS_PLEIN && c->s[3] <= BS_PLEIN) {
+                    for (sy = 1; sy < 8; sy += 2) for (sx = 1; sx < 8; sx += 2) parts[cote_de(b, 8 * x + sx, 8 * y + sy, 8 * xs + 8 - sx, 8 * ys + 8 - sy)]++;
+                    for (cote = 0; cote < 4; cote++) {   /* le dernier posé couvre sa part, le premier ce qu'il en restera */
+                        if (!parts[cote]) continue;
+                        if (c->s[cote] && c->a[cote]) {
+                            int apres = 0;
+                            for (t = cote + 1; t < 4; t++) if (c->s[t] && c->a[t]) apres += parts[t];
+                            reste = 16 - apres;
+                            fondre(RANGEE(k, z.x0 + i, j), c->c[cote], al * parts[cote] / (reste > 0 ? reste : 1) * c->a[cote] / 255 * o->alpha / 255);
+                        }
+                    }
+                    continue;
+                }
             }
             if (!c->s[cote] || !c->a[cote]) continue;
             le = cote & 1 ? y : x;

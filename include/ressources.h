@@ -78,6 +78,7 @@ struct Ressources {
     int prete;                       /* elle a une adresse */
     struct Telecharge *fichiers;
     ULONG octets, plafond, horloge;
+    ULONG large_images, large_fichiers;   /* serré : les quotas d'avant, 0 sinon */
     int recharger;                   /* écrit par l'appelant : la prochaine page redemande tout */
     struct Renvoi *renvois[256];
     struct Reserve reserve;          /* les renvois */
@@ -116,6 +117,10 @@ void res_besoin(struct Ressources *r, struct BesoinJs *b);
 void res_besoin_lacher(struct Ressources *r);
 /* Un script que la page va lire (son adresse telle qu'écrite, l lettres) : après ce qui est à l'écran, avant le reste. */
 void res_prevoir(struct Ressources *r, const char *src, int l);
+/* Les scripts d'une page manquent de mémoire : fichiers et images décodées réduits, jusqu'à la page suivante ; ce que cela peut rendre. */
+void res_serrer(struct Ressources *r);
+ULONG res_serrable(const struct Ressources *r);
+void res_alleger(struct Ressources *r, ULONG octets);   /* ne garder que ces octets de fichiers, au plus ; les plus anciens s'en vont */
 /* Un message du port : RES_PAS_A_MOI, ou ce qu'il apporte ; *numero : l'image prête ; *c : le chargeur, pour ses cookies. */
 int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const struct Chargement **c);
 /* Après chaque mise en page : les images déjà décodées reprennent leur place ; 1 s'il y en a de nouvelles à l'écran. */

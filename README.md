@@ -1,7 +1,7 @@
 # Caravelle
 
-**Un navigateur web pour l'Amiga** : 68020, AmigaOS 3.0, sans coprocesseur ni JavaScript. Il ouvre les sites d'aujourd'hui en HTTPS, lit leur CSS et
-montre leurs images.
+**Un navigateur web pour l'Amiga** : 68020, AmigaOS 3.0, sans coprocesseur. Il ouvre les sites d'aujourd'hui en HTTPS, lit leur CSS et montre leurs
+images. Sur une machine rapide à carte graphique, il exécute aussi leur JavaScript.
 
 *[English version](README.en.md)*
 
@@ -15,20 +15,24 @@ complet et le cas du Macintosh 68k.
 - **HTTPS** (TLS 1.2) et HTTP, redirections, cookies, connexions gardées ouvertes.
 - **HTML et CSS** : feuilles externes, sélecteurs, variables, colonnes, tableaux, grilles, formulaires.
 - **Images** JPEG, PNG, GIF, WebP et SVG simples, tramées vers les couleurs de l'écran.
+- **Polices des sites** : TTF, WOFF et WOFF 2, sur l'écran d'une carte graphique.
+- **JavaScript**, sur une machine rapide à carte graphique : menus, onglets, carrousels, contenus chargés après coup.
+- **Fichiers gardés** en mémoire et sur le disque : une page déjà vue se rouvre plus vite.
 - **Recherche** : des mots tapés dans la barre d'adresse partent vers DuckDuckGo.
 - **Pages du disque**, sans réseau : HTML avec styles et images, textes, contenu d'un tiroir (Ctrl-O, ou `Work:Docs/page.html`).
 - **Mémoire bornée** : une page trop grosse est coupée et le dit ; elle n'emporte pas la machine.
 - En français et en anglais.
 
-Ce qu'il ne fait pas : JavaScript, donc ni Google, ni les webmails, ni les vidéos ; les formulaires envoyés en POST, donc pas de connexion à un compte ;
-les téléchargements ; les signets.
+Ce qu'il ne fait pas : les vidéos ; les formulaires envoyés en POST, donc pas de connexion à un compte ni de webmail ; les téléchargements ; les signets. Sans carte graphique
+ou sur une machine lente, pas de JavaScript non plus.
 
 ## Deux moteurs, à savoir avant d'essayer
 
 Caravelle a deux façons de mettre une page en forme :
 
 1. **Le moteur en arbre** sert sur les écrans d'une carte graphique (Picasso96 ou CyberGraphX) en 16 bits ou plus : PiStorm, THEA1200, carte RTG. Il suit Chrome, au pixel
-   près sur la plupart des pages qui n'ont pas besoin de JavaScript. Il lui faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et un processeur rapide.
+   près sur la plupart des pages. Il lui faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et un processeur rapide. Avec 16 Mio libres, il exécute aussi les scripts ;
+   64 Mio en tout suffisent à presque tous les sites essayés, 128 aux plus lourds.
 2. **Le moteur en flux** sert partout ailleurs : écrans AGA ou ECS, 256 couleurs ou moins, peu de mémoire. Il affiche la page pendant qu'elle arrive, et il simplifie : trois
    tailles de texte, des marges arrondies à la ligne.
 
@@ -44,6 +48,9 @@ Il faut un 68020 ou mieux, AmigaOS 3.0, 4 Mio de mémoire Fast, une pile TCP/IP 
 2. Copiez `Libs/rivagehttp.library` dans `LIBS:`. C'est elle qui parle au réseau.
 3. Copiez le tiroir `Caravelle` où vous voulez, puis ouvrez-le et cliquez deux fois sur l'icône.
 
+L'archive est celle de la version 0.1 : **elle n'a encore ni JavaScript, ni rendu fidèle sur un Workbench ordinaire**. Pour les avoir, compilez ce dépôt (plus bas) et gardez la
+`rivagehttp.library` de l'archive.
+
 La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle a été mis au point dans un émulateur : **vos retours sur de vraies machines comptent beaucoup.**
 
 ## L'essayer sur un PC, sans Amiga
@@ -57,11 +64,11 @@ python3 outils/voir.py https://fr.wikipedia.org/wiki/Amiga amiga.png
 ```
 
 `amiga.png` montre la page comme le moteur en arbre la met en forme. Pour la lire en texte, comme le moteur en flux la range :
-`build/hote/rendu --texte page.html`.
+`build/hote/rendu --texte page.html`. `make scripts` donne `build/hote/scripts`, qui exécute les scripts d'une page et l'écrit telle qu'ils la laissent.
 
 ## Compiler
 
-Sur le PC, les essais du cœur : `make test`.
+Sur le PC, les essais du cœur : `make test` ; ceux des scripts : `make test-scripts`.
 
 Pour l'Amiga, il faut `m68k-amigaos-gcc` et les en-têtes du NDK 3.2. L'image Docker de la chaîne qui sert à la mise au point contient tout, sauf Pillow, dont
 seul `make paquet` a besoin :
@@ -70,7 +77,7 @@ seul `make paquet` a besoin :
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle stefanreinauer/amiga-gcc:gcc-v16.2 make amiga
 ```
 
-`make paquet` range ensuite le programme, ses polices, son catalogue et son icône dans `build/paquet/Caravelle/`.
+`make paquet` range ensuite Caravelle, `Caravelle.js` (le programme des scripts), leurs polices, son catalogue et son icône dans `build/paquet/Caravelle/`.
 
 `rivagehttp.library` n'est pas compilée ici : elle est fournie dans l'archive, et son interface est décrite dans [kit/rivagehttp.h](kit/rivagehttp.h).
 Le code qui rend ses connexions HTTPS rapides est dans [https/](https/LISEZMOI.md), avec un exemple pour d'autres machines.
@@ -78,11 +85,18 @@ Le code qui rend ses connexions HTTPS rapides est dans [https/](https/LISEZMOI.m
 ## Le code
 
 - `core/` : le cœur, en C99 portable. HTML, CSS, mise en page, images, lettres. Il ne connaît pas l'Amiga.
+- `js/` : les scripts des pages. QuickJS, retouché pour prendre moins de mémoire, et la page vue par ses scripts.
 - `src/`, `include/` : la couche Amiga. Fenêtre, clavier, processus de chargement.
 - `tests/`, `outils/` : les essais et les outils du PC.
 - `kit/` : ce qu'il faut pour compiler les textes, l'icône et l'accès au réseau.
 
 La visite guidée est dans [docs/CODE.md](docs/CODE.md), et [docs/PORTER.md](docs/PORTER.md) explique comment en faire un navigateur pour une autre machine. Les noms et les commentaires sont en français.
+
+## Défauts connus
+
+- L'heure de l'Amiga est prise pour l'heure universelle. À l'est de Greenwich, un cookie de courte durée paraît périmé, et les forums protégés par Anubis (English Amiga
+  Board, Hall of Light) refusent la page. En attendant la correction, réglez l'horloge en temps universel pour les lire.
+- Des scripts abîment quelques pages : `SetEnv CaravelleScripts 0` les éteint.
 
 ## Participer
 

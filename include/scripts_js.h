@@ -8,7 +8,7 @@
 #include <exec/ports.h>
 #include <exec/tasks.h>
 
-#define LIAISON_VERSION 5            /* un programme d'une autre version ne répond pas : rendu -2 */
+#define LIAISON_VERSION 6            /* un programme d'une autre version ne répond pas : rendu -2 */
 #define LIAISON_ADRESSE 4300
 enum { ORDRE_PAGE = 1, ORDRE_CLIC, ORDRE_VALEUR, ORDRE_ENTREE, ORDRE_TAILLE, ORDRE_OUBLIER, ORDRE_FIN };
 struct OrdreJs {
@@ -17,7 +17,7 @@ struct OrdreJs {
     /* ORDRE_PAGE */
     char adresse[LIAISON_ADRESSE];
     const char *agent;
-    const UBYTE *html;               /* tels que reçus ; à Caravelle, bons jusqu'au retour */
+    const UBYTE *html;               /* tels que reçus ; rendus par le programme des scripts dès qu'il les a lus : NULL alors */
     ULONG n;
     WORD utf8;                       /* leur codage ; sinon Windows-1252 */
     WORD largeur, hauteur;
@@ -36,7 +36,7 @@ struct OrdreJs {
     ULONG ms_compile, utiles, tenue, tenue_max, feuilles;   /* et la mise en page comprise, au plus haut ; les feuilles et les polices gardées */
     WORD nb_mesures, erreurs;
 };
-enum { BESOIN_SCRIPT = 1, BESOIN_DONNEES, BESOIN_FEUILLE, BESOIN_POLICE, BESOIN_TAILLE, BESOIN_PREVOIR, BESOIN_COMPILE };
+enum { BESOIN_SCRIPT = 1, BESOIN_DONNEES, BESOIN_FEUILLE, BESOIN_POLICE, BESOIN_TAILLE, BESOIN_PREVOIR, BESOIN_COMPILE, BESOIN_MEMOIRE };   /* BESOIN_MEMOIRE : que Caravelle rende ce qu'elle peut de ses caches */
 struct BesoinJs {
     struct Message msg;
     UWORD genre;

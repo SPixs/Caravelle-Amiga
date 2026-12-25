@@ -86,7 +86,6 @@ static unsigned long heure(void *ctx) { struct timespec t; (void)ctx; clock_gett
 
 static const char *adresse_page;
 static struct Mesure *ici;
-static const char *mesurer_ici(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m);
 static const char *mesurer(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m)
 {
     static char *g;
@@ -96,10 +95,11 @@ static const char *mesurer(void *ctx, const char *html, unsigned long n, const c
     size_t place = 1 << 16, l, t = 0;
     (void)ctx;
     unsigned long debut = heure(NULL);
-    if (ici && adresse && strcmp(adresse, adresse_page)) {   /* un cadre : la commande n'en connaît pas la taille */
+    (void)largeur, (void)hauteur;
+    if (adresse && strcmp(adresse, adresse_page)) {      /* un cadre : la commande n'en connaît pas la taille */
         close(fd);
         remove(nom);
-        return mesurer_ici(ctx, html, n, adresse, largeur, hauteur, m);
+        return NULL;
     }
     if (fd < 0) return NULL;
     f = fdopen(fd, "wb");
@@ -139,13 +139,20 @@ static const char *feuille(void *ctx, const char *adresse, unsigned long *n)
     *n = r.n;
     return r.texte;                                      /* gardée jusqu'à la fin */
 }
-static const char *mesurer_ici(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m)
+static unsigned long debut_ici;
+static int ici_debut(void *ctx, const char *adresse, int largeur, int hauteur)
 {
-    unsigned long debut = heure(NULL);
-    const char *g = adresse && strcmp(adresse, adresse_page) ? mesure_cadre(ici, html, n, adresse, largeur, hauteur, m) : mesure_faire(ici, html, n, m);
     (void)ctx;
     nb_mesures++;
-    ms_mesures += heure(NULL) - debut;
+    debut_ici = heure(NULL);
+    return mesure_debut(ici, adresse, largeur, hauteur);
+}
+static void ici_suite(void *ctx, const char *html, unsigned long n) { (void)ctx; mesure_suite(ici, html, n); }
+static const char *ici_fin(void *ctx, int nombre, unsigned long *m)
+{
+    const char *g = mesure_fin(ici, nombre, m);
+    (void)ctx;
+    ms_mesures += heure(NULL) - debut_ici;
     return g;
 }
 
@@ -153,7 +160,7 @@ static int nomme_ici(void *ctx, const char *adresse, const char *nom) { (void)ct
 
 int main(int argc, char **argv)
 {
-    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3", NULL, 0};
+    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.3", NULL, 0, NULL, 0};
     const char *adresse = "http://localhost/", *nom = NULL, *actes[64];
     int nb_actes = 0, i, fin;
     long avance = 3000;
@@ -168,9 +175,10 @@ int main(int argc, char **argv)
         else if (i + 1 >= argc) return 2;
         else if (!strcmp(argv[i], "--adresse")) adresse = argv[++i];
         else if (!strcmp(argv[i], "--largeur")) h.largeur = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--heure")) h.maintenant = atof(argv[++i]) * 1000;   /* secondes depuis 1970 */
         else if (!strcmp(argv[i], "--hauteur")) h.hauteur = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mesure")) mesure = argv[++i], h.mesurer = mesurer;
-        else if (!strcmp(argv[i], "--lisses")) lisses = argv[++i], h.mesurer = h.mesurer ? h.mesurer : mesurer_ici;
+        else if (!strcmp(argv[i], "--lisses")) lisses = argv[++i];
         else if (!strcmp(argv[i], "--mesures")) h.mesures = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--avance")) avance = atol(argv[++i]);
         else if (!strcmp(argv[i], "--patience")) h.patience = (unsigned long)atol(argv[++i]);
@@ -194,7 +202,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%lu lettres sans\n", mesure_lettres(ici, t, n));
     }
     adresse_page = adresse;
-    if (h.mesurer == mesurer_ici) h.nomme = nomme_ici;
+    if (ici && !h.mesurer) h.mesure_debut = ici_debut, h.mesure_suite = ici_suite, h.mesure_fin = ici_fin, h.nomme = nomme_ici;
     t0 = heure(NULL);
     if (!(p = js_ouvrir(&h, adresse))) return 1;
     fin = js_charger(p, t, n);

@@ -393,6 +393,9 @@ void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);
 void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 void JS_RunGC(JSRuntime *rt);
+void JS_Trim(JSRuntime *rt); /* Caravelle: between two calls only */
+size_t JS_MallocSize(JSRuntime *rt);
+size_t JS_StringToUTF8(JSValueConst val, char *buf);
 JS_BOOL JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
 JSContext *JS_NewContext(JSRuntime *rt);
@@ -710,7 +713,7 @@ void __JS_FreeValue(JSContext *ctx, JSValue v);
 
 static inline JSRefCountHeader *__js_rc(void *ptr)
 {
-    return (JSRefCountHeader *)((uint32_t *)ptr - 1);
+    return (JSRefCountHeader *)((uint32_t *)ptr - 2); /* Caravelle: first in the header */
 }
 
 static inline void JS_FreeValue(JSContext *ctx, JSValue v)

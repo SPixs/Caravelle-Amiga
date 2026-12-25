@@ -19,7 +19,7 @@ void scripts_source(struct ScriptsPage *s, const UBYTE *t, ULONG n)
         UBYTE *q;
         if (s->n && !s->source) return;                  /* déjà perdue */
         while (p < s->n + n) p *= 2;
-        q = p <= SCRIPTS_SOURCE ? (UBYTE *)AllocVec(p, MEMF_ANY) : NULL;
+        q = p <= SCRIPTS_SOURCE && AvailMem(MEMF_FAST) > 5 * p ? (UBYTE *)AllocVec(p, MEMF_ANY) : NULL;
         if (q && s->n) CopyMem(s->source, q, s->n);
         if (s->source) FreeVec(s->source);
         s->source = q;
@@ -81,8 +81,8 @@ int scripts_lancer(struct ScriptsPage *s, struct MsgPort *port, const char *adre
     o->largeur = (WORD)largeur;
     o->hauteur = (WORD)hauteur;
     o->memoire = memoire;
-    o->patience = 20000;
-    o->total = 40000;
+    o->patience = 30000;
+    o->total = 150000;
     o->mesures = 24;
     if (!s->lance) {
         BPTR code = LoadSeg((CONST_STRPTR)"PROGDIR:Caravelle.js"), sans, vers;
@@ -144,7 +144,7 @@ static void vider(struct ScriptsPage *s)                 /* ce que l'ordre fini 
     struct OrdreJs *o = &s->js.ordre;
     if (o->sortie) FreeVec(o->sortie);
     if (o->aller) FreeVec(o->aller);
-    if (s->tenue) FreeVec(s->tenue);
+    if (s->tenue && s->js.ordre.html) FreeVec(s->tenue);   /* Caravelle.js l'a rendu, sinon (lu, js/amiga.c) */
     o->sortie = NULL;
     o->aller = NULL;
     s->tenue = NULL;

@@ -27,7 +27,7 @@ static void ecrire_nombre(Ecrire e, void *ctx, long v)
 static void decrire_moteur(const struct Moteur *m, Ecrire e, void *ctx)
 {
     static const char hexa[] = "0123456789abcdef";
-    static const char *const noms[] = {"?", "FOND", "CADRE", "TEXTE", "IMAGE", "CARREAU", "MASQUE", "DEGRADE", "PUCE", "CHAMP", "COCHE", "LIEN"};
+    static const char *const noms[] = {"?", "FOND", "CADRE", "TEXTE", "IMAGE", "CARREAU", "MASQUE", "DEGRADE", "PUCE", "CHAMP", "COCHE", "OMBRE", "OMBRE_TEXTE", "OMBRE_IMAGE", "LIEN"};
     const struct Affiche *a = &m->affiche;
     int q, k, i;
     ecrire_texte(e, ctx, "MOTEUR 1 ");

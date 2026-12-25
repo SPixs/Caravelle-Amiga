@@ -868,6 +868,17 @@ static const char *variable(struct Cascade *c, const struct Vars *v, unsigned no
     return p->t;
 }
 
+int cascade_var(struct Cascade *c, const struct Style *s, const char *t, int n, int *lus, char *b, int taille)
+{
+    const struct Vars *h = c->heritees;
+    int f = parenthese(t, n, 4), r;
+    *lus = f + 1 < n ? f + 1 : n;
+    c->heritees = 0;
+    r = substituer(c, s->vars, t, *lus, b, taille, 0);
+    c->heritees = h;
+    return r;
+}
+
 static struct Lg lg_decl(const struct Application *a, const struct Decl *d, int corps)
 {
     struct Lg r;
@@ -2032,6 +2043,7 @@ static void calculer(struct Cascade *c, struct Style *s, const struct Style *p, 
     a.x.c = c;
     a.x.racine = c->racine;
     a.x.corps = p->corps_fin;
+    a.x.s = p;
     a.s = s;
     a.p = p;
     a.n = n;
@@ -2050,7 +2062,7 @@ static void calculer(struct Cascade *c, struct Style *s, const struct Style *p, 
     if (n->balise == B_TABLE && !pseudo) s->aligne = s->aligne >= AL_CENTRE_BLOCS || !c->arbre->standard ? AL_DEBUT : s->aligne;
     for (a.phase = 1; a.phase <= 2; a.phase++) {
         int mono = s->mono_seul;
-        if (a.phase == 2) a.x.corps = s->corps_fin;
+        if (a.phase == 2) a.x.corps = s->corps_fin, a.x.s = s;
         parcourir(&a, z, in, style, 0);
         parcourir(&a, z, in, style, 1);
         if (a.phase == 1 && s->mono_seul != mono && !s->corps_absolu) {      /* « monospace » seul : 13 pixels pour 16, comme Chrome */

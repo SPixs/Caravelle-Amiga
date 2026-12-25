@@ -16,6 +16,11 @@ struct HoteJs {
     void (*prevoir)(void *ctx, const char *adresses);
     /* La géométrie de cette page (geometrie.h) ; NULL sans. Le texte est à l'appelant, bon jusqu'au prochain appel. */
     const char *(*mesurer)(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m);   /* celle d'un cadre a les siennes */
+    /* La même, sans jamais avoir la page entière : elle vient par morceaux ; préférée à mesurer, NULL sans. fin : nombre, le plus grand data-cvl
+       de la page, -1 pour y renoncer ; appelée même si debut a rendu 0. */
+    int (*mesure_debut)(void *ctx, const char *adresse, int largeur, int hauteur);
+    void (*mesure_suite)(void *ctx, const char *html, unsigned long n);
+    const char *(*mesure_fin)(void *ctx, int nombre, unsigned long *m);
     int (*nomme)(void *ctx, const char *adresse, const char *nom);   /* mesure_nomme (places.h) ; NULL sans */
     void (*journal)(void *ctx, const char *t);
     unsigned long (*heure)(void *ctx);                   /* en ms, depuis n'importe quand */
@@ -30,7 +35,11 @@ struct HoteJs {
     const char *agent;
     struct Tas *tas;                                     /* tas.h, sur l'Amiga ; NULL ailleurs */
     int bavard;                                          /* 1 : console.log aussi, 2 : la pile des erreurs */
+    void (*lu)(void *ctx);                               /* le texte donné à js_charger ne sert plus ; NULL sans */
+    double maintenant;                                   /* ms depuis 1970, UTC ; 0 : une date fixe, pour les essais */
 };
+void js_fuseau_dire(int minutes, int ete);
+int js_fuseau(long long s);                              /* minutes à l'est de Greenwich à cet instant (secondes depuis 1970) : celles de l'hiver, et une heure de plus aux dates d'été de l'Europe si ete ; pour l'Amiga, dont l'horloge n'a pas de fuseau */
 struct PageJs;
 
 struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse);   /* NULL : la mémoire manque */
@@ -39,6 +48,7 @@ int js_evenement(struct PageJs *p, const char *genre, int numero, const char *va
 void js_avancer(struct PageJs *p, long ms);              /* le temps des minuteries */
 /* La page, en UTF-8, sans scripts ; à rendre par js_liberer. NULL si elle n'a plus rien. */
 char *js_html(struct PageJs *p, unsigned long *n);
+char *js_html_dans(struct PageJs *p, unsigned long *n, void *(*prendre)(unsigned long));   /* dans la mémoire de l'appelant ; à lui de la rendre */
 /* Une page demandée par un script ou un formulaire : « get ADRESSE », « post ADRESSE\nDONNÉES » ; NULL sans. À rendre par js_liberer. */
 char *js_aller(struct PageJs *p);
 void js_liberer(struct PageJs *p, char *t);
