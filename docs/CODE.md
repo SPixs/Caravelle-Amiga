@@ -57,7 +57,8 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 | Fichier | Rôle |
 |---|---|
 | `image.c`, `jpeg.c`, `png.c`, `gif.c`, `webp.c`, `vp8l.c`, `svg.c`, `inflate.c` | les images, décodées directement à la taille voulue |
-| `echelle.c`, `trame.c` | réduction ; passage aux couleurs de l'écran |
+| `brotli.c`, `woff2.c` | les polices WOFF 2 des pages, dépliées en TrueType (dictionnaire : `ressources/Brotli.mots`) |
+| `echelle.c`, `trame.c` | réduction (deux façons : la moyenne, et celle de Chrome en couleurs vraies) ; passage aux couleurs de l'écran |
 | `cache.c` | les images décodées, gardées sous un budget |
 | `url.c`, `cookies.c`, `sha256.c` | adresses et recherche, cookies, imprévisible pour HTTPS |
 | `reserve.c` | la mémoire : une réserve grandit par blocs et se rend d'un coup |

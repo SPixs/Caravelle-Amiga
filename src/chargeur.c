@@ -7,6 +7,7 @@
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include "alea.h"
+#include "brotli.h"
 #include "chargeur.h"
 #include "disque.h"
 #include "image.h"
@@ -50,16 +51,36 @@ static ULONG cle_adresse(const struct Chargement *c)
     return h ? h : 1;
 }
 
+/* S170 : le dictionnaire de Brotli ; NULL s'il manque. */
+static UBYTE *mots_lire(void)
+{
+    UBYTE *o = AllocVec(BROTLI_MOTS, MEMF_ANY);
+    BPTR f = o ? Open((CONST_STRPTR)"PROGDIR:Fonts/lisses/Brotli.mots", MODE_OLDFILE) : 0;
+    if (f) {
+        LONG n = Read(f, o, BROTLI_MOTS);
+        Close(f);
+        if (n == (LONG)BROTLI_MOTS) return o;
+    }
+    if (o) FreeVec(o);
+    return NULL;
+}
+
 /* RF87 : le fichier d'une police est arrivé : dépliée, elle remplace celle gardée. */
 static void police_garder(struct Chargement *c, const UBYTE *fichier, ULONG n)
 {
     ULONG t = icone_police_taille(fichier, n);
-    void *travail = t ? AllocVec(ICONE_DEPLIAGE, MEMF_ANY) : NULL;
+    void *travail = t ? AllocVec(icone_police_travail(fichier, n), MEMF_ANY) : NULL;
     if (c->police) FreeVec(c->police);
     c->police = NULL;
     c->police_cle = 0;
     if (travail && t <= CHARGEUR_IMAGE_MAX * 4 && (c->police = AllocVec(t, MEMF_ANY))) {
-        if (icone_police(fichier, n, c->police, t, travail)) {
+        int r = icone_police(fichier, n, c->police, t, NULL, travail);
+        if (r < 0) {                                     /* WOFF 2 : le dictionnaire de son format, lu pour elle */
+            UBYTE *mots = mots_lire();
+            r = mots ? icone_police(fichier, n, c->police, t, mots, travail) : 0;
+            if (mots) FreeVec(mots);
+        }
+        if (r > 0) {
             c->police_octets = t;
             c->police_cle = cle_adresse(c);
         } else {
@@ -107,7 +128,7 @@ static void decoder(struct Chargement *c)
     c->pixels = NULL;
     c->img_code = CHARGEUR_IMAGE_MEMOIRE;
     if (c->icone.point) t = icone_travail(c->img_largeur, c->img_hauteur), transparente = 2;
-    else t = image_travail(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &erreur), transparente = image_transparente(c->donne, c->donne_n);
+    else t = image_travail_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, &erreur), transparente = image_transparente(c->donne, c->donne_n);
     if (!t) {
         c->img_code = erreur ? erreur : JPEG_ABIME;
         return;
@@ -125,7 +146,7 @@ static void decoder(struct Chargement *c)
                 const unsigned char *fond = !deux ? c->img_fond : tour ? blancs : noir;
                 UBYTE *d = tour ? blanc : pixels;
                 if (c->icone.point) c->img_code = icone_dessiner(c->donne, c->donne_n, &c->icone, c->img_largeur, c->img_hauteur, fond, travail, d, (long)rangee) ? 0 : JPEG_ABIME;
-                else c->img_code = image_preparer(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, NULL, travail, t, d, (int)rangee, fond);
+                else c->img_code = image_preparer_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, travail, t, d, (long)rangee, fond);
             }
             if (deux) {
                 image_opacite(pixels, blanc, (long)c->img_largeur * c->img_hauteur, pixels + octets + IMAGE_CLE);

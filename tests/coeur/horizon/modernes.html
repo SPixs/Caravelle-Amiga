@@ -1,0 +1,16 @@
+<!DOCTYPE html><style>
+@property --dy{syntax:"*";inherits:false;initial-value:0}@property --trait{syntax:"*";inherits:false;initial-value:solid}@property --large{syntax:"<length>";inherits:true;initial-value:30px}
+@layer base{*,:before,:after{box-sizing:border-box;border:0 solid;margin:0;padding:0}}
+body{font:16px/20px Arial;width:640px}.t{border-top-style:var(--trait);border-top-width:8px}.m{--dy:-50%;translate:0 var(--dy)}.d{translate:0 var(--dy)}.w{width:var(--large)}
+.f{display:flex}.c{display:flex;flex-direction:column}.max{width:max-content}.plein{width:100%;height:100%}.ligne{display:flex;align-items:center;justify-content:center}
+</style>
+<ul class=f style="gap:4px;align-items:flex-end;list-style:none"><li class=t id=a style="width:32px"></li><li class=t id=b style="width:32px;border-top-width:4px;--trait:none"></li></ul>
+<div class=m id=c style="position:absolute;top:200px;height:60px;width:100px"><div class=d id=d style="height:20px;--large:44px"><div class=w id=e style="height:5px"></div></div></div><div class=w id=f style="height:5px"></div>
+<div style="font-size:14px" id=g><svg id=h width="1em" height="1em"></svg><svg id=i width="1em" height="1.5em" font-size="20"></svg><svg id=j width="12.5" height="10"></svg></div>
+<div class=c id=k style="position:absolute;left:40px;top:300px;width:100%;max-width:480px;gap:16px">
+<div id=l style="height:30px"></div>
+<div class="ligne max" id=m style="height:48px"><span class="ligne plein" id=n style="padding:0 16px"><span id=o style="padding:0 4px">Regarder</span></span></div>
+<div class="ligne" id=p style="height:48px;width:auto"><span class="plein" id=q>Regarder</span></div>
+<div class="ligne max" id=r><span class="ligne plein" id=s style="padding:0 16px">sans hauteur</span></div></div>
+<div class="f" style="position:absolute;top:600px;left:0;width:500px"><div class="ligne max" id=t style="height:40px"><span class="ligne plein" id=u style="padding:0 10px">dans une rangée</span></div></div>
+<div style="position:absolute;top:700px;left:0;width:500px"><div class="ligne max" id=v style="height:40px"><span class="ligne plein" id=w style="padding:0 10px">dans un bloc</span></div></div>

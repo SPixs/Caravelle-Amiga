@@ -78,7 +78,7 @@ struct Boite {
         struct { struct Item *items; struct LigneB *lignes; } f;            /* G_LIGNES */
         struct { const struct Style *groupe; } g;                           /* G_RANGEE */
         struct { struct Colonne *col; int nb; } t;                          /* G_TABLE */
-        struct { const char *src; int nat_l, nat_h; unsigned char manque; } i;   /* G_REMPLACE : son image et sa taille naturelle (pixels), 0 inconnue ; manque : sa place en dépend, 2 : de peu, ses attributs donnent ses proportions */
+        struct { const char *src; int nat_l, nat_h; unsigned char manque, souple; } i;   /* G_REMPLACE : son image et sa taille naturelle (pixels), 0 inconnue ; manque : sa place en dépend, 2 : de peu, ses attributs donnent ses proportions */
     } u;
 };
 struct Colonne { struct Lg l; int mini, maxi, x, lf; };
@@ -113,6 +113,7 @@ struct Disposition {
     int plein;
 };
 
+int attend_defilement(const struct Boite *b);   /* S171 : une section cachée que rien ne viendra montrer */
 /* Construit les boîtes (cascade_styler fait), puis les place dans une fenêtre de vue_l × vue_h pixels. */
 int disposer(struct Disposition *d);
 
@@ -140,7 +141,8 @@ int largeur_dite(const struct Boite *b, struct Lg l, int base);             /* u
 int hauteur_dite(const struct Boite *b, struct Lg l, int base);
 int borner_l(struct Disposition *d, struct Boite *b, int l, int base);      /* min-width et max-width */
 int borner_h(const struct Boite *b, int h, int base);
-int largeur_ajustee(struct Disposition *d, struct Boite *b, int dispo);     /* au contenu, dans la place */
+int largeur_ajustee(struct Disposition *d, struct Boite *b, int dispo);
+int largeur_mot(struct Disposition *d, struct Boite *b, struct Lg l, int base);   /* min-content, max-content, fit-content ; -1 sinon */     /* au contenu, dans la place */
 /* La <legend> d'un <fieldset>, posée sur son bord du haut ; NULL sans. */
 struct Boite *legende_de(const struct Boite *b);
 int remplacee_taille(struct Disposition *d, struct Boite *b, int base_l, int base_h, int *l, int *h);

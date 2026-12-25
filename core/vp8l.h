@@ -40,4 +40,9 @@ int vp8l_decoder(const unsigned char *d, unsigned long n, unsigned long *argb, v
    que l'appelant défait). */
 int vp8l_decoder_brut(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb,
                       void *travail, unsigned long taille);
+
+/* Le même encore, où seul le vert est gardé, sur un octet (S171 : quatre fois moins de mémoire) : vert, largeur × hauteur octets. VP8L_NON_PRIS si les
+   autres composantes ne sont pas constantes ; elles le sont dans l'alpha que fait libwebp. */
+int vp8l_decoder_vert(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned char *vert,
+                      void *travail, unsigned long taille);
 #endif

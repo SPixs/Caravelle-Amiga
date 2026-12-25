@@ -2,7 +2,7 @@
   "format": 1,
   "id": "caravelle",
   "name": "Caravelle",
-  "version": "0.2",
+  "version": "0.2.1",
   "folder": "Caravelle",
   "entry": "Caravelle",
   "start": "workbench",

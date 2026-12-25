@@ -778,6 +778,7 @@ static unsigned long analyser(struct Arbre *a, const unsigned char *o, unsigned 
         if (o[i] != '<' || (i + 1 < n && !(o[i + 1] == '/' || o[i + 1] == '!' || o[i + 1] == '?' || (minus(o[i + 1]) >= 'a' && minus(o[i + 1]) <= 'z')))) {
             for (k = i + 1; k < n && (o[k] != '<' || (k + 1 < n && !(o[k + 1] == '/' || o[k + 1] == '!' || o[k + 1] == '?' ||
                                                                      (minus(o[k + 1]) >= 'a' && minus(o[k + 1]) <= 'z')))); k++) {}
+            if (k + 1 == n && !fin) k = n;               /* un « < » au bout : une balise ou du texte, la suite le dira */
             if (k >= n && !fin) {                        /* pas de coupure dans une entité, un caractère ni un mot */
                 unsigned long c = n;
                 if (n - i < 16384) return i;             /* un texte d'un seul tenant : ses largeurs s'ajoutent sans coupure */
@@ -858,14 +859,14 @@ static unsigned long analyser(struct Arbre *a, const unsigned char *o, unsigned 
             if (m == 3 && meme(nom, 3, "svg") && !autof) {   /* gardé tel qu'écrit, d'un seul tenant */
                 long f = fin_brute(o, n, i, B_SVG);
                 struct Noeud *e;
-                if (f < 0) {
+                if (f < 0 || (unsigned long)f + 6 > n) {   /* « </svg » est là, mais pas encore son « > » (S170) */
                     if (!fin && n - d < 200000UL) return d;
-                    continue;
+                    if (f < 0) continue;
                 }
                 squelette(a, 1);
                 ouvrante(a, o + d, nom, m, at, nb, 1);
                 e = ici(a) ? (de_tableau(ici(a)->balise) ? 0 : ici(a)->dernier) : 0;
-                i = (unsigned long)f + 6;
+                i = (unsigned long)f + 6 < n ? (unsigned long)f + 6 : n;
                 if (e && e->balise == B_SVG) {
                     struct Noeud *t = noeud(a, N_TEXTE, 0);
                     int l = (int)(i - d), z;
@@ -940,6 +941,7 @@ void arbre_lire(struct Arbre *a, const unsigned char *octets, unsigned long n)
     for (i = 0; i < n; i++) a->tampon[a->n_tampon + i] = octets[i];
     if (!a->racine && !a->codage_fixe) devancer_codage(a, a->tampon, tout);
     lu = analyser(a, a->tampon, tout, 0);
+    if (lu > tout) lu = tout;                            /* jamais plus que reçu : le reste serait immense */
     a->n_tampon = tout - lu;
     for (i = 0; i < a->n_tampon; i++) a->tampon[i] = a->tampon[lu + i];
 }

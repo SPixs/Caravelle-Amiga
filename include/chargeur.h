@@ -20,10 +20,11 @@
 #include <exec/tasks.h>
 #include "url.h"
 #include "trame.h"
+#include "echelle.h"
 #include "cookies.h"
 #include "icone.h"
 
-#define CARAVELLE_VERSION "0.2"     /* la même dans app.json */
+#define CARAVELLE_VERSION "0.2.1"   /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
@@ -79,6 +80,7 @@ struct Chargement {
     /* Image (S21), écrits par l'interface : palette (NULL pour une page), taille affichée. */
     struct Palette *palette;
     WORD img_largeur, img_hauteur;
+    struct Partie img_cadre;             /* S170 : la partie de l'image à montrer (echelle.h) ; l nul : entière */
     UBYTE img_fonds;                /* RF81 : la page a des images de fond : une petite image à pixels transparents n'est
                                        que mesurée ; elle est chargée ensuite, sur la couleur de ce qui est derrière */
     UBYTE img_fond[3];              /* la couleur de la page, sous les pixels transparents (PNG, GIF) */

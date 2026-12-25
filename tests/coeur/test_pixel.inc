@@ -93,6 +93,7 @@ static const struct Morceau *piece_de(int police, long *y)
 }
 
 #include "test_horizon.inc"
+#include "test_woff2.inc"
 
 static void essais_contour(void)
 {
@@ -455,6 +456,8 @@ static void essais_s159(void)
     essais_contour();
     essais_polices_lisses();
     essais_svg();
+    essais_woff2();
+    essais_fine();
     essais_icones();
     essais_pseudos();
     essais_pixel();

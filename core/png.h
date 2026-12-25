@@ -10,7 +10,7 @@
 #define PNG_H
 #include "jpeg.h"
 
-#define PNG_LARGEUR_MAX 4096
+#define PNG_LARGEUR_MAX 16384
 #define PNG_ENTRELACE_MAX (768UL * 1024UL)   /* octets RVB d'une image entrelacée gardée entière */
 
 struct PngInfo {

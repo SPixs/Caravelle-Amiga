@@ -984,10 +984,13 @@ static int alpha_decoder(const struct Enveloppe *e, unsigned char *alpha, unsign
         unsigned long *argb = (unsigned long *)zone;
         unsigned long besoin = arrondi(n * sizeof(unsigned long));
         int r;
-        if (besoin > taille) return JPEG_TRAVAIL;
-        r = vp8l_decoder_brut(a + 1, e->n_alph - 1, w, h, argb, zone + besoin, taille - besoin);
+        r = vp8l_decoder_vert(a + 1, e->n_alph - 1, w, h, alpha, zone, taille);
+        if (r == VP8L_NON_PRIS) {                        /* un codeur inconnu : par des pixels entiers, si la place y est */
+            if (besoin > taille) return JPEG_TRAVAIL;
+            r = vp8l_decoder_brut(a + 1, e->n_alph - 1, w, h, argb, zone + besoin, taille - besoin);
+            if (r == VP8L_OK) for (k = 0; k < n; k++) alpha[k] = (unsigned char)((argb[k] >> 8) & 0xFF);
+        }
         if (r != VP8L_OK) return r == VP8L_TRAVAIL ? JPEG_TRAVAIL : r == VP8L_NON_PRIS ? JPEG_NON_PRIS : JPEG_ABIME;
-        for (k = 0; k < n; k++) alpha[k] = (unsigned char)((argb[k] >> 8) & 0xFF);
     } else {
         return JPEG_NON_PRIS;
     }
@@ -1025,8 +1028,7 @@ int webp_info(const unsigned char *o, unsigned long n, struct WebpInfo *info)
     } else {
         info->travail = travail_vp8(e.largeur, e.hauteur) + 2 * arrondi((unsigned long)e.largeur * 3) +
                         arrondi((unsigned long)e.largeur * 4);
-        if (e.alpha) info->travail += arrondi(px) + arrondi(px * sizeof(unsigned long)) +
-                                      vp8l_travail(e.largeur, e.hauteur);
+        if (e.alpha) info->travail += arrondi(px) + vp8l_travail(e.largeur, e.hauteur);
     }
     return JPEG_OK;
 }

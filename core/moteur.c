@@ -139,7 +139,8 @@ int moteur_feuilles_finies(struct Moteur *m)
 static int taille_connue(void *ctx, const char *src, int *l, int *h)   /* disposer.h */
 {
     struct Moteur *m = (struct Moteur *)ctx;
-    return m->taille && m->taille(m->ctx, src, l, h) && *l > 0 && *h > 0;
+    int r = m->taille ? m->taille(m->ctx, src, l, h) : 0;
+    return *l > 0 && *h > 0 ? r : 0;
 }
 
 static int signe_de(void *ctx, unsigned long p) { struct Moteur *m = (struct Moteur *)ctx; return m->d.lisse ? lisse_signe(m->d.lisse, p) : 0; }   /* arbre.h */
@@ -148,15 +149,18 @@ static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la poli
 {
     struct Moteur *m = (struct Moteur *)ctx;
     int k, st;
-    const struct PoliceWeb *w = cascade_police(&m->cascade, s->police, s->gras, s->italique);
+    const struct PoliceWeb *w = cascade_police(&m->cascade, s->police, s->poids, s->italique);
     if (!w) return s->famille;
-    for (k = 0; k < m->nb_polices && m->polices[k].famille != s->police; k++) {}
-    if (k == LISSE_WEBS) return s->famille;
+    st = (w->gras ? 1 : 0) | (w->italique ? 2 : 0);
+    for (k = 0; k < m->nb_polices && (m->polices[k].famille != s->police || (m->polices[k].etat[st] != POLICE_RIEN && m->polices[k].src[st] != w->src)); k++) {}
+    if (k == LISSE_WEBS) {                               /* S171 : un troisième poids de la même famille, sans place : celui qui y est */
+        for (k = 0; k < LISSE_WEBS && m->polices[k].famille != s->police; k++) {}
+        if (k == LISSE_WEBS) return s->famille;
+    }
     if (k == m->nb_polices) {
         m->polices[k].famille = s->police;
         m->nb_polices++;
     }
-    st = (w->gras ? 1 : 0) | (w->italique ? 2 : 0);
     if (m->polices[k].etat[st] == POLICE_LA) return LISSE_WEB + k;
     if (m->polices[k].etat[st] == POLICE_RIEN) m->polices[k].src[st] = w->src, m->polices[k].etat[st] = POLICE_VOULUE;
     return s->famille;
@@ -167,8 +171,23 @@ void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned c
     m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n) ? POLICE_LA : POLICE_ECHEC;
 }
 
-static unsigned posee(struct ImageMoteur *i, unsigned lien, int y)
+int moteur_image_loin(const struct ImageMoteur *i, int y0, int y1)
 {
+    const struct PlaceImage *p;
+    int d = AFFICHE_JAMAIS, h = i->ip.hauteur;
+    for (p = i->places; p && d; p = p->suivante) {
+        int e = p->y + h > y0 && p->y < y1 ? 0 : p->y >= y1 ? p->y - y1 + 1 : y0 - p->y - h + 1;
+        if (e < d) d = e;
+    }
+    return d;
+}
+
+static unsigned posee(struct Moteur *m, struct ImageMoteur *i, unsigned lien, int y)
+{
+    if (y != AFFICHE_JAMAIS) {
+        struct PlaceImage *p = (struct PlaceImage *)reserve_grand(&m->liste, sizeof(*p));
+        if (p) p->y = y, p->suivante = i->places, i->places = p;
+    }
     if (!i->ip.lignes || y < i->y) i->y = y;
     i->ip.lignes = 1;
     i->ip.lien = (unsigned short)lien;
@@ -181,19 +200,20 @@ static unsigned image_proche(void *ctx, const char *src, int *l, int *h, unsigne
     struct ImageMoteur *i;
     for (i = m->par_src[melange(src) & 255]; i; i = i->homonyme) {
         int dl = i->ip.largeur - *l, dh = i->ip.hauteur - *h;
-        if (dl < -1 || dl > 1 || dh < -1 || dh > 1 || i->fond != fond || !egales(i->ip.src, src)) continue;
+        if (dl < -1 || dl > 1 || dh < -1 || dh > 1 || i->fond != fond || !PARTIE_ENTIERE(&i->cadre, i->ip.largeur, i->ip.hauteur) || !egales(i->ip.src, src)) continue;
         *l = i->ip.largeur;
         *h = i->ip.hauteur;
-        return posee(i, lien, y);
+        return posee(m, i, lien, y);
     }
     return 0;
 }
 
-static unsigned image_posee(void *ctx, const char *src, int l, int h, unsigned fond, unsigned lien, int y)   /* affiche.h */
+static unsigned image_posee(void *ctx, const char *src, int l, int h, const struct Partie *k0, unsigned fond, unsigned lien, int y)   /* affiche.h */
 {
     struct Moteur *m = (struct Moteur *)ctx;
     unsigned a = melange(src) & 255;
     struct ImageMoteur *i;
+    struct Partie c;
     if (l <= 0) {                                        /* sa taille manque */
         struct TailleVoulue *t, **q;
         for (q = &m->tailles; (t = *q) != 0; q = &t->suivante)
@@ -218,7 +238,11 @@ static unsigned image_posee(void *ctx, const char *src, int l, int h, unsigned f
     }
     if (l > 8000) l = 8000;
     if (h > 8000) h = 8000;
-    for (i = m->par_src[a]; i; i = i->homonyme) if (i->ip.largeur == l && i->ip.hauteur == h && i->fond == fond && egales(i->ip.src, src)) break;
+    c.l = k0 ? k0->l : l * 64;
+    c.h = k0 ? k0->h : h * 64;
+    c.x = k0 ? k0->x : 0;
+    c.y = k0 ? k0->y : 0;
+    for (i = m->par_src[a]; i; i = i->homonyme) if (i->ip.largeur == l && i->ip.hauteur == h && i->fond == fond && i->cadre.l == c.l && i->cadre.h == c.h && i->cadre.x == c.x && i->cadre.y == c.y && egales(i->ip.src, src)) break;
     if (!i) {
         if (m->nb_images + 1 >= m->places_images) {
             unsigned n = m->places_images ? m->places_images * 2 : 64, k;
@@ -235,15 +259,17 @@ static unsigned image_posee(void *ctx, const char *src, int l, int h, unsigned f
         i->ip.largeur = (short)l;
         i->ip.hauteur = (short)h;
         i->ip.lignes = 0;
+        i->places = 0;
         i->ip.fond = i->ip.sur = 0;
         i->fond = fond;
+        i->cadre = c;
         i->fichier = 0;
         i->numero = ++m->nb_images;
         i->homonyme = m->par_src[a];
         m->par_src[a] = i;
         m->images[i->numero] = i;
     }
-    return posee(i, lien, y);
+    return posee(m, i, lien, y);
 }
 
 /* --- les champs --- */
@@ -489,11 +515,18 @@ void moteur_terminer(struct Moteur *m)
     m->finie = 1;
 }
 
+static void liste_vider(struct Moteur *m)                /* et les places des images, qui y étaient */
+{
+    unsigned k;
+    reserve_vider(&m->liste);
+    for (k = 1; k <= m->nb_images; k++) m->images[k]->places = 0;
+}
+
 int moteur_lister(struct Moteur *m)
 {
     unsigned k;
     if (!m->d.racine) return 0;
-    reserve_vider(&m->liste);
+    liste_vider(m);
     for (k = 1; k <= m->nb_images; k++) m->images[k]->ip.lignes = 0;
     m->d.r = &m->liste;
     affiche_faire(&m->affiche, &m->d, &m->liste);
@@ -516,7 +549,7 @@ int moteur_disposer(struct Moteur *m)
     }
     if (m->instant) m->instant(m->ctx, 1);
     reserve_vider(&m->boites);
-    reserve_vider(&m->liste);
+    liste_vider(m);
     m->pret = 0;
     for (k = 0; k < (unsigned)m->page->nb_champs; k++) m->page->champs[k].lien = 0;
     for (n = m->arbre.racine; n;) {                      /* les champs, cachés compris, dans l'ordre du document */
@@ -537,7 +570,7 @@ int moteur_disposer(struct Moteur *m)
 void moteur_fermer(struct Moteur *m)
 {
     arbre_fermer(&m->arbre);
-    reserve_vider(&m->liste);
+    liste_vider(m);
     reserve_vider(&m->boites);
     reserve_vider(&m->doc);
     m->pret = 0;

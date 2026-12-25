@@ -38,6 +38,8 @@ const struct CacheImage *cache_trouver(struct Cache *c, const char *adresse, int
    l'entrée, ou NULL si elle n'a pas pu être allouée (les pixels sont alors rendus). */
 const struct CacheImage *cache_ajouter(struct Cache *c, const char *adresse, int largeur, int hauteur,
                                        unsigned char *pixels, unsigned long octets);
+/* Oublie l'image qui a ces pixels, même de la page affichée : l'appelant ne les dessine plus. */
+void cache_retirer(struct Cache *c, const unsigned char *pixels);
 /* La page affichée change : ses images ne sont plus protégées ; le cache revient dans son budget. */
 void cache_nouvelle_page(struct Cache *c);
 /* Rend tout. */

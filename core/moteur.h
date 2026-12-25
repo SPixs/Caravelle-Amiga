@@ -20,11 +20,14 @@ struct FeuilleMoteur {
     unsigned char etat, importee;
 };
 
+struct PlaceImage { struct PlaceImage *suivante; int y; };
 struct ImageMoteur {
     struct ImagePage ip;             /* ce que l'interface en lit ; ip.lignes : elle est dans la dernière mise en page */
     struct ImageMoteur *homonyme;
     unsigned numero, fond;           /* fond : RVB derrière elle */
+    struct Partie cadre;              /* la partie de l'image qui s'y voit (echelle.h) */
     int y;                           /* AFFICHE_JAMAIS : aucun point ne s'en voit, elle n'est pas à charger */
+    struct PlaceImage *places;       /* toutes ses places dans la page, dans la réserve de la liste */
     void *fichier;                   /* à l'appelant */
 };
 struct TailleVoulue { struct TailleVoulue *suivante; const char *src; int y; unsigned char demandee, place, liste; int ratio; void *fichier; };
@@ -60,6 +63,8 @@ struct Moteur {
     void (*instant)(void *ctx, int etape);   /* pour les essais : 1 les styles sont faits, 2 les boîtes, 3 la liste ; NULL sans */
 };
 
+/* La distance de l'image à la fenêtre [y0, y1[ de la page, à la plus proche de ses places : 0 si elle s'y voit (S170). */
+int moteur_image_loin(const struct ImageMoteur *i, int y0, int y1);
 void moteur_ouvrir(struct Moteur *m, struct Page *p, struct Lisse *l, int vue_l, int vue_h, Allouer allouer, Liberer liberer, void *ctx, unsigned long budget);
 void moteur_lire(struct Moteur *m, const unsigned char *octets, unsigned long n);
 void moteur_terminer(struct Moteur *m);

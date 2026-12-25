@@ -3175,6 +3175,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
             vue_barres_suivre(&n->vue, n->page);
             barre_bouge = 0;
         }
+        if (!quitter && n->page->moteur && n->res && n->dispositions && n->res->y0 != n->vue.defilement) horizon_avancer(n);   /* S170 : défiler demande les images qui viennent, même page finie */
         vue_outils(&n->vue, n->nb_histoire > 0, n->nb_suivantes > 0, n->en_cours);   /* redessinés s'ils changent */
     }
 }

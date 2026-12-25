@@ -5,6 +5,7 @@
 #include "lisse.h"
 #include "proprietes.inc"
 
+static void *prendre(struct Cascade *c, unsigned long n);
 #include "css_valeurs.inc"
 
 static void *prendre(struct Cascade *c, unsigned long n)
@@ -204,6 +205,34 @@ static int condition_supports(struct Cascade *c, const char *t, int n)
     return 1;
 }
 
+static const char *adresse_de(struct Cascade *c, const char *base, const char *t, int n);
+
+/* S171 : les images d'un fond à plusieurs couches, leurs adresses faites, séparées par \1. */
+static const char *adresses_de(struct Cascade *c, const char *base, const char *t, int n)
+{
+    int i = couche_fin(t, n, 0), k = 0, places, j;
+    char *b, *q;
+    if (i >= n) return adresse_de(c, base, t, n);
+    if (!(b = (char *)prendre(c, (unsigned long)(places = n + 1200) + 1))) return 0;
+    for (i = 0; i < n; i = j + 1) {
+        const char *u = t + i, *a;
+        int m = (j = couche_fin(t, n, i)) - i;
+        rogner(&u, &m);
+        if (!(a = m > 0 ? adresse_de(c, base, u, m) : 0)) a = "none";
+        for (m = 0; a[m]; m++) {}
+        if (k + m + 2 > places) {
+            if (!(q = (char *)prendre(c, (unsigned long)(places = k + m + n + 1200) + 1))) return 0;
+            copier(q, b, (unsigned long)k);
+            b = q;
+        }
+        if (k) b[k++] = 1;
+        copier(b + k, a, (unsigned long)m);
+        k += m;
+    }
+    b[k] = 0;
+    return arbre_interner(c->arbre, b, k);
+}
+
 /* url("…") en adresse, à partir de celle de la feuille ; un dégradé reste tel quel. */
 static const char *adresse_de(struct Cascade *c, const char *base, const char *t, int n)
 {
@@ -275,9 +304,11 @@ static void face(struct Cascade *c, const struct Feuille *f, const char *t, int 
 {
     struct PoliceWeb p;
     int i = 0, latin = 1;
+    p.icones = 0;
     p.famille = 0;
     p.src = 0;
     p.gras = p.italique = 0;
+    p.poids = p.poids_max = 40;
     while (i < n) {
         int d, m, v, w, q = 0;
         const char *vt;
@@ -298,24 +329,33 @@ static void face(struct Cascade *c, const struct Feuille *f, const char *t, int 
             p.famille = empreinte_min(vt, w);
         } else if (est(t + d, m, "font-weight")) {
             long long g;
-            p.gras = (unsigned char)(est(vt, w, "bold") || (nombre(vt, w, &g) && g >= 600000000LL));
+            int a = nombre(vt, w, &g);
+            if (est(vt, w, "bold")) p.poids = p.poids_max = 70;
+            else if (a && g >= 1000000LL && g <= 1000000000LL) {
+                p.poids = p.poids_max = (unsigned char)(g / 10000000);
+                while (a < w && blanc((unsigned char)vt[a])) a++;
+                if (a < w && nombre(vt + a, w - a, &g) && g <= 1000000000LL && g / 10000000 > p.poids) p.poids_max = (unsigned char)(g / 10000000);   /* « 100 900 » */
+            }
+            p.gras = p.poids >= 60;
         } else if (est(t + d, m, "font-style")) {
             p.italique = (unsigned char)(est(vt, w, "italic") || debute(vt, w, "oblique"));
         } else if (est(t + d, m, "unicode-range")) {     /* U+20-7E, U+400-45F… : celle des lettres ordinaires seulement */
             int a = 0;
             latin = 0;
+            p.icones = 1;
             while (a < w) {
                 unsigned long x0 = 0, x1 = 0;
                 while (a < w && vt[a] != '+') a++;
                 for (a++; a < w && (hexa((unsigned char)vt[a]) >= 0 || vt[a] == '?'); a++) x0 = x0 * 16 + (vt[a] == '?' ? 0UL : (unsigned long)hexa((unsigned char)vt[a]));
                 x1 = x0;
                 if (a < w && vt[a] == '-') for (x1 = 0, a++; a < w && hexa((unsigned char)vt[a]) >= 0; a++) x1 = x1 * 16 + (unsigned long)hexa((unsigned char)vt[a]);
-                if ((x0 <= 0x61 && x1 >= 0x61) || (x0 >= 0xE000 && x0 < 0xF900)) latin = 1;   /* ou des icônes */
+                if (x0 <= 0x61 && x1 >= 0x61) latin = 1, p.icones = 0;
+                if (x0 >= 0xE000 && x0 < 0xF900) latin = 1;   /* des icônes : cette famille n'a peut-être que ce fichier */
             }
         } else if (est(t + d, m, "src")) {
-            int a = 0, e;
-            while (a < w && !p.src) {                    /* la première source que l'on sait lire : woff, truetype */
-                int x, bon = 0, autre = 0, un;
+            int a = 0, e, bon2 = 0;
+            while (a < w && (!p.src || bon2)) {          /* la première source que l'on sait lire : woff, truetype ; faute d'elles, woff2, plus longue à déplier */
+                int x, bon = 0, deux = 0, autre = 0, un;
                 const char *u = vt + a;
                 for (e = a, q = 0; e < w && (vt[e] != ',' || q); e++) {
                     if (vt[e] == '(') q++;
@@ -324,11 +364,12 @@ static void face(struct Cascade *c, const struct Feuille *f, const char *t, int 
                 un = e - a;
                 rogner(&u, &un);
                 for (x = 0; x < un; x++) {
-                    if (debute(u + x, un - x, "woff2") || debute(u + x, un - x, "embedded-opentype") || debute(u + x, un - x, ".eot") || debute(u + x, un - x, "\"svg")) autre = 1;
+                    if (debute(u + x, un - x, "woff2")) deux = 1;
+                    else if (debute(u + x, un - x, "embedded-opentype") || debute(u + x, un - x, ".eot") || debute(u + x, un - x, "\"svg")) autre = 1;
                     else if (debute(u + x, un - x, "\"woff\"") || debute(u + x, un - x, "'woff'") || debute(u + x, un - x, "truetype") ||
                              debute(u + x, un - x, ".woff") || debute(u + x, un - x, ".ttf")) bon = 1;
                 }
-                if (bon && !autre && debute(u, un, "url(")) p.src = adresse_de(c, f->adresse, u, parenthese(u, un, 4) + 1);
+                if (((bon && !deux) || (deux && !p.src)) && !autre && debute(u, un, "url(")) p.src = adresse_de(c, f->adresse, u, parenthese(u, un, 4) + 1), bon2 = deux;
                 a = e + 1;
             }
         }
@@ -336,13 +377,23 @@ static void face(struct Cascade *c, const struct Feuille *f, const char *t, int 
     if (p.famille && p.src && latin && c->nb_polices < CASCADE_POLICES) c->polices[c->nb_polices++] = p;
 }
 
-const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int gras, int italique)
+/* L'écart d'une police de poids [a, b] à celui qui est voulu, dans l'ordre de CSS : de 400 à 500, vers 500 d'abord ; plus maigre, vers le
+   maigre d'abord ; plus gras, vers le gras. */
+static int ecart_poids(int a, int b, int v)
+{
+    if (v >= a && v <= b) return 0;
+    if (v >= 40 && v <= 50) return a > v && a <= 50 ? a - v : b < v ? 100 + v - b : 200 + a - v;
+    if (v < 40) return b < v ? v - b : 100 + a - v;
+    return a > v ? a - v : 100 + v - b;
+}
+
+const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int poids, int italique)
 {
     const struct PoliceWeb *p = 0;
     int k, note = -1;
     for (k = 0; k < c->nb_polices; k++)
         if (c->polices[k].famille == famille) {          /* le penché d'abord, puis la graisse */
-            int m = (c->polices[k].italique == (italique != 0)) * 2 + (c->polices[k].gras == (gras != 0));
+            int m = (c->polices[k].italique == (italique != 0)) * 1000 + 500 + !c->polices[k].icones * 4000 - ecart_poids(c->polices[k].poids, c->polices[k].poids_max, poids);
             if (m > note) note = m, p = &c->polices[k];
         }
     return p;
@@ -369,6 +420,37 @@ static void animation(struct Cascade *c, const char *nom, int m, const char *t, 
     a->fin = b;
     a->suivant = c->animations;
     c->animations = a;
+}
+
+/* @property --nom { inherits: false; initial-value: … } */
+static void declarer(struct Cascade *c, const char *nom, int m, const char *t, int n)
+{
+    struct Declaree *p;
+    int i = 0;
+    rogner(&nom, &m);
+    if (m < 3 || nom[0] != '-' || !(p = (struct Declaree *)prendre(c, sizeof(*p)))) return;
+    p->nom = empreinte(nom, m);
+    p->t = 0;
+    p->n = 0;
+    p->herite = 1;
+    while (i < n) {
+        const char *q = t + i, *v;
+        int a, b;
+        for (a = 0; i < n && t[i] != ':'; i++) a++;
+        v = t + ++i;
+        for (b = 0; i < n && t[i] != ';'; i++) {
+            if (t[i] == '"') for (i++, b++; i < n && t[i] != '"'; i++) b++;
+            b++;
+        }
+        if (i > n) break;
+        i++;
+        rogner(&q, &a);
+        rogner(&v, &b);
+        if (est(q, a, "inherits")) p->herite = !est(v, b, "false");
+        else if (est(q, a, "initial-value")) p->t = v, p->n = b;
+    }
+    p->suivante = c->declarees[p->nom % 64];             /* la dernière dite est trouvée d'abord */
+    c->declarees[p->nom % 64] = p;
 }
 
 static void lire_regles(const struct Feuille *f, int i, int n, int prof)
@@ -429,6 +511,7 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
             m = corps - 1 - e;
             if (est(t + d, e - d, "@font-face")) face(c, f, t + corps, fin - corps);
             if (est(t + d, e - d, "@keyframes") || est(t + d, e - d, "@-webkit-keyframes")) animation(c, q, m, t + corps, fin - corps);
+            if (est(t + d, e - d, "@property")) declarer(c, q, m, t + corps, fin - corps);
             if (prof >= 12) continue;
             if (est(t + d, e - d, "@media")) {
                 if (css_media(q, m, c->vue_l)) lire_regles(f, corps, fin, prof + 1);
@@ -452,7 +535,12 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
             c->ordre++;
             c->nb_regles++;
             for (k = 0; k < b->nb; k++)                  /* les images de fond : relatives à cette feuille ; a = -1, l'adresse est faite */
-                if ((b->d[k].prop == P_BACKGROUND_IMAGE || b->d[k].prop == P_MASK_IMAGE) && b->d[k].genre == V_TEXTE) b->d[k].t = adresse_de(c, f->adresse, b->d[k].t, b->d[k].a), b->d[k].a = -1;
+                if ((b->d[k].prop == P_BACKGROUND_IMAGE || b->d[k].prop == P_MASK_IMAGE) && b->d[k].genre == V_TEXTE) {
+                    int liste = b->d[k].prop == P_BACKGROUND_IMAGE && couche_fin(b->d[k].t, b->d[k].a, 0) < b->d[k].a;
+                    b->d[k].t = liste ? adresses_de(c, f->adresse, b->d[k].t, b->d[k].a) : adresse_de(c, f->adresse, b->d[k].t, b->d[k].a);
+                    b->d[k].a = -1;
+                    b->d[k].b = liste;
+                }
             for (; s; s = (struct Selecteur *)s->suivant) if (!s->jamais && s->pseudo < 3) ranger(c, s, b, f->couche < 0 ? 255 : f->couche);
         }
     }
@@ -546,10 +634,10 @@ void cascade_imports(const char *t, unsigned long n0, void (*import)(void *, con
 
 #define COURANTE 0xFF000000U                             /* une couleur à prendre à color, à la fin */
 static const struct Style initial = {
-    .corps = 16 * PX, .corps_fin = 16 * FIN, .couleur_a = 255, .genre_interligne = IL_NORMAL, .famille = LISSE_SERIF, .marque = M_DISQUE, .taille_cle = 4, .affiche = D_EN_LIGNE,
+    .corps = 16 * PX, .corps_fin = 16 * FIN, .couleur_a = 255, .genre_interligne = IL_NORMAL, .famille = LISSE_SERIF, .marque = M_DISQUE, .taille_cle = 4, .poids = 40, .affiche = D_EN_LIGNE,
     .cote = {{LG_AUTO, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}}, .l = {LG_AUTO, 0}, .h = {LG_AUTO, 0}, .l_min = {LG_AUTO, 0}, .h_min = {LG_AUTO, 0},
     .l_max = {LG_AUCUNE, 0}, .h_max = {LG_AUCUNE, 0}, .bord = {3 * PX, 3 * PX, 3 * PX, 3 * PX}, .opacite = 255,
-    .f = {{0, {0, 0}, {0, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}, 3, 0}, {0, {0, 0}, {0, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}, 3, 0}}, .aligne_soi = A_AUTO, .justifie_soi = A_AUTO, .retrecit = 1000, .base = {LG_AUTO, 0}, .z_auto = 1,
+    .f = {{0, {0, 0}, {0, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}, 3, 0}, {0, {0, 0}, {0, 0}, {LG_AUTO, 0}, {LG_AUTO, 0}, 3, 0}}, .cadrage = {{0, LG_UN / 2}, {0, LG_UN / 2}}, .aligne_soi = A_AUTO, .justifie_soi = A_AUTO, .retrecit = 1000, .base = {LG_AUTO, 0}, .z_auto = 1,
     .couleur_deco = COURANTE, .bord_c = {COURANTE, COURANTE, COURANTE, COURANTE}, .bord_a = {255, 255, 255, 255}
 };
 
@@ -575,17 +663,19 @@ static const struct { unsigned short o, n; } champs[P_LONGUES] = {
     CH(P_COLUMN_GAP, ecart_c), CH(P_GRID_TEMPLATE_COLUMNS, colonnes), CH(P_GRID_TEMPLATE_ROWS, rangees), CH(P_GRID_TEMPLATE_AREAS, zones),
     CH(P_GRID_AUTO_COLUMNS, colonnes_auto), CH(P_GRID_AUTO_ROWS, rangees_auto), CH(P_GRID_AUTO_FLOW, flux_colonne), CH(P_GRID_COLUMN_START, place[0]),
     CH(P_GRID_COLUMN_END, place[1]), CH(P_GRID_ROW_START, place[2]), CH(P_GRID_ROW_END, place[3]), CH(P_BORDER_COLLAPSE, fusion), CH(P_BORDER_SPACING, bords_x),
-    CH(P_TABLE_LAYOUT, tableau_fixe), CH(P_CONTENT, contenu), CH(P_TRANSFORM, tx), CH(P_TRANSLATE, tx), CH(P_OBJECT_FIT, ajuste), CH(P_ASPECT_RATIO, ratio_l),
+    CH(P_TABLE_LAYOUT, tableau_fixe), CH(P_CONTENT, contenu), CH(P_TRANSFORM, tx), CH(P_TRANSLATE, tx), CH(P_SCALE, nul), CH(P_OBJECT_FIT, ajuste), CH(P_ASPECT_RATIO, ratio_l),
     CH(P_TEXT_OVERFLOW, points), CH(P_WEBKIT_LINE_CLAMP, lignes_max), CH(P_CLIP, rogne), CH(P_CLIP_PATH, rogne), CH(P_OVERFLOW_WRAP, coupe), CH(P_BREAK_INSIDE, entier), CH(P_APPEARANCE, sans_apparence),
     CH(P_MASK_IMAGE, f[1].image), CH(P_MASK_REPEAT, f[1].repete), CH(P_MASK_POSITION_X, f[1].x), CH(P_MASK_POSITION_Y, f[1].y), CH(P_MASK_SIZE, f[1].taille),
     CH(P_FILL, remplit), CH(P_CAPTION_SIDE, legende_bas), CH(P_COUNTER_RESET, remet), CH(P_COUNTER_INCREMENT, compte), CH(P_COLUMN_COUNT, colonnes_nb), CH(P_COLUMN_WIDTH, colonnes_l),
-    CH(P_ANIMATION_NAME, anime), CH(P_ANIMATION_FILL_MODE, anime_garde)
+    CH(P_BOX_SHADOW, ombres), CH(P_OBJECT_POSITION_X, cadrage[0]), CH(P_OBJECT_POSITION_Y, cadrage[1]), CH(P_ANIMATION_NAME, anime), CH(P_ANIMATION_FILL_MODE, anime_garde),
+    CH(P_C_POSITION, suite[2]), CH(P_C_REPEAT, suite[3]), CH(P_BACKGROUND_CLIP, fond_lettres), CH(P_WEBKIT_TEXT_FILL_COLOR, encre),
+    CH(P_TEXT_SHADOW, ombres_texte), CH(P_FILTER, filtre)
 };
 
 static int herite(int p)
 {
     return p == P_COLOR || (p >= P_FONT_SIZE && p <= P_TEXT_TRANSFORM) || p == P_WHITE_SPACE || p == P_LIST_STYLE_TYPE || p == P_LIST_STYLE_POSITION || p == P_VISIBILITY ||
-           p == P_BORDER_COLLAPSE || p == P_BORDER_SPACING || p == P_OVERFLOW_WRAP || p == P_CAPTION_SIDE || p == P_FILL;
+           p == P_BORDER_COLLAPSE || p == P_BORDER_SPACING || p == P_OVERFLOW_WRAP || p == P_CAPTION_SIDE || p == P_FILL || p == P_TEXT_SHADOW || p == P_WEBKIT_TEXT_FILL_COLOR;
 }
 
 struct Application {
@@ -634,7 +724,10 @@ static int substituer(struct Cascade *c, const struct Vars *v, const char *t, in
 static const char *variable(struct Cascade *c, const struct Vars *v, unsigned nom, int *n, int prof)
 {
     struct Var *x;
-    for (; v; v = v->parent) {
+    const struct Declaree *p;
+    for (p = c->declarees[nom % 64]; p && p->nom != nom; p = p->suivante) {}
+    if (p && !p->herite && v == c->heritees) v = 0;      /* le parent la dit, pas l'élément */
+    for (; v; v = p && !p->herite ? 0 : v->parent) {
         for (x = v->alveoles ? v->alveoles[nom % 64] : v->liste; x && x->nom != nom; x = x->suivante) {}
         if (!x) continue;
         if (x->etat == 1) return 0;                      /* elle se cite elle-même */
@@ -643,18 +736,23 @@ static const char *variable(struct Cascade *c, const struct Vars *v, unsigned no
             for (i = 0; i + 4 <= x->n && !debute(x->t + i, x->n - i, "var("); i++) {}
             if (i + 4 <= x->n) {
                 char b[1024];
+                const struct Vars *h = c->heritees;
                 x->etat = 1;
+                c->heritees = 0;
                 r = substituer(c, v, x->t, x->n, b, (int)sizeof(b), prof + 1);
+                c->heritees = h;
                 if (r < 0) x->n = -1;
                 else x->t = arbre_interner(c->arbre, b, r), x->n = r;
             }
             x->etat = 2;
         }
-        if (x->n < 0 || (x->n == 7 && est(x->t, 7, "initial"))) return 0;
+        if (x->n < 0 || (x->n == 7 && est(x->t, 7, "initial"))) break;
         *n = x->n;
         return x->t;
     }
-    return 0;
+    if (!p || !p->t) return 0;
+    *n = p->n;
+    return p->t;
 }
 
 static struct Lg lg_decl(const struct Application *a, const struct Decl *d, int corps)
@@ -856,6 +954,50 @@ static const struct Zones *lire_zones(struct Cascade *c, const char *t, int n)
     return z;
 }
 
+/* box-shadow : « [inset] x y [flou] [étendue] [couleur], … » ; celles qui ne se voient pas sont laissées. */
+#define OMBRES 6
+static const struct Ombres *lire_ombres(struct Application *a, const char *t, int n, int texte)   /* texte : une ombre juste dessous peut être la seule chose vue */
+{
+    struct Cascade *c = a->l.c;
+    const struct Ombres *p;
+    struct Ombres *z;
+    struct Ombre f[OMBRES];
+    const char *cle;
+    int i = 0, nb = 0, k, d, m;
+    if (est(t, n, "none")) return 0;
+    cle = arbre_interner(c->arbre, t, n);
+    for (p = c->ombres; p; p = p->suivantes) if (p->texte == cle && p->corps == a->s->corps && p->couleur == a->s->couleur && p->pour_texte == texte) return p->nb ? p : 0;
+    while (i < n && nb < OMBRES) {
+        struct Ombre *o = &f[nb];
+        struct Lg v;
+        int longueurs = 0, courante = 1;
+        o->x = o->y = o->flou = o->etendue = 0;
+        o->dedans = 0;
+        while ((m = morceau(t, n, &i, &d)) > 0 && t[d] != ',') {
+            int al;
+            unsigned rvb;
+            if (est(t + d, m, "inset")) o->dedans = 1;
+            else if (longueurs < 4 && longueur(&a->x, t + d, m, &v) && !LG_SPECIALE(v)) {
+                *(longueurs == 0 ? &o->x : longueurs == 1 ? &o->y : longueurs == 2 ? &o->flou : &o->etendue) = v.px;
+                longueurs++;
+            } else if (!est(t + d, m, "currentcolor") && cascade_couleur(t + d, m, &rvb, &al)) o->c = rvb, o->a = (unsigned char)al, courante = 0;
+        }
+        if (courante) o->c = a->s->couleur, o->a = a->s->couleur_a;
+        if (longueurs >= 2 && o->a && (texte || o->x || o->y || o->flou > 0 || o->etendue)) nb++;
+        if (m <= 0) break;
+    }
+    if (!(z = (struct Ombres *)prendre(c, sizeof(*z) + (unsigned long)nb * sizeof(f[0])))) return 0;
+    z->texte = cle;
+    z->corps = a->s->corps;
+    z->couleur = a->s->couleur;
+    z->pour_texte = texte;
+    z->nb = nb;
+    for (k = 0; k < nb; k++) z->o[k] = f[k];
+    z->suivantes = c->ombres;
+    c->ombres = z;
+    return nb ? z : 0;
+}
+
 static const struct Comptes *lire_comptes(struct Cascade *c, const char *t, int n, int defaut)   /* counter-reset, counter-increment */
 {
     struct Comptes *q;
@@ -998,9 +1140,10 @@ static void deplacer(struct Application *a, const char *t, int n, int seul)
     s->tx.px = s->tx.pc = s->ty.px = s->ty.pc = 0;
     s->transforme = (unsigned char)!est(t, n, "none");
     if (!seul) {
+        s->nul &= 2;
         while (e < n && !debute(t + e, n - e, "translate")) e++;
         if (e >= n) {
-            for (e = 0; e < n; e++) if (debute(t + e, n - e, "scale(0)") || debute(t + e, n - e, "scale(0,")) s->rogne = 1;
+            for (e = 0; e < n; e++) if (debute(t + e, n - e, "scale(0)") || debute(t + e, n - e, "scale(0,")) s->nul |= 1;
             return;
         }
         k = minus(t[e + 9]) == 'x' ? 1 : minus(t[e + 9]) == 'y' ? 2 : 0;
@@ -1038,6 +1181,84 @@ static int rogne_tout(const char *t, int n)              /* rect(0 0 0 0), inset
     return 1;
 }
 
+static void taille_fond(struct Application *a, const char *t, int n, struct FondStyle *f)   /* background-size, d'une couche */
+{
+    int k = 0, q, e;
+    rogner(&t, &n);
+    if (est(t, n, "cover")) f->taille = FT_COUVRE;
+    else if (est(t, n, "contain")) f->taille = FT_CONTIENT;
+    else {
+        f->taille = FT_LG;
+        f->l.px = f->h.px = LG_AUTO;
+        f->l.pc = f->h.pc = 0;
+        if ((q = morceau(t, n, &k, &e)) > 0) longueur(&a->x, t + e, q, &f->l);
+        if ((q = morceau(t, n, &k, &e)) > 0) longueur(&a->x, t + e, q, &f->h);
+        if (LG_SPECIALE(f->l) && LG_SPECIALE(f->h)) f->taille = FT_AUTO;
+    }
+}
+
+struct Placement { struct Decl d[2]; };
+static void garder_place(struct Lecture *l, const struct Decl *d)
+{
+    struct Placement *p = (struct Placement *)l->ctx;
+    if (d->prop == P_BACKGROUND_POSITION_X || d->prop == P_BACKGROUND_POSITION_Y) p->d[d->prop == P_BACKGROUND_POSITION_Y] = *d;
+}
+
+/* La couche i d'une liste, dont les valeurs reviennent au début quand elle est plus courte que celle des images. */
+static int couche_de(const char *t, int i, const char **u)
+{
+    int n = 0, nb = 1, d, f;
+    while (t[n]) n++;
+    for (f = couche_fin(t, n, 0); f < n; f = couche_fin(t, n, f + 1)) nb++;
+    for (i %= nb, d = 0; i; i--) d = couche_fin(t, n, d) + 1;
+    *u = t + d;
+    return couche_fin(t, n, d) - d;
+}
+
+#define FONDS 8
+static const struct Fonds *lire_fonds(struct Application *a, const struct Style *s)
+{
+    struct Cascade *c = a->l.c;
+    const struct Fonds *p;
+    struct Fonds *z;
+    const char *t = s->suite[0], *u;
+    int nb = 0, i, k, n;
+    for (p = c->fonds; p; p = p->suivants)
+        if (p->corps == s->corps && p->textes[0] == t && p->textes[1] == s->suite[1] && p->textes[2] == s->suite[2] && p->textes[3] == s->suite[3]) return p;
+    for (i = 0; t[i]; i++) if (t[i] == 1) nb++;
+    if (nb > FONDS) nb = FONDS;
+    if (!nb || !(z = (struct Fonds *)prendre(c, sizeof(*z) + (unsigned long)nb * sizeof(z->f[0])))) return 0;
+    for (k = 0; k < 4; k++) z->textes[k] = s->suite[k];
+    z->corps = s->corps;
+    z->nb = nb;
+    for (i = 0; i < nb; i++) {
+        struct FondStyle *f = &z->f[i];
+        while (*t != 1) t++;
+        for (n = 0, t++; t[n] && t[n] != 1; n++) {}
+        *f = s->f[0];                                    /* une valeur seule vaut pour toutes */
+        f->image = est(t, n, "none") ? 0 : arbre_interner(c->arbre, t, n);
+        if (s->suite[1]) k = couche_de(s->suite[1], i + 1, &u), taille_fond(a, u, k, f);
+        if (s->suite[3]) k = couche_de(s->suite[3], i + 1, &u), k = repete_de(u, k), f->repete = (unsigned char)(k < 0 ? 3 : k);
+        if (s->suite[2]) {
+            struct Placement pl;
+            struct Lecture l = a->l;
+            const char *m[4];
+            int q[4], e, j = 0, nm = 0;
+            l.recevoir = garder_place;
+            l.ctx = &pl;
+            k = couche_de(s->suite[2], i + 1, &u);
+            for (; nm < 4 && (n = morceau(u, k, &j, &e)) > 0;) m[nm] = u + e, q[nm++] = n;
+            pl.d[0].prop = pl.d[1].prop = 0;
+            positions(&l, m, q, nm, 0);
+            if (pl.d[0].prop) f->x = lg_decl(a, &pl.d[0], s->corps_fin);
+            if (pl.d[1].prop) f->y = lg_decl(a, &pl.d[1], s->corps_fin);
+        }
+    }
+    z->suivants = c->fonds;
+    c->fonds = z;
+    return z;
+}
+
 static void copier_prop(struct Style *s, const struct Style *q, int p)
 {
     copier((char *)s + champs[p].o, (const char *)q + champs[p].o, champs[p].n);
@@ -1048,7 +1269,12 @@ static void copier_prop(struct Style *s, const struct Style *q, int p)
     case P_FONT_FAMILY: s->police = q->police, s->mono_seul = q->mono_seul; break;
     case P_LINE_HEIGHT: s->genre_interligne = q->genre_interligne; break;
     case P_BORDER_SPACING: s->bords_y = q->bords_y; break;
-    case P_BACKGROUND_SIZE: s->f[0].l = q->f[0].l, s->f[0].h = q->f[0].h; break;
+    case P_BACKGROUND_SIZE: s->f[0].l = q->f[0].l, s->f[0].h = q->f[0].h, s->suite[1] = q->suite[1]; break;
+    case P_BACKGROUND_IMAGE: s->suite[0] = q->suite[0]; break;
+    case P_BACKGROUND_POSITION_X: s->suite[2] = q->suite[2]; break;
+    case P_BACKGROUND_REPEAT: s->suite[3] = q->suite[3]; break;
+    case P_FONT_WEIGHT: s->poids = q->poids; break;
+    case P_WEBKIT_TEXT_FILL_COLOR: s->encre_dite = q->encre_dite, s->encre_a = q->encre_a; break;
     case P_MASK_SIZE: s->f[1].l = q->f[1].l, s->f[1].h = q->f[1].h; break;
     case P_FILL: s->remplit_dit = q->remplit_dit; break;
     case P_Z_INDEX: s->z_auto = q->z_auto; break;
@@ -1139,28 +1365,32 @@ static void appliquer(struct Lecture *l, const struct Decl *d)
         else s->fond = (unsigned)d->a, s->fond_a = (unsigned char)d->b;
         return;
     case P_BACKGROUND_IMAGE: case P_MASK_IMAGE: {
-        const char *m = d->a < 0 ? d->t : adresse_de(l->c, 0, d->t, d->a);
+        const char *m;
+        int liste = d->prop == P_BACKGROUND_IMAGE && (d->a < 0 ? d->b : couche_fin(d->t, d->a, 0) < d->a), n = 0;
+        m = d->a < 0 ? d->t : liste ? adresses_de(l->c, 0, d->t, d->a) : adresse_de(l->c, 0, d->t, d->a);
+        if (d->prop == P_BACKGROUND_IMAGE) s->suite[0] = liste ? m : 0;
+        if (liste && m) {                                /* la première couche */
+            while (m[n] && m[n] != 1) n++;
+            m = arbre_interner(l->c->arbre, m, n);
+        }
         s->f[d->prop == P_MASK_IMAGE].image = m && m[0] == 'n' && m[1] == 'o' && m[2] == 'n' && m[3] == 'e' && !m[4] ? 0 : m;
         return;
     }
-    case P_BACKGROUND_REPEAT: case P_MASK_REPEAT: s->f[d->prop == P_MASK_REPEAT].repete = (unsigned char)i; return;
-    case P_BACKGROUND_POSITION_X: case P_MASK_POSITION_X: s->f[d->prop == P_MASK_POSITION_X].x = v; return;
+    case P_BACKGROUND_REPEAT: s->suite[3] = 0;           /* suite */
+                              /* FALLTHROUGH */
+    case P_MASK_REPEAT: s->f[d->prop == P_MASK_REPEAT].repete = (unsigned char)i; return;
+    case P_C_POSITION: case P_C_REPEAT: s->suite[d->prop == P_C_POSITION ? 2 : 3] = arbre_interner(l->c->arbre, d->t, d->a); return;
+    case P_BACKGROUND_CLIP: s->fond_lettres = (unsigned char)i; return;
+    case P_BACKGROUND_POSITION_X: case P_MASK_POSITION_X:
+        if (d->prop == P_BACKGROUND_POSITION_X) s->suite[2] = 0;
+        s->f[d->prop == P_MASK_POSITION_X].x = v; return;
     case P_BACKGROUND_POSITION_Y: case P_MASK_POSITION_Y: s->f[d->prop == P_MASK_POSITION_Y].y = v; return;
-    case P_BACKGROUND_SIZE: case P_MASK_SIZE: {
-        struct FondStyle *f = &s->f[d->prop == P_MASK_SIZE];
-        int k = 0, q, e;
-        if (est(d->t, d->a, "cover")) f->taille = FT_COUVRE;
-        else if (est(d->t, d->a, "contain")) f->taille = FT_CONTIENT;
-        else {
-            f->taille = FT_LG;
-            f->l.px = f->h.px = LG_AUTO;
-            f->l.pc = f->h.pc = 0;
-            if ((q = morceau(d->t, d->a, &k, &e)) > 0) longueur(&a->x, d->t + e, q, &f->l);
-            if ((q = morceau(d->t, d->a, &k, &e)) > 0 && d->t[e] != ',') longueur(&a->x, d->t + e, q, &f->h);
-            if (LG_SPECIALE(f->l) && LG_SPECIALE(f->h)) f->taille = FT_AUTO;
-        }
+    case P_OBJECT_POSITION_X: case P_OBJECT_POSITION_Y: s->cadrage[d->prop - P_OBJECT_POSITION_X] = v; return;
+    case P_BACKGROUND_SIZE: case P_MASK_SIZE:
+        i = couche_fin(d->t, d->a, 0);
+        taille_fond(a, d->t, i, &s->f[d->prop == P_MASK_SIZE]);
+        if (d->prop == P_BACKGROUND_SIZE) s->suite[1] = i < d->a ? arbre_interner(l->c->arbre, d->t, d->a) : 0;
         return;
-    }
     case P_FILL:
         if (d->genre == V_MOT) s->remplit_dit = 2;
         else if (d->genre == V_COURANTE) s->remplit = s->couleur, s->remplit_dit = 1;
@@ -1170,7 +1400,23 @@ static void appliquer(struct Lecture *l, const struct Decl *d)
         if (d->genre == V_COURANTE) s->couleur = p->couleur, s->couleur_a = p->couleur_a;
         else s->couleur = (unsigned)d->a, s->couleur_a = (unsigned char)d->b;
         return;
-    case P_FONT_WEIGHT: s->gras = (unsigned char)(d->genre == V_NB ? d->a >= 600000 : i); return;
+    case P_FONT_WEIGHT:
+        s->gras = (unsigned char)(d->genre == V_NB ? d->a >= 600000 : i);
+        s->poids = (unsigned char)(d->genre != V_NB ? i ? 70 : 40 : d->a > 1000000 ? 100 : d->a < 0 ? 0 : d->a / 10000);
+        return;
+    case P_WEBKIT_TEXT_FILL_COLOR:
+        s->encre_dite = d->genre != V_COURANTE;
+        s->encre = (unsigned)d->a;
+        s->encre_a = (unsigned char)d->b;
+        return;
+    case P_TEXT_SHADOW: s->ombres_texte = lire_ombres(a, d->t, d->a, 1); return;
+    case P_FILTER:                                       /* la première ombre ; les autres filtres ne changent rien ici */
+        for (s->filtre = 0, i = 0; i < d->a; i++)
+            if (debute(d->t + i, d->a - i, "drop-shadow(")) {
+                s->filtre = lire_ombres(a, d->t + i + 12, parenthese(d->t, d->a, i + 12) - i - 12, 0);
+                break;
+            }
+        return;
     case P_FONT_STYLE: s->italique = (unsigned char)i; return;
     case P_LINE_HEIGHT:
         if (d->genre == V_MOT) s->genre_interligne = IL_NORMAL, s->interligne = 0;
@@ -1245,6 +1491,14 @@ static void appliquer(struct Lecture *l, const struct Decl *d)
     case P_COUNTER_RESET: s->remet = lire_comptes(l->c, d->t, d->a, 0); return;
     case P_COUNTER_INCREMENT: s->compte = lire_comptes(l->c, d->t, d->a, 1); return;
     case P_TRANSFORM: case P_TRANSLATE: deplacer(a, d->t, d->a, d->prop == P_TRANSLATE); return;
+    case P_BOX_SHADOW: s->ombres = lire_ombres(a, d->t, d->a, 0); return;
+    case P_SCALE: {                                      /* un facteur nul : rien à voir ; un autre laisse la boîte comme elle est */
+        long long x;
+        int k = 0, q, e;
+        s->nul &= 1;
+        while ((q = morceau(d->t, d->a, &k, &e)) > 0) if (nombre(d->t + e, q, &x) && !x) s->nul |= 2;
+        return;
+    }
     case P_OBJECT_FIT: s->ajuste = (unsigned char)i; return;
     case P_ASPECT_RATIO: {
         long long x = 0, y = 1000000;
@@ -1372,6 +1626,17 @@ static void indice_lg(struct Indices *z, int prop, const char *t)
     if (pc) indice(z, prop, V_LG, 0, (int)(v * (long long)LG_UN / 100));
     else indice(z, prop, V_LG, v * PX, 0);
 }
+static void indice_svg(struct Indices *z, int prop, const char *t)   /* une longueur de SVG : des pixels, ou avec son unité (« 1em ») */
+{
+    long long v;
+    int n = 0, k;
+    if (!t) return;
+    while (t[n]) n++;
+    rogner(&t, &n);
+    if (!(k = nombre(t, n, &v)) || v < 0) return;
+    if (k == n) indice(z, prop, V_LG, (int)(v * PX / 1000000), 0);
+    else indice(z, prop, V_TEXTE, n, 0)->t = t;
+}
 static void indice_couleur(struct Indices *z, int prop, const char *t)
 {
     unsigned c;
@@ -1423,9 +1688,18 @@ static void indices(struct Cascade *c, const struct Noeud *n, struct Indices *z)
     if (noeud_attr(n, AT_HIDDEN)) indice(z, P_DISPLAY, V_MOT, D_AUCUN, 0);
     switch (b) {
     case B_IMG: case B_IFRAME: case B_VIDEO: case B_CANVAS: case B_OBJECT: case X_EMBED: case B_SVG:
+        if (b == B_SVG) {
+            static unsigned corps;
+            const struct Attr *x;
+            if (!corps) corps = empreinte("font-size", 9);
+            for (x = n->u.e.attrs; x && x->nom != corps; x = x->suivant) {}
+            if (x) indice_svg(z, P_FONT_SIZE, x->valeur);
+            indice_svg(z, P_WIDTH, V(AT_WIDTH));
+            indice_svg(z, P_HEIGHT, V(AT_HEIGHT));
+            break;
+        }
         indice_lg(z, P_WIDTH, V(AT_WIDTH));
         indice_lg(z, P_HEIGHT, V(AT_HEIGHT));
-        if (b == B_SVG) break;
         if (b == B_IMG || b == B_VIDEO || b == B_CANVAS) {   /* les proportions, avant que l'image arrive */
             int pl = 1, ph = 1, l = V(AT_WIDTH) ? entier(V(AT_WIDTH), &pl) : 0, h = V(AT_HEIGHT) ? entier(V(AT_HEIGHT), &ph) : 0;
             if (l > 0 && h > 0 && l < 32768 && h < 32768 && !pl && !ph) indice(z, P_ASPECT_RATIO, V_LG, l, h);
@@ -1646,11 +1920,13 @@ static void calculer(struct Cascade *c, struct Style *s, const struct Style *p, 
     a.p = p;
     a.n = n;
     variables(c, s, z, style);
+    c->heritees = s->vars == p->vars ? s->vars : 0;
     if (n->balise == B_TABLE && !c->arbre->standard && !pseudo) {   /* le mode « quirks » : un tableau n'hérite pas de la police */
         s->corps = initial.corps;
         s->corps_fin = initial.corps_fin;
         s->taille_cle = 4;
         s->gras = s->italique = 0;
+        s->poids = 40;
         s->genre_interligne = IL_NORMAL;
         s->blancs = BL_NORMAL;
         if (c->arbre->corps && c->arbre->corps->style) s->couleur = c->arbre->corps->style->couleur;
@@ -1691,6 +1967,7 @@ static void calculer(struct Cascade *c, struct Style *s, const struct Style *p, 
         if (s->bord_c[k] == COURANTE) s->bord_c[k] = s->couleur, s->bord_a[k] = (unsigned char)(s->bord_a[k] * s->couleur_a / 255);
         if (!s->bord[k]) s->bord_c[k] = 0, s->bord_a[k] = s->bord_s[k] = 0;
     }
+    s->fonds = s->suite[0] ? lire_fonds(&a, s) : 0;
     if (s->fond == COURANTE) s->fond = s->couleur, s->fond_a = (unsigned char)(s->fond_a * s->couleur_a / 255);
     if (!s->fond_a) s->fond = 0;
     if (s->couleur_deco == COURANTE) s->couleur_deco = s->couleur;

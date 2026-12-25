@@ -396,7 +396,7 @@ static const char *source_icone(struct Disposition *d, const struct Style *s, co
     static const char hexa[] = "0123456789abcdef";
     const unsigned char *p = (const unsigned char *)code;
     unsigned long point = (unsigned long)(p[1] - 1) << 14 | (unsigned long)(p[2] - 1) << 7 | (unsigned long)(p[3] - 1);
-    const struct PoliceWeb *w = cascade_police(d->c, s->police, s->gras, s->italique);
+    const struct PoliceWeb *w = cascade_police(d->c, s->police, s->poids, s->italique);
     char c[1200];
     int k = 0, e;
     const char *m;
@@ -874,7 +874,8 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
             int l = 0, h = 0;
             b->remplace = R_IMAGE;
             b->u.i.src = noeud_valeur(n, AT_SRC);
-            if (b->u.i.src && b->u.i.src[0] && d->taille && d->taille(d->ctx, b->u.i.src, &l, &h)) b->u.i.nat_l = l, b->u.i.nat_h = h;
+            a = b->u.i.src && b->u.i.src[0] && d->taille ? d->taille(d->ctx, b->u.i.src, &l, &h) : 0;
+            if (a) b->u.i.nat_l = l, b->u.i.nat_h = h, b->u.i.souple = a == 2;
         }
         return b;
     }

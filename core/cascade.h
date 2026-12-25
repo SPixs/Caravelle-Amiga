@@ -53,10 +53,17 @@ struct Zones { struct Zones *suivante; const char *texte; int nb, colonnes, rang
 struct Place { short n, etendue; unsigned nom; };        /* n : ligne (0 : auto) ; etendue : span */
 
 struct Var { struct Var *suivante; unsigned nom; const char *t; int n; unsigned char etat; };
+struct Declaree { struct Declaree *suivante; unsigned nom; const char *t; int n, herite; };   /* @property : sa valeur de départ (NULL sans), et si elle s'hérite */
 struct Vars { const struct Vars *parent; struct Var *liste; struct Var **alveoles; int nb; };
 
 /* Une image de fond, ou un masque : son adresse, absolue ou relative à la page, ou un dégradé ; ses carreaux. */
 struct FondStyle { const char *image; struct Lg x, y, l, h; unsigned char repete, taille; };
+/* S171 : les autres couches d'un fond, de la deuxième à la dernière (la plus basse) ; textes : ce qui les a dites. */
+struct Fonds { const struct Fonds *suivants; const char *textes[4]; int corps, nb; struct FondStyle f[1]; };
+
+/* box-shadow : ses ombres, la première dessus ; longueurs en 64es de pixel. */
+struct Ombre { int x, y, flou, etendue; unsigned c; unsigned char a, dedans; };
+struct Ombres { const struct Ombres *suivantes; const char *texte; int corps, nb, pour_texte; unsigned couleur; struct Ombre o[1]; };
 
 struct Style {
     /* Hérités */
@@ -69,10 +76,14 @@ struct Style {
     const struct Vars *vars;
     unsigned police;                                     /* l'empreinte de la première famille nommée (@font-face), 0 sans */
     unsigned char couleur_a, genre_interligne, famille, mono_seul, gras, italique, casse, blancs, aligne, marque, marque_dedans, cache,
+        poids,                                           /* S171 : font-weight / 10 */
         fusion, coupe, taille_cle, deco, legende_bas;
     unsigned couleur_deco, remplit;                      /* remplit : fill, pour les <svg> */
     unsigned char corps_absolu;                          /* font-size en pixels, ici ou plus haut : « monospace » ne la réduit pas */
     unsigned char remplit_dit;                           /* 0 : pas dit ; 1 : une couleur ; 2 : none */
+    unsigned char encre_dite, encre_a;                   /* S171 : -webkit-text-fill-color, à la place de color pour les lettres */
+    unsigned encre;
+    const struct Ombres *ombres_texte;                   /* text-shadow */
     /* Propres à l'élément */
     unsigned char affiche, affiche_dite, position, flotte, degage, bord_compris, deborde_x, deborde_y;
     struct Lg cote[4], l, h, l_min, h_min, l_max, h_max, marge[4], remb[4];   /* haut, droite, bas, gauche */
@@ -82,14 +93,21 @@ struct Style {
     short rayon[4];                                      /* pixels ; -50 : 50 % */
     unsigned fond;
     unsigned char fond_a, opacite;
+    const struct Ombres *ombres;
+    struct Lg cadrage[2];                                /* object-position */
     struct FondStyle f[2];                               /* le fond ; le masque */
+    const char *suite[4];                                /* les listes entières, s'il y a plusieurs couches : images (séparées par \1), tailles, places, répétitions */
+    const struct Fonds *fonds;                           /* ces couches ; NULL : une seule */
+    unsigned char fond_lettres;                          /* background-clip: text */
+    const struct Ombres *filtre;                         /* filter: drop-shadow() */
     unsigned char sens, repli, justifie, aligne_items, aligne_contenu, aligne_soi, justifie_items, justifie_soi;
     int grandit, retrecit;                               /* × 1 000 */
     struct Lg base, ecart_r, ecart_c;
     short ordre, z;
-    unsigned char z_auto, valign, ajuste, points, tableau_fixe, rogne, flux_colonne, flux_dense, colonnes_nb;
+    unsigned char z_auto, valign, ajuste, points, tableau_fixe, rogne, nul, flux_colonne, flux_dense, colonnes_nb;
     unsigned char sans_apparence;                        /* appearance: none */
     unsigned char marge_molle;                           /* 1 en haut, 2 en bas : une marge de la feuille du navigateur, qu'une case ou <body> en « quirks » ignore */
+    /* nul : réduit à rien, 1 par transform, 2 par scale */
     unsigned char transforme, lignes_max, entier;        /* entier : break-inside: avoid, dans des colonnes */
     struct Lg valign_lg, tx, ty;
     int ratio_l, ratio_h, colonnes_l;
@@ -110,7 +128,7 @@ struct Style {
 
 struct Comptes { struct Comptes *suivant; const char *texte; int nb; struct { unsigned nom; int v; } t[1]; };
 
-struct PoliceWeb { unsigned famille; const char *src; unsigned char gras, italique; };
+struct PoliceWeb { unsigned famille; const char *src; unsigned char gras, italique, poids, poids_max, icones; };   /* poids : de font-weight, / 10 ; icones : sans les lettres ordinaires, seulement des signes à usage privé (unicode-range) */
 
 struct Decl { unsigned char prop, genre, important; int a, b; const char *t; };
 struct Bloc { struct Decl *d; int nb; };
@@ -135,9 +153,13 @@ struct Cascade {
     struct PoliceWeb polices[CASCADE_POLICES];
     int nb_polices;
     struct Animation *animations;                        /* la dernière lue d'abord */
+    struct Declaree *declarees[64];
+    const struct Vars *heritees;                         /* la portée que l'élément en cours tient de son parent, faute d'en avoir une */
     unsigned nb_regles;
     struct Partage *styles[1024], *assortis[1024];       /* styles partagés ; mêmes règles, même parent */
     struct Partage *attributs[256];                      /* style="…" déjà lus */
+    const struct Ombres *ombres;
+    const struct Fonds *fonds;
     struct Pistes *pistes;
     struct Zones *zones;
     struct Comptes *comptes;
@@ -159,7 +181,7 @@ void cascade_oublier(struct Cascade *c);
 int cascade_media(const char *t, int vue_l);
 /* Le style d'une boîte sans élément, enfant de parent (boîtes anonymes) : ce qui s'hérite, affiche donné. */
 const struct Style *cascade_anonyme(struct Cascade *c, const struct Style *parent, int affiche);
-const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int gras, int italique);
+const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int poids, int italique);   /* S171 : la plus proche de ce poids, comme le dit CSS */
 /* Une couleur seule ; rend 0 si elle n'en est pas une. */
 int cascade_couleur(const char *t, int n, unsigned *rvb, int *alpha);
 #endif

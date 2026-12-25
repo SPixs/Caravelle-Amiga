@@ -3,6 +3,7 @@
 #include <proto/exec.h>
 #include "alea.h"
 #include "image.h"
+#include "svg.h"
 #include "ressources.h"
 #include "source.h"
 
@@ -27,7 +28,7 @@ int res_ouvrir(struct Ressources *r, struct Cache *cache, struct MsgPort *port, 
         struct Chargement *c = (struct Chargement *)AllocMem(sizeof(struct Chargement), MEMF_PUBLIC | MEMF_CLEAR);
         if (!c) return 0;
         c->garder = 1;
-        c->img_max_octets = 4UL * CHARGEUR_IMAGE_MAX;
+        c->img_max_octets = 8UL * CHARGEUR_IMAGE_MAX;
         c->priorite = RES_PRIORITE;
         c->jar = jar;
         if (k < RES_CHARGEURS) r->c[k] = c;
@@ -124,14 +125,16 @@ static struct Telecharge *fichier_de(struct Ressources *r, const char *adresse, 
 
 static void mesurer(struct Telecharge *f)                   /* la taille naturelle d'une image arrivée */
 {
-    int l = 0, h = 0;
+    int l = 0, h = 0, r;
     if (f->police || !f->octets) return;
-    if (!image_dimensions(f->octets, f->n, &l, &h) || l <= 0 || h <= 0) {
+    if (!(r = image_dimensions(f->octets, f->n, &l, &h)) || l <= 0 || h <= 0) {
         f->etat = FICHIER_ECHEC;
         return;
     }
+    if (r == 2 && !svg_proportions(f->octets, f->n, &l, &h)) r = 1;
     f->nat_l = (WORD)(l > 32767 ? 32767 : l);
     f->nat_h = (WORD)(h > 32767 ? 32767 : h);
+    f->souple = r == 2;
 }
 
 /* Le fichier d'une adresse telle qu'écrite dans la page. */
@@ -187,7 +190,7 @@ int res_taille(void *ctx, const char *src, int *l, int *h)
         *l = f->nat_l;
         *h = f->nat_h;
     }
-    return *l > 0 && *h > 0;
+    return *l > 0 && *h > 0 ? 1 + (!f->police && f->souple) : 0;
 }
 
 /* --- les demandes --- */
@@ -317,6 +320,28 @@ static void vouloir(struct Telecharge *f, LONG loin)
     f->veut = 1;
 }
 
+/* S170 : le cache est plein des images de cette page : celles qui sont loin de l'écran rendent leurs pixels, la plus lointaine d'abord ; elles
+   seront décodées de nouveau si on y revient (leur fichier reste là). */
+static void rendre_lointaines(struct Ressources *r, LONG y0, LONG y1)
+{
+    while (r->cache->total > r->cache->budget) {
+        unsigned k, choix = 0;
+        LONG loin = 2 * (y1 - y0);
+        const UBYTE *px;
+        for (k = 1; k <= r->nb_vues && k <= r->m->nb_images; k++) {
+            const struct ImageMoteur *i = r->m->images[k];
+            LONG d;
+            if (r->vues[k - 1].etat != IMAGE_PRETE || i->y == AFFICHE_JAMAIS) continue;
+            d = moteur_image_loin(i, y0, y1);
+            if (d > loin) loin = d, choix = k;
+        }
+        if (!choix) return;
+        px = r->vues[choix - 1].pixels;
+        for (k = 0; k < r->nb_vues; k++) if (r->vues[k].pixels == px) r->vues[k].pixels = NULL, r->vues[k].etat = IMAGE_DEMANDEE;
+        cache_retirer(r->cache, px);
+    }
+}
+
 static void decoder_suivante(struct Ressources *r, LONG y0, LONG y1)
 {
     unsigned k, choix = 0;
@@ -330,14 +355,16 @@ static void decoder_suivante(struct Ressources *r, LONG y0, LONG y1)
         LONG d;
         i = r->m->images[k];
         if (!i->ip.lignes || i->y == AFFICHE_JAMAIS || r->vues[k - 1].etat == IMAGE_PRETE || r->vues[k - 1].etat == IMAGE_ECHEC || r->vues[k - 1].etat == IMAGE_EN_COURS) continue;
-        d = loin_de(i->y, i->ip.hauteur, y0, y1);
-        if (d >= proche || (d && r->cache->total > r->cache->budget)) continue;   /* au loin : tant qu'il y a la place */
+        d = moteur_image_loin(i, y0, y1);
+        if (d >= proche || (d > y1 - y0 && r->cache->total > r->cache->budget)) continue;   /* au loin : tant qu'il y a la place */
         if (!(v = fichier_vu(r, i->ip.src, &i->fichier)) || v->etat != FICHIER_LA) continue;
         proche = d;
         choix = k;
         f = v;
     }
     if (!choix) return;
+    if (proche <= y1 - y0) rendre_lointaines(r, y0, y1);   /* pour l'écran et le suivant seulement : sinon la plus lointaine serait rendue et refaite sans fin */
+    if (proche && r->cache->total > r->cache->budget) return;
     i = r->m->images[choix];
     c->priorite = proche ? RES_PRIORITE_LOIN : RES_PRIORITE_ECRAN;
     c->brut = 0;
@@ -348,6 +375,7 @@ static void decoder_suivante(struct Ressources *r, LONG y0, LONG y1)
     c->img_rvb = 1;
     c->img_largeur = i->ip.largeur;
     c->img_hauteur = i->ip.hauteur;
+    c->img_cadre = i->cadre;
     c->img_fond[0] = (UBYTE)(i->fond >> 16);
     c->img_fond[1] = (UBYTE)(i->fond >> 8);
     c->img_fond[2] = (UBYTE)i->fond;
@@ -375,13 +403,28 @@ static int cle_image(struct Ressources *r, const struct ImageMoteur *i, char *cl
     struct Renvoi *v = renvoi_de(r, i->ip.src);
     const char *a = v && v->f ? v->f->adresse : NULL, *d = i->ip.src;
     int n = 0, k;
-    if (!a || longueur(a) > taille - 80) return 0;
-    while (*a) cle[n++] = *a++;
+    if (!a) return 0;
+    if (longueur(a) > taille - 110) {                    /* S170 : un <svg> écrit dans la page est sa propre adresse, parfois longue : deux empreintes et sa longueur */
+        ULONG e = 2166136261UL, h = 5381, m = 0;
+        const char *t;
+        for (t = a; *t; t++, m++) e = (e ^ (UBYTE)*t) * 16777619UL, h = h * 33 + (UBYTE)*t;
+        cle[n++] = '#';
+        for (k = 28; k >= 0; k -= 4) cle[n++] = hexa[e >> k & 15];
+        for (k = 28; k >= 0; k -= 4) cle[n++] = hexa[h >> k & 15];
+        for (k = 28; k >= 0; k -= 4) cle[n++] = hexa[m >> k & 15];
+    } else {
+        while (*a) cle[n++] = *a++;
+    }
     while (*d && *d != '#') d++;
     if (debute(d, "#icone-")) for (; *d && n < taille - 12; d++) cle[n++] = *d;
     cle[n++] = '@';
     for (k = 20; k >= 0; k -= 4) cle[n++] = hexa[i->fond >> k & 15];
     if (i->fond & SUR_IMAGE) cle[n++] = '+';
+    if (!PARTIE_ENTIERE(&i->cadre, i->ip.largeur, i->ip.hauteur)) {   /* une partie : laquelle */
+        const int v[4] = {i->cadre.l, i->cadre.h, i->cadre.x, i->cadre.y};
+        int m;
+        for (m = 0; m < 4; m++) for (cle[n++] = ',', k = 20; k >= 0; k -= 4) cle[n++] = hexa[v[m] >> k & 15];
+    }
     cle[n] = 0;
     return 1;
 }
@@ -424,7 +467,7 @@ int res_ecran_attend(const struct Ressources *r)
     unsigned k;
     for (k = 1; k <= r->nb_vues && k <= r->m->nb_images; k++) {
         const struct ImageMoteur *i = r->m->images[k];
-        if (i->ip.lignes && i->y != AFFICHE_JAMAIS && r->vues[k - 1].etat != IMAGE_PRETE && r->vues[k - 1].etat != IMAGE_ECHEC && !loin_de(i->y, i->ip.hauteur, r->y0, r->y1)) return 1;
+        if (i->ip.lignes && i->y != AFFICHE_JAMAIS && r->vues[k - 1].etat != IMAGE_PRETE && r->vues[k - 1].etat != IMAGE_ECHEC && !moteur_image_loin(i, r->y0, r->y1)) return 1;
     }
     return 0;
 }
@@ -491,7 +534,7 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
             struct Telecharge *v;
             LONG d;
             if (!im->ip.lignes || im->y == AFFICHE_JAMAIS || r->vues[k - 1].etat != IMAGE_DEMANDEE) continue;
-            d = loin_de(im->y, im->ip.hauteur, y0, y1);
+            d = moteur_image_loin(im, y0, y1);
             if (d > 3 * (y1 - y0) && r->cache->total > r->cache->budget) continue;
             if (!(v = fichier_vu(r, im->ip.src, &im->fichier)) || v->etat == FICHIER_ECHEC) {
                 r->vues[k - 1].etat = IMAGE_ECHEC;

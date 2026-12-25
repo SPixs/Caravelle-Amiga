@@ -186,6 +186,7 @@ def main():
         b = reduire(o.read_bytes(), {p: p for p in POINTS_X})
         (sortie / f"CaravelleX{i}").write_bytes(b)
         total += len(b)
+    (sortie / "Brotli.mots").write_bytes((Path(__file__).resolve().parent.parent / "ressources/Brotli.mots").read_bytes())   # le dictionnaire des WOFF 2
     (sortie / "OFL.txt").write_text(OFL, encoding="utf-8")
     print(f"polices lissées : {2 * len(FACES)} fichiers, {total // 1024} Kio")
 

@@ -475,7 +475,8 @@ static const struct { unsigned char prop; const char *mot; signed char v; } mots
     {P_BORDER_TOP_STYLE, "dotted", BS_POINTILLE}, {P_BORDER_TOP_STYLE, "dashed", BS_TIRETS}, {P_BORDER_TOP_STYLE, "double", BS_DOUBLE},
     {P_BORDER_TOP_STYLE, "groove", BS_CREUX}, {P_BORDER_TOP_STYLE, "ridge", BS_RELIEF}, {P_BORDER_TOP_STYLE, "inset", BS_DEDANS}, {P_BORDER_TOP_STYLE, "outset", BS_DEHORS},
     {P_BACKGROUND_REPEAT, "repeat", 3}, {P_BACKGROUND_REPEAT, "repeat-x", 1}, {P_BACKGROUND_REPEAT, "repeat-y", 2}, {P_BACKGROUND_REPEAT, "no-repeat", 0},
-    {P_BACKGROUND_REPEAT, "round", 3}, {P_BACKGROUND_REPEAT, "space", 3},
+    {P_BACKGROUND_REPEAT, "round", 3}, {P_BACKGROUND_REPEAT, "space", 3}, {P_BACKGROUND_CLIP, "text", 1}, {P_BACKGROUND_CLIP, "border-box", 0},
+    {P_BACKGROUND_CLIP, "padding-box", 0}, {P_BACKGROUND_CLIP, "content-box", 0},
     {P_FONT_SIZE, "xx-small", 1}, {P_FONT_SIZE, "x-small", 2}, {P_FONT_SIZE, "small", 3}, {P_FONT_SIZE, "medium", 4}, {P_FONT_SIZE, "large", 5},
     {P_FONT_SIZE, "x-large", 6}, {P_FONT_SIZE, "xx-large", 7}, {P_FONT_SIZE, "xxx-large", 8}, {P_FONT_SIZE, "smaller", 9}, {P_FONT_SIZE, "larger", 10},
     {P_FONT_WEIGHT, "normal", 0}, {P_FONT_WEIGHT, "bold", 1}, {P_FONT_WEIGHT, "bolder", 1}, {P_FONT_WEIGHT, "lighter", 0},
@@ -587,11 +588,12 @@ static int genre_longueur(int p)
 {
     return (p >= P_TOP && p <= P_BORDER_LEFT_WIDTH) || p == P_FLEX_BASIS || p == P_ROW_GAP || p == P_COLUMN_GAP || p == P_TEXT_INDENT ||
            p == P_LETTER_SPACING || p == P_WORD_SPACING || p == P_VERTICAL_ALIGN || p == P_FONT_SIZE || p == P_LINE_HEIGHT ||
-           (p >= P_BORDER_TOP_LEFT_RADIUS && p <= P_BORDER_BOTTOM_LEFT_RADIUS) || p == P_BACKGROUND_POSITION_X || p == P_BACKGROUND_POSITION_Y || p == P_MASK_POSITION_X || p == P_MASK_POSITION_Y || p == P_COLUMN_WIDTH;
+           (p >= P_BORDER_TOP_LEFT_RADIUS && p <= P_BORDER_BOTTOM_LEFT_RADIUS) || p == P_BACKGROUND_POSITION_X || p == P_BACKGROUND_POSITION_Y || p == P_MASK_POSITION_X || p == P_MASK_POSITION_Y || p == P_COLUMN_WIDTH ||
+           p == P_OBJECT_POSITION_X || p == P_OBJECT_POSITION_Y;
 }
 static int genre_couleur(int p)
 {
-    return p == P_COLOR || p == P_BACKGROUND_COLOR || (p >= P_BORDER_TOP_COLOR && p <= P_BORDER_LEFT_COLOR) || p == P_TEXT_DECORATION_COLOR || p == P_FILL;
+    return p == P_COLOR || p == P_BACKGROUND_COLOR || (p >= P_BORDER_TOP_COLOR && p <= P_BORDER_LEFT_COLOR) || p == P_TEXT_DECORATION_COLOR || p == P_FILL || p == P_WEBKIT_TEXT_FILL_COLOR;
 }
 static int genre_nombre(int p)
 {
@@ -698,6 +700,23 @@ static void bordure(struct Lecture *l, int cote, const char *t, int n)   /* cote
     }
 }
 
+static int couche_fin(const char *t, int n, int i)       /* S171 : la virgule qui finit la couche commencée en i ; n sans */
+{
+    for (; i < n && t[i] != ','; i++) if (t[i] == '(') i = parenthese(t, n, i + 1);
+    return i < n ? i : n;
+}
+
+static int repete_de(const char *t, int n)               /* « repeat-x », « no-repeat repeat » : 1 en largeur, 2 en hauteur ; -1 : rien */
+{
+    int i = 0, d, k, v, w, r = -1;
+    while ((k = morceau(t, n, &i, &d)) > 0 && t[d] != ',')
+        if (mot_de(P_BACKGROUND_REPEAT, t + d, k, &v)) {
+            w = r;
+            r = w < 0 ? v : (w & 1) | (v & 2);
+        }
+    return r;
+}
+
 static int est_image(const char *t, int n)
 {
     int i;
@@ -753,6 +772,62 @@ static void positions(struct Lecture *l, const char *const *t, const int *n, int
     lire_decl(l, P_BACKGROUND_POSITION_Y + dec, y, ny);
 }
 
+/* S171 : un dégradé que Chrome refuse, et avec lui la déclaration : « linear-gradient(bottom, … » sans « to », ou d'un autre navigateur. */
+static int degrade_faux(const char *t, int n)
+{
+    static const char *const cotes[] = {"left", "right", "top", "bottom", "center", 0};
+    int i, k, j;
+    for (i = 0; i < n; i++) {
+        if (t[i] == '"' || t[i] == '\'') for (k = t[i++]; i < n && t[i] != k; i++) {}
+        if (i && ident(t[i - 1])) continue;
+        if (debute(t + i, n - i, "url(")) i = parenthese(t, n, i + 4);
+        else if (debute(t + i, n - i, "-moz-") || debute(t + i, n - i, "-o-") || debute(t + i, n - i, "-ms-")) return 1;
+        else if (debute(t + i, n - i, "linear-gradient(")) {
+            for (k = i + 16; k < n && blanc((unsigned char)t[k]); k++) {}
+            for (j = 0; cotes[j]; j++) if (debute(t + k, n - k, cotes[j])) return 1;
+        }
+    }
+    return 0;
+}
+
+/* S171 : les couches de « background », mises en listes comme si chaque propriété les avait dites. */
+static void fond_couches(struct Lecture *l, const char *t, int n)
+{
+    static const char *const defauts[4] = {"none", "auto", "0% 0%", "repeat"};
+    char *z[4];
+    const char *w;
+    int k[4] = {0, 0, 0, 0}, i = 0, j, d, q, v, nw;
+    for (j = 0; j < 4; j++) if (!(z[j] = (char *)prendre(l->c, (unsigned long)n * 4 + 32))) return;   /* « a,b » : au plus deux fois plus long, par couche */
+    while (i < n) {
+        int fin = couche_fin(t, n, i), apres = 0, vus = 0;
+        while (i < fin && (q = morceau(t, fin, &i, &d)) > 0) {
+            int o = -1;
+            if (t[d] == '/') {
+                apres = 1;
+                continue;
+            }
+            if (est_image(t + d, q)) o = 0;
+            else if (mot_de(P_BACKGROUND_REPEAT, t + d, q, &v)) o = 3;
+            else if (apres && (est(t + d, q, "auto") || est(t + d, q, "cover") || est(t + d, q, "contain") || (position_fond(t + d, q, &w, &nw) == 3 && w == t + d))) o = 1;
+            else if (position_fond(t + d, q, &w, &nw)) o = 2;
+            if (o < 0) continue;
+            vus |= 1 << o;
+            for (v = 0; v < q; v++) z[o][k[o]++] = t[d + v];
+            z[o][k[o]++] = ' ';
+        }
+        for (j = 0; j < 4; j++) {
+            if (!(vus & 1 << j)) for (w = defauts[j]; *w; w++) z[j][k[j]++] = *w;
+            if (fin < n) z[j][k[j]++] = ',';
+        }
+        i = fin + 1;
+        if (fin < n && n - fin < 4) break;
+    }
+    lire_decl(l, P_BACKGROUND_IMAGE, z[0], k[0]);
+    lire_decl(l, P_BACKGROUND_SIZE, z[1], k[1]);
+    rendre(l, P_C_POSITION, V_TEXTE, k[2], 0, z[2]);     /* celle de la première est déjà dite */
+    rendre(l, P_C_REPEAT, V_TEXTE, k[3], 0, z[3]);
+}
+
 static void fond(struct Lecture *l, const char *t, int n, int dec)   /* dec : 0, ou MASQUE */
 {
     int i = 0, d, k, v, image = 0, couleur = 0, repete = 0, taille = 0, np = 0, apres = 0, prof = 0, fin = n, nw;
@@ -801,6 +876,8 @@ static void fond(struct Lecture *l, const char *t, int n, int dec)   /* dec : 0,
     if (!taille) rendre(l, P_BACKGROUND_SIZE + dec, V_INITIAL, 0, 0, 0);
     if (np) positions(l, p, q, np, dec);
     else rendre(l, P_BACKGROUND_POSITION_X + dec, V_INITIAL, 0, 0, 0), rendre(l, P_BACKGROUND_POSITION_Y + dec, V_INITIAL, 0, 0, 0);
+    if (!dec) rendre(l, P_BACKGROUND_CLIP, V_INITIAL, 0, 0, 0);
+    if (fin < n && !dec && image) fond_couches(l, t, n);
 }
 
 static void police(struct Lecture *l, const char *t, int n)
@@ -901,6 +978,15 @@ static void lire_decl(struct Lecture *l, int p, const char *t, int n)
         return;
     }
     switch (p) {
+    case P_BACKGROUND_IMAGE:
+        if (!degrade_faux(t, n)) rendre(l, p, V_TEXTE, n, 0, t);
+        return;
+    case P_BACKGROUND_REPEAT: case P_MASK_REPEAT:
+        k = couche_fin(t, n, 0);
+        if ((v = repete_de(t, k)) < 0) return;
+        rendre(l, p, V_MOT, v, 0, 0);
+        if (k < n && p == P_BACKGROUND_REPEAT) rendre(l, P_C_REPEAT, V_TEXTE, n, 0, t);
+        return;
     case P_OPACITY:
         if ((k = nombre(t, n, &x)) != 0 && k < n && t[k] == '%') rendre(l, p, V_NB, (int)(x / 100000), 0, 0);
         return;
@@ -929,9 +1015,9 @@ static void lire_decl(struct Lecture *l, int p, const char *t, int n)
     case P_ALIGN_ITEMS: case P_ALIGN_CONTENT: case P_ALIGN_SELF: case P_JUSTIFY_CONTENT: case P_JUSTIFY_ITEMS: case P_JUSTIFY_SELF: case P_DISPLAY:
         for (i = 0; (k = morceau(t, n, &i, &d)) > 0;) if (mot_de(p, t + d, k, &v)) rendre(l, p, V_MOT, v, 0, 0);   /* « safe center », « block flex » */
         return;
-    case P_BACKGROUND_IMAGE: case P_BACKGROUND_SIZE: case P_MASK_IMAGE: case P_MASK_SIZE: case P_FONT_FAMILY: case P_GRID_TEMPLATE_COLUMNS: case P_GRID_TEMPLATE_ROWS: case P_GRID_TEMPLATE_AREAS:
+    case P_BACKGROUND_SIZE: case P_MASK_IMAGE: case P_MASK_SIZE: case P_FONT_FAMILY: case P_GRID_TEMPLATE_COLUMNS: case P_GRID_TEMPLATE_ROWS: case P_GRID_TEMPLATE_AREAS:
     case P_GRID_AUTO_COLUMNS: case P_GRID_AUTO_ROWS: case P_GRID_AUTO_FLOW: case P_GRID_COLUMN_START: case P_GRID_COLUMN_END: case P_GRID_ROW_START:
-    case P_GRID_ROW_END: case P_BORDER_SPACING: case P_CONTENT: case P_COUNTER_RESET: case P_COUNTER_INCREMENT: case P_TRANSFORM: case P_TRANSLATE: case P_ASPECT_RATIO: case P_CLIP: case P_CLIP_PATH:
+    case P_GRID_ROW_END: case P_BORDER_SPACING: case P_CONTENT: case P_COUNTER_RESET: case P_COUNTER_INCREMENT: case P_TRANSFORM: case P_TRANSLATE: case P_SCALE: case P_BOX_SHADOW: case P_TEXT_SHADOW: case P_FILTER: case P_ASPECT_RATIO: case P_CLIP: case P_CLIP_PATH:
         rendre(l, p, V_TEXTE, n, 0, t);
         return;
     case S_MARGIN: quatre(l, P_MARGIN_TOP, t, n); return;
@@ -956,13 +1042,14 @@ static void lire_decl(struct Lecture *l, int p, const char *t, int n)
     case S_PLACE_ITEMS: deux(l, P_ALIGN_ITEMS, P_JUSTIFY_ITEMS, t, n); return;
     case S_PLACE_CONTENT: deux(l, P_ALIGN_CONTENT, P_JUSTIFY_CONTENT, t, n); return;
     case S_PLACE_SELF: deux(l, P_ALIGN_SELF, P_JUSTIFY_SELF, t, n); return;
-    case S_BACKGROUND: fond(l, t, n, 0); return;
+    case S_BACKGROUND: if (!degrade_faux(t, n)) fond(l, t, n, 0); return;
     case S_MASK: fond(l, t, n, MASQUE); return;
-    case S_BACKGROUND_POSITION: case S_MASK_POSITION: {
+    case S_BACKGROUND_POSITION: case S_MASK_POSITION: case S_OBJECT_POSITION: {
         const char *m[4];
         int q[4], nb = 0;
         for (i = 0; nb < 4 && (k = morceau(t, n, &i, &d)) > 0 && t[d] != ',';) m[nb] = t + d, q[nb++] = k;
-        positions(l, m, q, nb, p == S_MASK_POSITION ? MASQUE : 0);
+        positions(l, m, q, nb, p == S_MASK_POSITION ? MASQUE : p == S_OBJECT_POSITION ? P_OBJECT_POSITION_X - P_BACKGROUND_POSITION_X : 0);
+        if (p == S_BACKGROUND_POSITION && couche_fin(t, n, 0) < n) rendre(l, P_C_POSITION, V_TEXTE, n, 0, t);
         return;
     }
     case S_FONT: police(l, t, n); return;

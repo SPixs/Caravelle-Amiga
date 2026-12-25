@@ -9,16 +9,23 @@
 typedef long long Grand;
 struct Plan { long a, b, c, d; long e, f; };             /* x' = a x + c y + e ; y' = b x + d y + f */
 
-#define SVG_NIVEAUX 12
+#define SVG_NIVEAUX 14
 #define SVG_REGLES 24
 #define SANS -1L
+#define URL 0x1000000L                                 /* une couleur « url(#nom) » : URL, plus la place du nom dans le fichier */
+#define SVG_ARRETS 16
 
 struct Etat {
     struct Plan plan;
     long fond, trait;                                    /* couleurs 0xRRVVBB, SANS */
     long epaisseur;                                      /* millièmes */
-    unsigned char pair, cache;
+    unsigned char bout;                                  /* stroke-linecap : 1, rond */
+    unsigned char pair, cache, net, masque;              /* net : shape-rendering: crispEdges ; masque : celui de s->masque vaut */
+    short op, op_fond, op_trait;                         /* opacités, sur 256 */
 };
+
+/* Un dégradé : le numéro de sa teinte au point (X, Y) de la surface, en pixels, est (t0 + tx X + ty Y) >> 16 ; rond : la distance des deux. */
+struct Teintes { int rond, reflet; Grand t0, tx, ty, u0, ux, uy; unsigned char c[256][4]; };
 
 struct Regle { const unsigned char *nom; int n_nom, classe; const unsigned char *corps; int n_corps; };
 
@@ -28,6 +35,10 @@ struct Svg {
     int l, h;
     struct Contour contour;
     unsigned char *parts, *rvb;
+    unsigned char *masque;                               /* l × h : ce que laisse voir le masque en cours */
+    int dans_masque;                                     /* on peint le masque */
+    long bx0, by0, bx1, by1;                             /* la boîte de la forme en cours, sur la surface */
+    struct Teintes teintes;
     long pas;
     struct Etat pile[SVG_NIVEAUX];
     int niveau, trop;                                    /* trop : des <g> au-delà de la pile */
@@ -35,6 +46,7 @@ struct Svg {
     int nb_regles;
     /* le chemin en cours : le point (millièmes), son début, et ce même point sur la surface (256es) */
     long x, y, x0, y0, px, py, px0, py0;
+    int tire;                                            /* un trait de ce morceau est déjà tracé */
     int trace, ouvert;                                   /* trace : 1, l'épaisseur du trait ; 0, l'intérieur */
     long demi;                                           /* la demi-épaisseur, en 256es de pixel */
 };
@@ -119,10 +131,10 @@ static int attribut(const struct Svg *s, unsigned long a, unsigned long b, const
         }
         a++;
         while (a < b && blanc(o[a])) a++;
-        if (a >= b || (o[a] != '"' && o[a] != '\'')) continue;
-        q = o[a++];
+        if (a >= b) continue;
+        q = o[a] == '"' || o[a] == '\'' ? o[a++] : 0;     /* sans guillemets, dans une page */
         *v = o + a;
-        while (a < b && o[a] != q) a++;
+        while (a < b && (q ? o[a] != q : !blanc(o[a]))) a++;
         if (f - d < 40 && mot_est(o + d, (int)(f - d), nom)) return (int)(o + a - *v > 2000000L ? 2000000L : o + a - *v);
         a++;
     }
@@ -248,32 +260,44 @@ static long racine(Grand v)
     return (long)r;
 }
 
-/* Un trait du chemin : le bord de l'intérieur, ou un rectangle de l'épaisseur voulue et un rond à son bout, tous de même sens. */
+static void rond(struct Svg *s, long x, long y)          /* un raccord, ou un bout arrondi ; du même sens que les rectangles */
+{
+    int k;
+    for (k = 0; k < 16 && s->demi > 96; k++) {
+        long a = -(k * 4096L), b = -((k + 1) * 4096L);
+        contour_trait(&s->contour, x + fois(s->demi, cosinus(a)), y + fois(s->demi, sinus(a)), x + fois(s->demi, cosinus(b)), y + fois(s->demi, sinus(b)));
+    }
+}
+
+/* Un trait du chemin : le bord de l'intérieur, ou un rectangle de l'épaisseur voulue et un rond où il rejoint le précédent. */
 static void segment(struct Svg *s, long x1, long y1)
 {
     long x0 = s->px, y0 = s->py;
     s->px = x1;
     s->py = y1;
+    if (x0 < s->bx0) s->bx0 = x0;
+    if (x1 < s->bx0) s->bx0 = x1;
+    if (x0 > s->bx1) s->bx1 = x0;
+    if (x1 > s->bx1) s->bx1 = x1;
+    if (y0 < s->by0) s->by0 = y0;
+    if (y1 < s->by0) s->by0 = y1;
+    if (y0 > s->by1) s->by1 = y0;
+    if (y1 > s->by1) s->by1 = y1;
     if (!s->trace) {
         contour_trait(&s->contour, x0, y0, x1, y1);
         return;
     }
     {
         long dx = x1 - x0, dy = y1 - y0, l = racine((Grand)dx * dx + (Grand)dy * dy), nx, ny;
-        int k;
-        if (l) {
-            nx = (long)(-(Grand)dy * s->demi / l);
-            ny = (long)((Grand)dx * s->demi / l);
-            contour_trait(&s->contour, x0 + nx, y0 + ny, x1 + nx, y1 + ny);
-            contour_trait(&s->contour, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-            contour_trait(&s->contour, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
-            contour_trait(&s->contour, x0 - nx, y0 - ny, x0 + nx, y0 + ny);
-        }
-        for (k = 0; k < 16 && s->demi > 96; k++) {      /* le rond ; du même sens que le rectangle */
-            long a = -(k * 4096L), b = -((k + 1) * 4096L);
-            contour_trait(&s->contour, x1 + fois(s->demi, cosinus(a)), y1 + fois(s->demi, sinus(a)),
-                          x1 + fois(s->demi, cosinus(b)), y1 + fois(s->demi, sinus(b)));
-        }
+        if (!l) return;
+        if (s->tire || s->pile[s->niveau].bout == 1) rond(s, x0, y0);
+        s->tire = 1;
+        nx = (long)(-(Grand)dy * s->demi / l);
+        ny = (long)((Grand)dx * s->demi / l);
+        contour_trait(&s->contour, x0 + nx, y0 + ny, x1 + nx, y1 + ny);
+        contour_trait(&s->contour, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+        contour_trait(&s->contour, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        contour_trait(&s->contour, x0 - nx, y0 - ny, x0 + nx, y0 + ny);
     }
 }
 
@@ -289,6 +313,8 @@ static void vers(struct Svg *s, long x, long y)          /* L */
 static void clore(struct Svg *s, int fermer)
 {
     if (s->ouvert && (fermer || !s->trace)) segment(s, s->px0, s->py0);
+    if (s->ouvert && s->trace && s->tire && (fermer || s->pile[s->niveau].bout == 1)) rond(s, s->px, s->py);
+    s->tire = 0;
     if (fermer) s->x = s->x0, s->y = s->y0;
 }
 
@@ -456,30 +482,46 @@ static void chemin(struct Svg *s, const unsigned char *t, int n)
 }
 
 /* ---- le style d'un élément ---- */
-static void couleur_lue(const unsigned char *v, int n, long *c)
+static void couleur_lue(const unsigned char *o, const unsigned char *v, int n, long *c)
 {
     long x;
     while (n && blanc(*v)) v++, n--;
     if (n >= 4 && egal(v, (unsigned long)n, "none")) *c = SANS;
-    else if (n >= 4 && egal(v, (unsigned long)n, "url(")) *c = 0x808080;   /* un dégradé : gris */
+    else if (n >= 4 && egal(v, (unsigned long)n, "url(")) {
+        for (x = 4; x < n && (v[x] == '#' || v[x] == '"' || v[x] == '\''); x++) {}
+        *c = v + x - o < 0x7000000L ? URL + (long)(v + x - o) : 0x808080;
+    }
     else if (n >= 12 && egal(v, (unsigned long)n, "currentColor")) *c = 0;
     else if ((x = css_couleur((const char *)v, n)) >= 0) *c = x & 0xFFFFFF;
     else if (n >= 11 && egal(v, (unsigned long)n, "transparent")) *c = SANS;
 }
 
-static void propriete(struct Etat *e, const unsigned char *nom, int n, const unsigned char *v, int nv)
+static short opacite_lue(const unsigned char *v, int nv, short defaut)
 {
     int i = 0;
     long x;
-    if (mot_est(nom, n, "fill")) couleur_lue(v, nv, &e->fond);
-    else if (mot_est(nom, n, "stroke")) couleur_lue(v, nv, &e->trait);
+    if (!nombre(v, nv, &i, &x)) return defaut;
+    if (i < nv && v[i] == '%') x /= 100;
+    return (short)(x < 0 ? 0 : x > 1000 ? 256 : x * 256 / 1000);
+}
+
+static void propriete(const unsigned char *o, struct Etat *e, const unsigned char *nom, int n, const unsigned char *v, int nv)
+{
+    int i = 0;
+    long x;
+    if (mot_est(nom, n, "fill")) couleur_lue(o, v, nv, &e->fond);
+    else if (mot_est(nom, n, "stroke")) couleur_lue(o, v, nv, &e->trait);
     else if (mot_est(nom, n, "stroke-width") && nombre(v, nv, &i, &x)) e->epaisseur = x;
+    else if (mot_est(nom, n, "stroke-linecap")) e->bout = nv && v[0] == 'r';
     else if (mot_est(nom, n, "fill-rule")) e->pair = nv && v[0] == 'e';
-    else if ((mot_est(nom, n, "opacity") || mot_est(nom, n, "fill-opacity")) && nombre(v, nv, &i, &x) && x < 20) e->fond = SANS;
+    else if (mot_est(nom, n, "opacity")) e->op = (short)(e->op * opacite_lue(v, nv, 256) / 256);   /* chaque forme pour elle : elles se chevauchent peu */
+    else if (mot_est(nom, n, "fill-opacity")) e->op_fond = opacite_lue(v, nv, e->op_fond);
+    else if (mot_est(nom, n, "stroke-opacity")) e->op_trait = opacite_lue(v, nv, e->op_trait);
+    else if (mot_est(nom, n, "shape-rendering")) e->net = nv > 1 && v[0] == 'c';
     else if (mot_est(nom, n, "display") && nv >= 4 && v[0] == 'n') e->cache = 1;
 }
 
-static void declarations(struct Etat *e, const unsigned char *t, int n)
+static void declarations(const unsigned char *o, struct Etat *e, const unsigned char *t, int n)
 {
     int i = 0;
     while (i < n) {
@@ -494,7 +536,7 @@ static void declarations(struct Etat *e, const unsigned char *t, int n)
         while (i < n && blanc(t[i])) i++;
         v = i;
         while (i < n && t[i] != ';') i++;
-        propriete(e, t + d, f - d, t + v, i - v);
+        propriete(o, e, t + d, f - d, t + v, i - v);
     }
 }
 
@@ -545,7 +587,7 @@ static int porte_classe(const unsigned char *t, int n, const struct Regle *r)
 
 static void styler(struct Svg *s, struct Etat *e, const unsigned char *balise, int n_balise, unsigned long a, unsigned long b)
 {
-    static const char *const noms[] = {"fill", "stroke", "stroke-width", "fill-rule", "opacity", "fill-opacity", "display"};
+    static const char *const noms[] = {"fill", "stroke", "stroke-width", "stroke-linecap", "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "shape-rendering", "display"};
     const unsigned char *v;
     int k, n, nc = attribut(s, a, b, "class", &v), i;
     const unsigned char *classes = v;
@@ -553,32 +595,256 @@ static void styler(struct Svg *s, struct Etat *e, const unsigned char *balise, i
         if ((n = attribut(s, a, b, noms[k], &v)) >= 0) {
             int m = 0;
             while (noms[k][m]) m++;
-            propriete(e, (const unsigned char *)noms[k], m, v, n);
+            propriete(s->o, e, (const unsigned char *)noms[k], m, v, n);
         }
     for (k = 0; k < s->nb_regles; k++) {
         const struct Regle *r = &s->regles[k];
         if (r->classe) {
-            if (nc > 0 && porte_classe(classes, nc, r)) declarations(e, r->corps, r->n_corps);
+            if (nc > 0 && porte_classe(classes, nc, r)) declarations(s->o, e, r->corps, r->n_corps);
         } else {
             for (i = 0; i < n_balise && i < r->n_nom && balise[i] == r->nom[i]; i++) {}
-            if (i == n_balise && i == r->n_nom) declarations(e, r->corps, r->n_corps);
+            if (i == n_balise && i == r->n_nom) declarations(s->o, e, r->corps, r->n_corps);
         }
     }
-    if ((n = attribut(s, a, b, "style", &v)) > 0) declarations(e, v, n);
+    if ((n = attribut(s, a, b, "style", &v)) > 0) declarations(s->o, e, v, n);
     if ((n = attribut(s, a, b, "transform", &v)) > 0) e->plan = lire_plan(v, n, e->plan);
 }
 
-/* ---- les formes ---- */
-static void peindre(struct Svg *s, long couleur, int pair)
+/* ---- les balises ---- */
+/* La balise suivante à partir de a : son nom [*d, *f[, ses attributs [*f, *fin[ ; rend après son « > », 0 à la fin. */
+static unsigned long balise(const struct Svg *s, unsigned long a, unsigned long *d, unsigned long *f, unsigned long *fin)
 {
-    int x, y;
+    const unsigned char *o = s->o;
+    unsigned char q = 0;
+    for (;;) {
+        while (a < s->n && o[a] != '<') a++;
+        if (a + 1 >= s->n) return 0;
+        if (egal(o + a, s->n - a, "<!--")) {
+            for (a += 4; a + 2 < s->n && !(o[a] == '-' && o[a + 1] == '-' && o[a + 2] == '>'); a++) {}
+            continue;
+        }
+        if (egal(o + a, s->n - a, "<![CDATA[")) {
+            a += 9;
+            continue;
+        }
+        if (o[a + 1] == '!' || o[a + 1] == '?') {
+            int p = 0;                                   /* un DOCTYPE à déclarations entre crochets */
+            while (a < s->n && (o[a] != '>' || p > 0)) {
+                p += (o[a] == '[') - (o[a] == ']');
+                a++;
+            }
+            continue;
+        }
+        break;
+    }
+    *d = ++a;
+    while (a < s->n && !blanc(o[a]) && o[a] != '>' && (o[a] != '/' || a == *d)) a++;
+    *f = a;
+    for (; a < s->n && (q || o[a] != '>'); a++) {
+        if (q) q = o[a] == q ? 0 : q;
+        else if (o[a] == '"' || o[a] == '\'') q = o[a];
+    }
+    *fin = a;
+    return a < s->n ? a + 1 : 0;
+}
+
+/* L'élément dont l'id est à cette place du fichier (jusqu'à un guillemet ou une parenthèse) ; rend après sa balise, 0 sans. */
+static unsigned long nomme(const struct Svg *s, unsigned long place, unsigned long *d, unsigned long *f, unsigned long *fin)
+{
+    const unsigned char *o = s->o, *v;
+    unsigned long p = 0, q = place;
+    int n;
+    while (q < s->n && o[q] != '"' && o[q] != '\'' && o[q] != ')' && o[q] != '>' && !blanc(o[q])) q++;
+    if (q == place) return 0;
+    while ((p = balise(s, p, d, f, fin)) != 0) {
+        unsigned long k;
+        if (o[*d] == '/' || (n = attribut(s, *f, *fin, "id", &v)) != (int)(q - place)) continue;
+        for (k = 0; k < q - place && v[k] == o[place + k]; k++) {}
+        if (k == q - place) return p;
+    }
+    return 0;
+}
+
+/* L'élément que cite href="#nom" (ou xlink:href). */
+static unsigned long cite(const struct Svg *s, unsigned long a, unsigned long b, unsigned long *d, unsigned long *f, unsigned long *fin)
+{
+    const unsigned char *v;
+    int n = attribut(s, a, b, "href", &v);
+    if (n < 0) n = attribut(s, a, b, "xlink:href", &v);
+    return n > 1 && v[0] == '#' ? nomme(s, (unsigned long)(v + 1 - s->o), d, f, fin) : 0;
+}
+
+/* ---- les dégradés ---- */
+static long part_de(const struct Svg *s, unsigned long a, unsigned long b, const char *nom, long defaut, long tout)   /* en millièmes ; « 50% » : de tout */
+{
+    const unsigned char *v;
+    int n = attribut(s, a, b, nom, &v), i = 0;
+    long x;
+    if (n <= 0 || !nombre(v, n, &i, &x)) return defaut;
+    return i < n && v[i] == '%' ? (long)((Grand)x * tout / 100000) : x;
+}
+
+/* Les teintes du dégradé nommé à cette place, pour une forme de plan e->plan et de boîte bx0… ; rend 0 si elles ne se lisent pas. */
+static int teintes_faire(struct Svg *s, const struct Etat *e, unsigned long place)
+{
+    struct Teintes *g = &s->teintes;
+    const unsigned char *v;
+    unsigned long d, f, fin, p = nomme(s, place, &d, &f, &fin), a, b;
+    int n, k, nb = 0, boite = 1, i;
+    long ps[SVG_ARRETS], x1, y1, x2, y2;
+    unsigned char cs[SVG_ARRETS][4];
+    struct Plan t = {65536L * 256, 0, 0, 65536L * 256, 0, 0};
+    Grand ma, mb, mc, md, me, mf, det;
+    if (!p) return 0;
+    g->rond = mot_est(s->o + d, (int)(f - d), "radialGradient");
+    if (!g->rond && !mot_est(s->o + d, (int)(f - d), "linearGradient")) return 0;
+    a = f;
+    b = fin;
+    g->reflet = (n = attribut(s, a, b, "spreadMethod", &v)) > 2 ? v[2] == 'f' ? 1 : v[2] == 'p' ? 2 : 0 : 0;   /* reflect, repeat */
+    if (b > a && s->o[b - 1] == '/') p = cite(s, a, b, &d, &f, &fin);   /* ses couleurs sont dans un autre */
+    while (p && (p = balise(s, p, &d, &f, &fin)) != 0 && nb < SVG_ARRETS) {
+        struct Etat z;
+        if (s->o[d] == '/') {
+            if (mot_est(s->o + d, (int)(f - d), "/stop")) continue;
+            break;
+        }
+        if (!mot_est(s->o + d, (int)(f - d), "stop")) continue;
+        z.fond = 0;
+        z.op_fond = 256;
+        if ((n = attribut(s, f, fin, "stop-color", &v)) > 0) couleur_lue(s->o, v, n, &z.fond);
+        if ((n = attribut(s, f, fin, "stop-opacity", &v)) > 0) z.op_fond = opacite_lue(v, n, 256);
+        if ((n = attribut(s, f, fin, "style", &v)) > 0)
+            for (k = 0; k < n;) {
+                int c = k, m;
+                while (c < n && v[c] != ';') c++;
+                while (k < c && blanc(v[k])) k++;
+                for (m = k; m < c && v[m] != ':'; m++) {}
+                if (m < c && mot_est(v + k, m - k, "stop-color")) couleur_lue(s->o, v + m + 1, c - m - 1, &z.fond);
+                else if (m < c && mot_est(v + k, m - k, "stop-opacity")) z.op_fond = opacite_lue(v + m + 1, c - m - 1, 256);
+                k = c + 1;
+            }
+        ps[nb] = part_de(s, f, fin, "offset", 0, 1000);
+        if (ps[nb] < 0) ps[nb] = 0;
+        if (ps[nb] > 1000) ps[nb] = 1000;
+        if (nb && ps[nb] < ps[nb - 1]) ps[nb] = ps[nb - 1];
+        if (z.fond == SANS) z.fond = z.op_fond = 0;
+        cs[nb][0] = (unsigned char)(z.fond >> 16);
+        cs[nb][1] = (unsigned char)(z.fond >> 8);
+        cs[nb][2] = (unsigned char)z.fond;
+        cs[nb++][3] = (unsigned char)(z.op_fond > 255 ? 255 : z.op_fond);
+    }
+    if (!nb) return 0;
+    for (k = i = 0; k < 256; k++) {
+        long t1 = k * 1000L / 255;
+        while (i < nb && ps[i] <= t1) i++;
+        for (n = 0; n < 4; n++) {
+            if (!i) g->c[k][n] = cs[0][n];
+            else if (i == nb) g->c[k][n] = cs[nb - 1][n];
+            else g->c[k][n] = (unsigned char)(cs[i - 1][n] + (cs[i][n] - cs[i - 1][n]) * (t1 - ps[i - 1]) / (ps[i] - ps[i - 1]));
+        }
+    }
+    if ((n = attribut(s, a, b, "gradientUnits", &v)) > 0) boite = v[0] != 'u';
+    if ((n = attribut(s, a, b, "gradientTransform", &v)) > 0) t = lire_plan(v, n, t);
+    /* m : de ses unités (en millièmes) vers la surface (256es) ; les mêmes échelles que struct Plan, sur 64 bits */
+    {
+        Grand pa, pb, pc, pd, pe, pf;
+        if (boite) {
+            if (s->bx1 <= s->bx0 || s->by1 <= s->by0) return 0;
+            pa = (Grand)(s->bx1 - s->bx0) << 16, pb = pc = 0, pd = (Grand)(s->by1 - s->by0) << 16, pe = s->bx0, pf = s->by0;
+        } else {
+            pa = e->plan.a, pb = e->plan.b, pc = e->plan.c, pd = e->plan.d, pe = e->plan.e, pf = e->plan.f;
+        }
+        ma = (pa * (t.a >> 8) + pc * (t.b >> 8)) >> 16, mb = (pb * (t.a >> 8) + pd * (t.b >> 8)) >> 16;
+        mc = (pa * (t.c >> 8) + pc * (t.d >> 8)) >> 16, md = (pb * (t.c >> 8) + pd * (t.d >> 8)) >> 16;
+        me = pe + ((pa * t.e + pc * t.f) >> 24);         /* t.e : des 256es d'unité */
+        mf = pf + ((pb * t.e + pd * t.f) >> 24);
+    }
+#define TROP(x) ((x) > 100000000000LL || (x) < -100000000000LL)
+    if (TROP(ma) || TROP(mb) || TROP(mc) || TROP(md)) return 0;
+#undef TROP
+    det = (ma >> 8) * (md >> 8) - (mb >> 8) * (mc >> 8);
+    if (!det) return 0;
+    n = boite ? 1000 : 0;
+    if (g->rond) {
+        long r = part_de(s, a, b, "r", 500, n ? n : 100000);
+        x1 = part_de(s, a, b, "cx", 500, n ? n : 100000);
+        y1 = part_de(s, a, b, "cy", 500, n ? n : 100000);
+        if (r <= 0) return 0;
+        /* (u, v) = le point, dans ses unités, depuis le centre, sur le rayon : 256 teintes par rayon, en 65 536es */
+        g->tx = md * 65536000 / det * 255 * 256 / r;
+        g->ty = -mc * 65536000 / det * 255 * 256 / r;
+        g->ux = -mb * 65536000 / det * 255 * 256 / r;
+        g->uy = ma * 65536000 / det * 255 * 256 / r;
+        g->t0 = -(Grand)x1 * 255 * 65536 / r;
+        g->u0 = -(Grand)y1 * 255 * 65536 / r;
+    } else {
+        Grand dx, dy, dd, gx, gy;
+        x1 = part_de(s, a, b, "x1", 0, n ? n : 100000);
+        y1 = part_de(s, a, b, "y1", 0, n ? n : 100000);
+        x2 = part_de(s, a, b, "x2", n ? n : 100000, n ? n : 100000);
+        y2 = part_de(s, a, b, "y2", 0, n ? n : 100000);
+        dx = x2 - x1;
+        dy = y2 - y1;
+        dd = dx * dx + dy * dy;
+        if (!dd) return 0;
+        gx = (md * dx - mb * dy) * 1000 / det;           /* par 256e de pixel, en millièmes² */
+        gy = (-mc * dx + ma * dy) * 1000 / det;
+        g->tx = gx * 256 * 255 * 256 / (dd / 256 ? dd / 256 : 1);
+        g->ty = gy * 256 * 255 * 256 / (dd / 256 ? dd / 256 : 1);
+        g->t0 = -(x1 * dx + y1 * dy) * 255 * 256 / (dd / 256 ? dd / 256 : 1);
+        g->u0 = g->ux = g->uy = 0;
+    }
+    /* au milieu du premier pixel */
+    g->t0 += g->tx / 2 + g->ty / 2 - (g->tx * me + g->ty * mf) / 256;
+    g->u0 += g->ux / 2 + g->uy / 2 - (g->ux * me + g->uy * mf) / 256;
+    return 1;
+}
+
+static const unsigned char *teinte(const struct Teintes *g, Grand t, Grand u)
+{
+    long k;
+    if (g->rond) t = racine((t >> 8) * (t >> 8) + (u >> 8) * (u >> 8)) * (Grand)256;
+    t >>= 16;
+    k = (long)(t > 1000000 ? 1000000 : t < -1000000 ? -1000000 : t);
+    if (g->reflet && (k < 0 || k > 255)) {
+        int tour = (int)(k >> 8) & 1;
+        k &= 255;
+        if (tour && g->reflet == 1) k = 255 - k;
+    }
+    return g->c[k < 0 ? 0 : k > 255 ? 255 : k];
+}
+
+/* ---- les formes ---- */
+static void peindre(struct Svg *s, const struct Etat *e, long couleur, int op, int pair)
+{
+    int x, y, degrade = couleur >= URL && teintes_faire(s, e, (unsigned long)(couleur - URL));
+    if (couleur >= URL && !degrade) couleur = 0x808080;
     if (pair) contour_rendre_pair(&s->contour, s->parts, s->l);
     else contour_rendre(&s->contour, s->parts, s->l);
     for (y = 0; y < s->h; y++) {
         const unsigned char *p = s->parts + (long)y * s->l;
-        unsigned char *d = s->rvb + y * s->pas;
+        unsigned char *d = s->rvb + y * s->pas, *m = s->masque + (long)y * s->l;
+        Grand t = degrade ? s->teintes.t0 + s->teintes.ty * y : 0, u = degrade ? s->teintes.u0 + s->teintes.uy * y : 0;
         for (x = 0; x < s->l; x++, d += 3) {
             int a = p[x], k;
+            if (!a) {
+                if (degrade) t += s->teintes.tx, u += s->teintes.ux;
+                continue;
+            }
+            if (e->net) a = a >= 128 ? 255 : 0;
+            if (degrade) {
+                const unsigned char *q = teinte(&s->teintes, t, u);
+                couleur = (long)q[0] << 16 | (long)q[1] << 8 | q[2];
+                a = (a * q[3] + 127) / 255;
+                t += s->teintes.tx, u += s->teintes.ux;
+            }
+            if (op < 256) a = a * op / 256;
+            if (s->dans_masque) {                        /* sa clarté, là où il est peint */
+                int v = (int)(((couleur >> 16 & 255) * 54 + (couleur >> 8 & 255) * 183 + (couleur & 255) * 19) >> 8);
+                m[x] = (unsigned char)(m[x] + (v - m[x]) * a / 255);
+                continue;
+            }
+            if (e->masque) a = (a * m[x] + 127) / 255;
             for (k = 0; a && k < 3; k++) {
                 int v = (int)(couleur >> (16 - 8 * k)) & 255;
                 d[k] = (unsigned char)(d[k] + ((v - d[k]) * a + (v >= d[k] ? 127 : -127)) / 255);
@@ -598,7 +864,9 @@ static int forme(struct Svg *s, const unsigned char *nom, int n_nom, unsigned lo
         contour_ouvrir(&s->contour, s->contour.cases, s->l, s->h);
         s->trace = passe;
         s->x = s->y = 0;
-        s->ouvert = 0;
+        s->ouvert = s->tire = 0;
+        s->bx0 = s->by0 = 0x7FFFFFFFL;
+        s->bx1 = s->by1 = -0x7FFFFFFFL;
         if (passe) {
             long x0, y0, x1, y1, w;
             placer(&e->plan, 0, 0, &x0, &y0);
@@ -650,49 +918,71 @@ static int forme(struct Svg *s, const unsigned char *nom, int n_nom, unsigned lo
             }
         }
         clore(s, 0);
-        peindre(s, c, !passe && e->pair);
+        peindre(s, e, c, (int)((long)e->op * (passe ? e->op_trait : e->op_fond) / 256), !passe && e->pair);
     }
     return 1;
 }
 
-/* ---- le fichier ---- */
-/* La balise suivante à partir de a : son nom [*d, *f[, ses attributs [*f, *fin[ ; rend après son « > », 0 à la fin. */
-static unsigned long balise(const struct Svg *s, unsigned long a, unsigned long *d, unsigned long *f, unsigned long *fin)
+static int est_forme(const unsigned char *nom, int n)
 {
-    const unsigned char *o = s->o;
-    unsigned char q = 0;
-    for (;;) {
-        while (a < s->n && o[a] != '<') a++;
-        if (a + 1 >= s->n) return 0;
-        if (egal(o + a, s->n - a, "<!--")) {
-            for (a += 4; a + 2 < s->n && !(o[a] == '-' && o[a + 1] == '-' && o[a + 2] == '>'); a++) {}
-            continue;
-        }
-        if (egal(o + a, s->n - a, "<![CDATA[")) {
-            a += 9;
-            continue;
-        }
-        if (o[a + 1] == '!' || o[a + 1] == '?') {
-            int p = 0;                                   /* un DOCTYPE à déclarations entre crochets */
-            while (a < s->n && (o[a] != '>' || p > 0)) {
-                p += (o[a] == '[') - (o[a] == ']');
-                a++;
-            }
-            continue;
-        }
-        break;
-    }
-    *d = ++a;
-    while (a < s->n && !blanc(o[a]) && o[a] != '>' && (o[a] != '/' || a == *d)) a++;
-    *f = a;
-    for (; a < s->n && (q || o[a] != '>'); a++) {
-        if (q) q = o[a] == q ? 0 : q;
-        else if (o[a] == '"' || o[a] == '\'') q = o[a];
-    }
-    *fin = a;
-    return a < s->n ? a + 1 : 0;
+    return mot_est(nom, n, "path") || mot_est(nom, n, "rect") || mot_est(nom, n, "circle") || mot_est(nom, n, "ellipse") || mot_est(nom, n, "polygon") ||
+           mot_est(nom, n, "polyline") || mot_est(nom, n, "line");
 }
 
+static void masque_faire(struct Svg *s, struct Etat *e, unsigned long a, unsigned long b);
+
+/* Une forme, ou celle qu'un <use> cite, dans un état de plus sur la pile. */
+static void element(struct Svg *s, const unsigned char *nom, int nn, unsigned long f, unsigned long fin)
+{
+    struct Etat *e;
+    s->pile[s->niveau + 1] = s->pile[s->niveau];
+    e = &s->pile[++s->niveau];
+    styler(s, e, nom, nn, f, fin);
+    if (!s->dans_masque) masque_faire(s, e, f, fin);
+    if (mot_est(nom, nn, "use")) {
+        unsigned long d, g, h;
+        long x = longueur(s, f, fin, "x", 0), y = longueur(s, f, fin, "y", 0), X, Y;
+        placer(&e->plan, x, y, &X, &Y);
+        e->plan.e = X;
+        e->plan.f = Y;
+        if (cite(s, f, fin, &d, &g, &h) && est_forme(s->o + d, (int)(g - d > 40 ? 40 : g - d))) {
+            styler(s, e, s->o + d, (int)(g - d), g, h);
+            forme(s, s->o + d, (int)(g - d), g, h);
+        }
+    } else {
+        forme(s, nom, nn, f, fin);
+    }
+    s->niveau--;
+}
+
+/* mask="url(#nom)" : ses formes, peintes en clarté dans s->masque ; e->masque dit qu'il vaut. */
+static void masque_faire(struct Svg *s, struct Etat *e, unsigned long a, unsigned long b)
+{
+    const unsigned char *v;
+    unsigned long d, f, fin, p, i;
+    int n = attribut(s, a, b, "mask", &v), k = 4;
+    struct Etat garde;
+    if (n < 6 || !egal(v, (unsigned long)n, "url(")) return;
+    while (k < n && (v[k] == '#' || v[k] == '"' || v[k] == '\'')) k++;
+    if (!(p = nomme(s, (unsigned long)(v + k - s->o), &d, &f, &fin)) || !mot_est(s->o + d, (int)(f - d), "mask") || s->niveau + 2 >= SVG_NIVEAUX) return;
+    for (i = 0; i < (unsigned long)s->l * (unsigned long)s->h; i++) s->masque[i] = 0;
+    garde = *e;
+    *e = s->pile[0];                                     /* ses formes n'héritent que de lui */
+    e->plan = garde.plan;
+    styler(s, e, s->o + d, (int)(f - d), f, fin);
+    s->dans_masque = 1;
+    while ((p = balise(s, p, &d, &f, &fin)) != 0) {
+        const unsigned char *nom = s->o + d;
+        int nn = (int)(f - d > 40 ? 40 : f - d);
+        if (mot_est(nom, nn, "/mask")) break;
+        if (est_forme(nom, nn) || mot_est(nom, nn, "use")) element(s, nom, nn, f, fin);
+    }
+    s->dans_masque = 0;
+    *e = garde;
+    e->masque = 1;
+}
+
+/* ---- le fichier ---- */
 int svg_signature(const unsigned char *o, unsigned long n)
 {
     struct Svg s;
@@ -733,13 +1023,14 @@ int svg_dimensions(const unsigned char *o, unsigned long n, int *largeur, int *h
     struct Svg s;
     unsigned long a, b;
     long v[4], l, h;
-    int vb;
+    int vb, rien;
     s.o = o;
     s.n = n;
     if (!racine_svg(&s, &a, &b)) return 0;
     vb = cadre(&s, a, b, v);
     l = longueur(&s, a, b, "width", 0);
     h = longueur(&s, a, b, "height", 0);
+    rien = vb && l <= 0 && h <= 0;
     if (l <= 0 && h > 0 && vb) l = (long)((Grand)h * v[2] / v[3]);
     else if (h <= 0 && l > 0 && vb) h = (long)((Grand)l * v[3] / v[2]);
     if (l <= 0) l = vb ? v[2] : 300000;
@@ -748,12 +1039,25 @@ int svg_dimensions(const unsigned char *o, unsigned long n, int *largeur, int *h
     *hauteur = (int)((h + 500) / 1000);
     if (*largeur < 1) *largeur = 1;
     if (*hauteur < 1) *hauteur = 1;
-    return *largeur <= 16000 && *hauteur <= 16000;
+    return *largeur <= 16000 && *hauteur <= 16000 ? 1 + rien : 0;
+}
+
+int svg_proportions(const unsigned char *o, unsigned long n, int *largeur, int *hauteur)
+{
+    struct Svg s;
+    unsigned long a, b;
+    long v[4];
+    s.o = o;
+    s.n = n;
+    if (!racine_svg(&s, &a, &b) || !cadre(&s, a, b, v) || v[2] <= 0 || v[3] <= 0) return 0;
+    *largeur = v[2] >= v[3] ? 16000 : (int)(((Grand)v[2] * 16000 + v[3] / 2) / v[3]);
+    *hauteur = v[3] >= v[2] ? 16000 : (int)(((Grand)v[3] * 16000 + v[2] / 2) / v[2]);
+    return *largeur > 0 && *hauteur > 0;
 }
 
 unsigned long svg_travail(int l, int h)
 {
-    return ((sizeof(struct Svg) + 7) & ~7UL) + CONTOUR_CASES(l, h) * sizeof(struct ContourCase) + (unsigned long)l * (unsigned long)h;
+    return ((sizeof(struct Svg) + 7) & ~7UL) + CONTOUR_CASES(l, h) * sizeof(struct ContourCase) + 2UL * (unsigned long)l * (unsigned long)h;
 }
 
 int svg_dessiner(const unsigned char *o, unsigned long n, int l, int h, const unsigned char *fond, void *travail, unsigned char *rvb,
@@ -773,6 +1077,8 @@ int svg_dessiner(const unsigned char *o, unsigned long n, int l, int h, const un
     s->niveau = s->nb_regles = s->trop = 0;
     s->contour.cases = (struct ContourCase *)((unsigned char *)travail + ((sizeof(struct Svg) + 7) & ~7UL));
     s->parts = (unsigned char *)(s->contour.cases + CONTOUR_CASES(l, h));
+    s->masque = s->parts + (long)l * h;
+    s->dans_masque = 0;
     for (y = 0; y < h; y++)
         for (x = 0; x < l; x++) {
             unsigned char *q = rvb + y * pas + x * 3;
@@ -800,7 +1106,8 @@ int svg_dessiner(const unsigned char *o, unsigned long n, int l, int h, const un
     e->fond = 0;
     e->trait = SANS;
     e->epaisseur = 1000;
-    e->pair = e->cache = 0;
+    e->bout = e->pair = e->cache = e->net = e->masque = 0;
+    e->op = e->op_fond = e->op_trait = 256;
     styler(s, e, (const unsigned char *)"svg", 3, a, b);
     while ((p = balise(s, p, &d, &f, &fin)) != 0) {
         const unsigned char *nom = o + d;
@@ -828,20 +1135,21 @@ int svg_dessiner(const unsigned char *o, unsigned long n, int l, int h, const un
             continue;
         }
         if (saute) continue;
-        if (mot_est(nom, nn, "g") || mot_est(nom, nn, "path") || mot_est(nom, nn, "rect") || mot_est(nom, nn, "circle") ||
-            mot_est(nom, nn, "ellipse") || mot_est(nom, nn, "polygon") || mot_est(nom, nn, "polyline") || mot_est(nom, nn, "line")) {
+        if (mot_est(nom, nn, "g") || mot_est(nom, nn, "use") || est_forme(nom, nn)) {
             int groupe = nn == 1;
             if (groupe && seule) continue;
-            if (s->niveau + 1 >= SVG_NIVEAUX) {
+            if (s->niveau + 2 >= SVG_NIVEAUX) {
                 s->trop += groupe;
+                continue;
+            }
+            if (!groupe) {
+                element(s, nom, nn, f, fin);
                 continue;
             }
             s->pile[s->niveau + 1] = s->pile[s->niveau];
             s->niveau++;
             styler(s, &s->pile[s->niveau], nom, nn, f, fin);
-            if (groupe) continue;
-            forme(s, nom, nn, f, fin);
-            s->niveau--;
+            masque_faire(s, &s->pile[s->niveau], f, fin);
         }
     }
     return 1;

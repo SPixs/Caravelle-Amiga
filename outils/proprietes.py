@@ -7,19 +7,20 @@ background-position-x background-position-y background-size color font-size font
 text-indent text-transform text-decoration-line text-decoration-color white-space vertical-align list-style-type list-style-position visibility opacity z-index
 flex-direction flex-wrap flex-grow flex-shrink flex-basis order justify-content align-items align-content align-self justify-items justify-self row-gap column-gap
 grid-template-columns grid-template-rows grid-template-areas grid-auto-columns grid-auto-rows grid-auto-flow grid-column-start grid-column-end grid-row-start
-grid-row-end border-collapse border-spacing table-layout content transform translate object-fit aspect-ratio text-overflow -webkit-line-clamp clip clip-path
+grid-row-end border-collapse border-spacing table-layout content transform translate scale object-fit aspect-ratio text-overflow -webkit-line-clamp clip clip-path
 overflow-wrap column-count column-width caption-side counter-reset counter-increment
 break-inside appearance
-mask-image mask-repeat mask-position-x mask-position-y mask-size fill animation-name animation-fill-mode""".split()
+mask-image mask-repeat mask-position-x mask-position-y mask-size fill object-position-x object-position-y box-shadow animation-name animation-fill-mode
+-c-position -c-repeat background-clip -webkit-text-fill-color text-shadow filter""".split()
 courtes = """margin padding border border-top border-right border-bottom border-left border-width border-style border-color border-radius background
 background-position font list-style flex flex-flow gap overflow inset margin-inline margin-block padding-inline padding-block inset-inline inset-block grid-area
-grid-column grid-row grid-template grid place-items place-content place-self text-decoration columns border-inline border-block mask mask-position animation all""".split()
+grid-column grid-row grid-template grid place-items place-content place-self text-decoration columns border-inline border-block mask mask-position object-position animation all""".split()
 synonymes = {"inline-size": "width", "block-size": "height", "min-inline-size": "min-width", "max-inline-size": "max-width", "min-block-size": "min-height",
              "max-block-size": "max-height", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap",
              "word-break": "overflow-wrap", "line-clamp": "-webkit-line-clamp", "-webkit-box-sizing": "box-sizing", "-webkit-flex": "flex",
              "-webkit-border-radius": "border-radius", "border-start-start-radius": "border-top-left-radius", "border-start-end-radius": "border-top-right-radius",
              "border-end-end-radius": "border-bottom-right-radius", "border-end-start-radius": "border-bottom-left-radius"}
-for p in ("appearance", "mask", "mask-image", "mask-repeat", "mask-position", "mask-size"):
+for p in ("background-clip", "filter", "appearance", "box-shadow", "mask", "mask-image", "mask-repeat", "mask-position", "mask-size"):
     synonymes[f"-webkit-{p}"] = p
 for p in ("animation", "animation-name", "animation-fill-mode"):
     synonymes[f"-webkit-{p}"] = p

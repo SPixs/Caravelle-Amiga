@@ -45,7 +45,7 @@ int largeur_ajustee(struct Disposition *d, struct Boite *b, int dispo)
 }
 
 /* Une largeur dite par un mot : min-content, max-content, fit-content ; -1 sinon. */
-static int largeur_mot(struct Disposition *d, struct Boite *b, struct Lg l, int base)
+int largeur_mot(struct Disposition *d, struct Boite *b, struct Lg l, int base)
 {
     if (l.px != LG_MIN && l.px != LG_MAX && l.px != LG_FIT) return -1;
     intrinseques(d, b);
@@ -131,7 +131,7 @@ static int naturelle(struct Disposition *d, struct Boite *b, int *l, int *h)
         *l = b->u.i.nat_l * PX;
         *h = b->u.i.nat_h * PX;
         if (!*l && s->ratio_l > 0 && s->ratio_h > 0) return 0;
-        return *l > 0 && *h > 0;
+        return *l > 0 && *h > 0 ? b->u.i.souple ? 2 : 1 : 0;   /* souple : un <svg> sans taille, seulement des proportions */
     case R_SVG: {
         const struct Noeud *t = b->n ? b->n->premier : 0;
         if (t && t->genre == N_TEXTE && viewbox(t->u.t.t, l, h)) {
@@ -203,7 +203,7 @@ int remplacee_taille(struct Disposition *d, struct Boite *b, int base_l, int bas
 #define DE_L(v) (rl ? (int)((long long)(v) * rh / rl) : 0)
     if (dl >= 0) *l = dl;
     else if (dh >= 0 && prop) *l = DE_H(dh - ch) + cl;
-    else *l = (prop == 2 && base_l >= 0 ? base_l - b->m[1] - b->m[3] - cl : nl) + cl;
+    else *l = (prop == 2 && base_l >= 0 ? base_l - b->m[1] - b->m[3] - cl : prop == 2 && b->remplace == R_IMAGE ? 0 : nl) + cl;   /* un <svg> en image, dans ce qui se serre sur son contenu : rien, comme Chrome */
     if (dh >= 0) *h = dh;
     else if (prop) *h = DE_L(*l - cl) + ch;
     else *h = nh + ch;
@@ -252,6 +252,8 @@ void intrinseques(struct Disposition *d, struct Boite *b)
     switch (b->genre) {
     case G_REMPLACE: {
         int l, h;
+        naturelle(d, b, &l, &h);
+        b->mini = b->maxi = l + bo;                      /* d'abord : « max-width: max-content » la redemande, sans fin sinon (S171) */
         remplacee_taille(d, b, -1, -1, &l, &h);
         b->maxi = l;
         b->mini = b->s->l.pc || (b->s->l_max.pc && !LG_SPECIALE(b->s->l_max)) ? bo : l;   /* un pour-cent peut la réduire à rien */
@@ -805,6 +807,22 @@ static void coin(const struct Boite *b, int *x, int *y)
     }
 }
 
+/* S171 : aucun script ne viendra ici. Une section dans le flux, cachée jusqu'à ce qu'on y descende, est montrée : elle garde sa place, elle ne couvre
+   rien. Plus petite que 100 × 100 pixels, ou hors du flux (un menu, une infobulle), elle reste cachée. */
+int attend_defilement(const struct Boite *b)
+{
+    const struct Style *s = b->s;
+    const struct Boite *k;
+    if (!(s->opacite == 0 || (s->cache && b->parent && !b->parent->s->cache)) || s->position == POS_ABSOLUE || s->position == POS_FIXE || s->flotte || !b->n ||
+        b->l < 100 * PX || b->h < 100 * PX) return 0;
+    for (; b->parent; b = b->parent) {                   /* des vues empilées dans une case de grille, elles ou ce qui les contient : une seule se voit à la fois */
+        if (b->hors_flux) return 0;
+        for (k = b->parent->premiere; k; k = k->suivante)
+            if (k != b && !k->hors_flux && 2 * (min2(b->x + b->l, k->x + k->l) - max2(b->x, k->x)) > b->l && 2 * (min2(b->y + b->h, k->y + k->h) - max2(b->y, k->y)) > b->h) return 0;
+    }
+    return 1;
+}
+
 static void relative(struct Boite *b, int l, int h)      /* position: relative, transform: translate */
 {
     const struct Style *s = b->s;
@@ -814,7 +832,7 @@ static void relative(struct Boite *b, int l, int h)      /* position: relative, 
         if (!LG_SPECIALE(s->cote[0]) && !(s->cote[0].pc && h < 0)) b->y += lg(s->cote[0], h);
         else if (!LG_SPECIALE(s->cote[2]) && !(s->cote[2].pc && h < 0)) b->y -= lg(s->cote[2], h);
     }
-    if (s->transforme) {
+    if (s->transforme && !(s->opacite == 0 && attend_defilement(b))) {   /* une section montrée est à sa place d'arrivée */
         b->x += lg(s->tx, b->l);
         b->y += lg(s->ty, b->h);
     }
@@ -925,7 +943,7 @@ static void etendue(struct Disposition *d, const struct Boite *b, int x, int y, 
     } else {
         return;
     }
-    if (b->s->rogne) return;
+    if (b->s->rogne || b->s->nul) return;
     if (b->s->deborde_x) limite_d = min2(limite_d, x + b->l);
     if (b->s->deborde_y) limite_b = min2(limite_b, y + b->h);
     y += b->dy_contenu;

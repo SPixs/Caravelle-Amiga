@@ -176,7 +176,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
             if (large < 0 && k->genre == G_REMPLACE) {
                 int h;
                 remplacee_taille(d, k, cl, ph, &large, &h);
-            } else if (large < 0) {
+            } else if (large < 0 && (large = largeur_mot(d, k, q->l, cl)) < 0) {
                 large = etire ? cl - f->mc : largeur_ajustee(d, k, cl - f->mc);
             }
             if (k->genre != G_REMPLACE) large = borner_l(d, k, large, cl);
@@ -285,6 +285,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                     }
                 } else {
                     espace(&e, cl, ph, g->croise, g->taille);
+                    if (hauteur_dite(k, k->s->h, ph) >= 0) e.incertaine = 0;   /* sa propre hauteur est dite : ses pour-cent en partent */
                     placer_boite(d, k, &e);
                 }
                 dec = large - g->croise - g->mc;

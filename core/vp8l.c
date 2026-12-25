@@ -120,6 +120,7 @@ struct Decodeur {
     unsigned char longueurs[ALPHABET_VERT_MAX];
     struct Transformation t[TRANSFORMATIONS];
     int nb_t, vues;
+    unsigned char *vert;         /* S171 : la sortie n'est que le vert de chaque pixel */
 };
 
 static const unsigned char ordre_longueurs[19] = {17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -445,6 +446,75 @@ static int pixels(struct Decodeur *d, unsigned long *px, int largeur, int hauteu
     return depasse(l) ? VP8L_ABIME : VP8L_OK;
 }
 
+/* S171 : la même, un octet par pixel : son vert. Le rouge et le bleu doivent être nuls. L'opacité, lue, ne sert qu'à la clé du cache et au
+   prédicteur : elle doit être constante, donc la même partout, ou, derrière un prédicteur, d'un écart nul sauf au premier pixel. */
+static int pixels_verts(struct Decodeur *d, unsigned char *px, int largeur, int hauteur, const struct Groupe *groupes,
+                        int nb, const unsigned long *meta, int meta_bits, int meta_l, unsigned long *cache, int bits_cache)
+{
+    struct Lecteur *l = &d->l;
+    unsigned long total = (unsigned long)largeur * (unsigned long)hauteur, i = 0, taille_cache = cache ? 1UL << bits_cache : 0;
+    int x = 0, y = 0, ancien_y = -1, k, a0 = 0, a = 0, predit = 0;
+    const struct Groupe *g = groupes;
+    for (k = 0; k < nb; k++) if (groupes[k].c[1].unique || groupes[k].c[2].unique) return VP8L_NON_PRIS;
+    for (k = 0; k < d->nb_t; k++) predit |= d->t[k].type == T_PREDICTEUR;
+    while (i < total) {
+        int s;
+        unsigned long n = 1, dist = 0;
+        if (meta) {
+            unsigned long m = (meta[(unsigned long)(y >> meta_bits) * (unsigned long)meta_l + (unsigned long)(x >> meta_bits)] >> 8) & 0xFFFF;
+            if (m >= (unsigned long)nb) return VP8L_ABIME;
+            g = &groupes[m];
+        }
+        if (y != ancien_y) {
+            if (depasse(l)) return VP8L_ABIME;
+            ancien_y = y;
+        }
+        if ((s = symbole(l, &g->c[0])) < 0) return VP8L_ABIME;
+        if (s < 256) {
+            int o = symbole(l, &g->c[3]);
+            if (o < 0 || o > 255) return VP8L_ABIME;
+            if (!i) a0 = o, a = predit ? 0 : o;          /* a : celle de tous les suivants */
+            else if (o != a) return VP8L_NON_PRIS;
+            px[i] = (unsigned char)s;
+        } else if (s < 256 + 24) {
+            int sd;
+            n = valeur_prefixe(l, s - 256);
+            sd = symbole(l, &g->c[4]);
+            if (sd < 0 || sd >= 40) return VP8L_ABIME;
+            dist = valeur_prefixe(l, sd);
+            if (dist > 120) {
+                dist -= 120;
+            } else {
+                long dl = (long)distances[dist - 1][0] + (long)distances[dist - 1][1] * (long)largeur;
+                dist = dl < 1 ? 1 : (unsigned long)dl;
+            }
+            if (dist > i || n > total - i) return VP8L_ABIME;
+            if (dist == i && a0 != a) return VP8L_NON_PRIS;
+        } else {
+            unsigned long c = (unsigned long)(s - 256 - 24);
+            if (c >= taille_cache) return VP8L_ABIME;
+            if ((int)(cache[c] >> 24) != a) return VP8L_NON_PRIS;
+            px[i] = (unsigned char)(cache[c] >> 8);
+        }
+        {
+            unsigned long fin = i + n;
+            if (dist) for (; i < fin; i++) px[i] = px[i - dist];
+            if (cache) for (i = fin - n; i < fin; i++) {
+                unsigned long v = argb_vers(i ? a : a0, 0, px[i], 0);
+                cache[cle_cache(v, bits_cache)] = v;
+            }
+            i = fin;
+        }
+        x += (int)(n % (unsigned long)largeur);
+        y += (int)(n / (unsigned long)largeur);
+        if (x >= largeur) {
+            x -= largeur;
+            y++;
+        }
+    }
+    return depasse(l) ? VP8L_ABIME : VP8L_OK;
+}
+
 static unsigned long arrondi_haut(unsigned long n, int bits_bloc)
 {
     return (n + (1UL << bits_bloc) - 1) >> bits_bloc;
@@ -494,7 +564,8 @@ static int image_codee(struct Decodeur *d, unsigned long *px, int largeur, int h
         }
         if (depasse(l)) return VP8L_ABIME;
     }
-    r = pixels(d, px, largeur, hauteur, groupes, nb, meta, meta_bits, meta_l, cache, bits_cache);
+    r = niveau0 && d->vert ? pixels_verts(d, d->vert, largeur, hauteur, groupes, nb, meta, meta_bits, meta_l, cache, bits_cache)
+                           : pixels(d, px, largeur, hauteur, groupes, nb, meta, meta_bits, meta_l, cache, bits_cache);
     if (!niveau0) d->pile.pris = marque;                  /* groupes et cache rendus ; px reste à l'appelant */
     return r;
 }
@@ -662,6 +733,55 @@ static void defaire_index(const struct Transformation *t, unsigned long *px, int
         }
 }
 
+/* S171 : les deux qui changent le vert, sur un octet par pixel. */
+static void defaire_predicteur_vert(const struct Transformation *t, unsigned char *px, int hauteur)
+{
+    int w = t->largeur, tw = (int)arrondi_haut((unsigned long)w, t->bits), x, y;
+    for (x = 1; x < w; x++) px[x] = (unsigned char)(px[x] + px[x - 1]);
+    for (y = 1; y < hauteur; y++) {
+        unsigned char *ligne = px + (unsigned long)y * (unsigned long)w, *haut = ligne - w;
+        const unsigned long *modes = t->donnees + (unsigned long)(y >> t->bits) * (unsigned long)tw;
+        ligne[0] = (unsigned char)(ligne[0] + haut[0]);
+        for (x = 1; x < w;) {
+            int mode = (int)((modes[x >> t->bits] >> 8) & 15), fin = ((x >> t->bits) + 1) << t->bits;
+            if (fin > w) fin = w;
+            for (; x < fin; x++) {
+                int g = ligne[x - 1], h = haut[x], hg = haut[x - 1], hd = haut[x + 1], p, a, b;   /* haut[w] est ligne[0] */
+                switch (mode) {
+                case 1: p = g; break;
+                case 2: p = h; break;
+                case 3: p = hd; break;
+                case 4: p = hg; break;
+                case 5: p = ((g + hd) / 2 + h) / 2; break;
+                case 6: p = (g + hg) / 2; break;
+                case 7: p = (g + h) / 2; break;
+                case 8: p = (hg + h) / 2; break;
+                case 9: p = (h + hd) / 2; break;
+                case 10: p = ((g + hg) / 2 + (h + hd) / 2) / 2; break;
+                case 11:
+                    a = h - hg, b = g - hg;
+                    p = (a < 0 ? -a : a) < (b < 0 ? -b : b) ? g : h;
+                    break;
+                case 12: p = borne255(g + h - hg); break;
+                case 13: a = (g + h) / 2, p = borne255(a + (a - hg) / 2); break;
+                default: p = 0;
+                }
+                ligne[x] = (unsigned char)(ligne[x] + p);
+            }
+        }
+    }
+}
+
+static void defaire_index_vert(const struct Transformation *t, unsigned char *px, int hauteur)
+{
+    int w = t->largeur, pw = (int)arrondi_haut((unsigned long)w, t->bits), x, y;
+    int bpp = 8 >> t->bits, masque = (1 << bpp) - 1, par = (1 << t->bits) - 1;
+    for (y = hauteur - 1; y >= 0; y--)
+        for (x = w - 1; x >= 0; x--)
+            px[(unsigned long)y * (unsigned long)w + (unsigned long)x] =
+                (unsigned char)(t->donnees[(px[(unsigned long)y * (unsigned long)pw + (unsigned long)(x >> t->bits)] >> ((x & par) * bpp)) & masque] >> 8);
+}
+
 /* Lit une transformation ; largeur : celle de l'image à décoder, réduite par une indexation regroupée. */
 static int lire_transformation(struct Decodeur *d, int *largeur, int hauteur)
 {
@@ -711,7 +831,10 @@ static int flux(struct Decodeur *d, int largeur, int hauteur, unsigned long *arg
     if ((r = image_codee(d, argb, w, hauteur, 1)) != VP8L_OK) return r;
     for (k = d->nb_t - 1; k >= 0; k--) {                  /* défaites dans l'ordre inverse de leur lecture */
         const struct Transformation *t = &d->t[k];
-        if (t->type == T_PREDICTEUR) defaire_predicteur(t, argb, hauteur);
+        if (d->vert) {
+            if (t->type == T_PREDICTEUR) defaire_predicteur_vert(t, d->vert, hauteur);
+            else if (t->type == T_INDEX) defaire_index_vert(t, d->vert, hauteur);
+        } else if (t->type == T_PREDICTEUR) defaire_predicteur(t, argb, hauteur);
         else if (t->type == T_COULEUR) defaire_couleur(t, argb, hauteur);
         else if (t->type == T_VERT) defaire_vert(argb, (unsigned long)t->largeur * (unsigned long)hauteur);
         else defaire_index(t, argb, hauteur);
@@ -719,12 +842,12 @@ static int flux(struct Decodeur *d, int largeur, int hauteur, unsigned long *arg
     return VP8L_OK;
 }
 
-static int decoder(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb,
+static int decoder(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb, unsigned char *vert,
                    void *travail, unsigned long taille, int entete)
 {
     struct Pile p;
     struct Decodeur *dec;
-    if (!travail || !argb) return VP8L_TRAVAIL;
+    if (!travail || (!argb && !vert)) return VP8L_TRAVAIL;
     if (largeur < 1 || hauteur < 1 || largeur > TAILLE_MAX || hauteur > TAILLE_MAX) return VP8L_ABIME;
     p.base = (unsigned char *)travail;
     p.taille = taille;
@@ -732,6 +855,7 @@ static int decoder(const unsigned char *d, unsigned long n, int largeur, int hau
     dec = (struct Decodeur *)prendre(&p, sizeof(struct Decodeur));
     if (!dec) return VP8L_TRAVAIL;
     dec->pile = p;
+    dec->vert = vert;
     lecteur_ouvrir(&dec->l, d, n);
     if (entete) {
         if (n < 5 || d[0] != 0x2F) return VP8L_ABIME;
@@ -770,11 +894,17 @@ int vp8l_decoder(const unsigned char *d, unsigned long n, unsigned long *argb, v
 {
     int largeur, hauteur, alpha, r;
     if ((r = vp8l_info(d, n, &largeur, &hauteur, &alpha)) != VP8L_OK) return r;
-    return decoder(d, n, largeur, hauteur, argb, travail, taille, 1);
+    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 1);
 }
 
 int vp8l_decoder_brut(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb,
                       void *travail, unsigned long taille)
 {
-    return decoder(d, n, largeur, hauteur, argb, travail, taille, 0);
+    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 0);
+}
+
+int vp8l_decoder_vert(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned char *vert,
+                      void *travail, unsigned long taille)
+{
+    return decoder(d, n, largeur, hauteur, 0, vert, travail, taille, 0);
 }

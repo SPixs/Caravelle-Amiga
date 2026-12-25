@@ -13,11 +13,11 @@ struct Icone {
 };
 
 int icone_lue(const char *src, struct Icone *i);         /* rend 0 (et point 0) pour une adresse ordinaire */
-/* Le fichier d'une police (TrueType, ou WOFF 1) : ses octets une fois déplié (0 : ce n'en est pas une) ; son dépliage dans
-   police, avec ICONE_DEPLIAGE octets de travail. */
-#define ICONE_DEPLIAGE 40000UL
+/* Le fichier d'une police (TrueType, WOFF 1 ou 2) : ses octets une fois déplié (0 : ce n'en est pas une) et la mémoire de travail qu'il y
+   faut ; son dépliage dans police : 1, 0 s'il est abîmé, -1 si le dictionnaire mots (brotli.h), NULL, lui manque. */
 unsigned long icone_police_taille(const unsigned char *o, unsigned long n);
-int icone_police(const unsigned char *o, unsigned long n, unsigned char *police, unsigned long taille, void *travail);
+unsigned long icone_police_travail(const unsigned char *o, unsigned long n);
+int icone_police(const unsigned char *o, unsigned long n, unsigned char *police, unsigned long taille, const unsigned char *mots, void *travail);
 /* La taille de l'image de l'icône, dans une police dépliée ; 0 si le glyphe manque. */
 int icone_dimensions(const unsigned char *police, unsigned long n, const struct Icone *i, int *l, int *h);
 unsigned long icone_travail(int l, int h);

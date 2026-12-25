@@ -28,6 +28,7 @@ struct Telecharge {
     ULONG empreinte, n, age;
     UBYTE *octets;
     WORD nat_l, nat_h;               /* une image : sa taille naturelle, 0 sans */
+    UBYTE souple;                    /* des proportions seulement (image_dimensions) */
     UBYTE etat, police, pris;        /* pris : un décodage le lit */
     UBYTE epingle;                   /* une police dont la page affichée dessine les lettres */
     UBYTE veut;                      /* dans ce tour : demandé, et combien c'est pressé */

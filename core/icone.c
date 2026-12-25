@@ -1,6 +1,7 @@
 /* icone.c : une icône d'une police de la page (icone.h). */
 #include "icone.h"
 #include "truetype.h"
+#include "woff2.h"
 
 static int chiffre(char c)
 {
@@ -39,14 +40,22 @@ int icone_lue(const char *src, struct Icone *i)
 unsigned long icone_police_taille(const unsigned char *o, unsigned long n)
 {
     unsigned long t = tt_woff_taille(o, n);
+    if (!t) t = woff2_taille(o, n);
     if (t) return t;
     return n > 12 && ((o[0] == 0 && o[1] == 1 && o[2] == 0 && o[3] == 0) || (o[0] == 't' && o[1] == 'r' && o[2] == 'u' && o[3] == 'e'))
                ? n : 0;
 }
 
-int icone_police(const unsigned char *o, unsigned long n, unsigned char *police, unsigned long taille, void *travail)
+unsigned long icone_police_travail(const unsigned char *o, unsigned long n)
+{
+    unsigned long t = woff2_travail(o, n);
+    return t ? t : TT_WOFF_TRAVAIL;
+}
+
+int icone_police(const unsigned char *o, unsigned long n, unsigned char *police, unsigned long taille, const unsigned char *mots, void *travail)
 {
     unsigned long i;
+    if (woff2_taille(o, n)) return woff2_lire(o, n, police, taille, mots, travail);
     if (tt_woff_taille(o, n)) return tt_woff(o, n, police, taille, travail);
     if (taille < n) return 0;
     for (i = 0; i < n; i++) police[i] = o[i];

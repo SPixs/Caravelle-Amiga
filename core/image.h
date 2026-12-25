@@ -27,8 +27,14 @@ unsigned long image_travail(const unsigned char *octets, unsigned long n, int la
 int image_preparer(const unsigned char *octets, unsigned long n, int largeur, int hauteur, struct Palette *p,
                    void *travail, unsigned long taille, unsigned char *stylos, int rangee,
                    const unsigned char *fond);
+/* S170 : les mêmes en RVB24, à l'échelle de Chrome, pour la partie k de l'image (echelle.h ; NULL : entière). */
+struct Partie;
+unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, int *erreur);
+int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, void *travail,
+                       unsigned long taille, unsigned char *rvb, long rangee, const unsigned char *fond);
 /* La taille à pleine échelle d'après le début du fichier (S47) : 1 si elle est lue (GIF, PNG, JPEG, WebP), 0 s'il faut
    plus d'octets ou si le format n'est pas reconnu. */
+/* Rend 2 pour un <svg> qui n'a que des proportions (S171) : la place offerte fait sa taille ; svg_proportions (svg.h) les donne plus justes. */
 int image_dimensions(const unsigned char *octets, unsigned long n, int *largeur, int *hauteur);
 /* La taille d'une image dont la page ne donne qu'une partie (S47) : l'image fait largeur × hauteur pixels ; la page
    donne attr_largeur et attr_hauteur (0 s'ils sont absents). Ce qui manque suit les proportions de l'image. */

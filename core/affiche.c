@@ -5,6 +5,9 @@ static int max2(int a, int b) { return a > b ? a : b; }
 static int min2(int a, int b) { return a < b ? a : b; }
 static int pixel(int v) { return (v + PX / 2) >> 6; }     /* le bord d'une boîte, au pixel le plus proche */
 
+/* La même chose, déplacée de t par transform : Chrome arrondit la boîte, puis son déplacement. */
+static int posee(int v, int t) { return t & (PX - 1) ? pixel(v - t) + pixel(t) : pixel(v); }
+
 /* Une boîte positionnée, à peindre à son tour dans son contexte d'empilement. */
 struct Couche {
     struct Couche *suivante;
@@ -13,10 +16,13 @@ struct Couche {
     unsigned dessous;
     unsigned short coupe, coupe_abs;
     unsigned char alpha;
+    int tx, ty;
+    const struct Ombres *filtre;
+    unsigned char montre;
 };
 
 /* Où l'on est : le coin de la boîte parente, la découpe des boîtes ordinaires et celle des absolues, la couleur derrière. */
-struct Lieu { int x, y; unsigned short coupe, coupe_abs; unsigned char alpha; unsigned dessous; };
+struct Lieu { int x, y; unsigned short coupe, coupe_abs; unsigned char alpha; unsigned dessous; int tx, ty; const struct Ombres *filtre; unsigned char montre; };   /* tx, ty : ce que transform et translate y ajoutent */
 
 struct Peint {
     struct Affiche *a;
@@ -254,9 +260,9 @@ static struct Degrade *degrade_lire(struct Affiche *a, const char *t, int l, int
 {
     struct Degrade *g = (struct Degrade *)reserve_grand(a->r, sizeof(*g));
     long angle = 180, v;
-    int k, n = 0, i;
+    int k, n = 0, i, ancien = 0;                         /* ancien : -webkit-linear-gradient : le côté d'où il part, et des angles comptés à l'envers, depuis la droite */
     if (!g) return 0;
-    if (commence(t, "-webkit-")) t += 8;
+    if (commence(t, "-webkit-")) t += 8, ancien = 1;
     if (commence(t, "repeating-")) t += 10;
     g->rond = (short)commence(t, "radial");
     if (!g->rond && !commence(t, "linear")) return 0;
@@ -264,7 +270,16 @@ static struct Degrade *degrade_lire(struct Affiche *a, const char *t, int l, int
     if (*t) t++;
     while (est_blanc((unsigned char)*t)) t++;
     g->dx = g->dy = 0;
-    if (!g->rond && commence(t, "to ")) {
+    if (!g->rond && ancien && (*t == 'l' || *t == 'r' || *t == 't' || *t == 'b') && (commence(t, "left") || commence(t, "right") || commence(t, "top") || commence(t, "bottom"))) {
+        for (; *t && *t != ','; t++) {
+            if (commence(t, "right")) g->dx = -1;
+            else if (commence(t, "left")) g->dx = 1;
+            else if (commence(t, "top")) g->dy = 1;
+            else if (commence(t, "bottom")) g->dy = -1;
+        }
+        if (g->dx && g->dy) k = g->dx, g->dx = k * h, g->dy *= l;
+        if (*t) t++;
+    } else if (!g->rond && commence(t, "to ")) {
         int x = 0, y = 0;
         for (; *t && *t != ','; t++) {
             if (commence(t, "right")) x = 1;
@@ -279,6 +294,7 @@ static struct Degrade *degrade_lire(struct Affiche *a, const char *t, int l, int
         const char *p = t;
         if (nombre_simple(&p, &v) && (commence(p, "deg") || commence(p, "turn") || commence(p, "rad"))) {
             angle = commence(p, "deg") ? v / 1000 : commence(p, "turn") ? v * 360 / 1000 : v * 57296 / 1000000;
+            if (ancien) angle = 90 - angle;
             for (t = p; *t && *t != ','; t++) {}
             if (*t) t++;
         }
@@ -353,12 +369,11 @@ static struct Degrade *degrade_lire(struct Affiche *a, const char *t, int l, int
 #define DEGRADES_MAX 400                 /* un dégradé en carreaux plus petits que cela le ferait trop de fois : un seul, sur toute la boîte */
 
 /* L'image de fond de s, ou son masque, dans la boîte (x, y, l, h), dont les bords font b : un dégradé, ou des carreaux. */
-static void fond_image(struct Peint *q, const struct Style *s, int masque, const struct Lieu *u, int x, int y, int l, int h, const int *b, struct Coins *coins, unsigned dessous, unsigned lien)
+static void fond_couche(struct Peint *q, const struct Style *s, const struct FondStyle *f, int masque, const struct Lieu *u, int x, int y, int l, int h, const int *b, struct Coins *coins, unsigned dessous, unsigned lien)
 {
-    const struct FondStyle *f = &s->f[masque];
     const char *t = f->image;
     struct Affiche *a = q->a;
-    int px = x + b[3], py = y + b[0], pl = l - b[1] - b[3], ph = h - b[0] - b[2], tl = 0, th = 0, nl = 0, nh = 0;
+    int px = x + b[3], py = y + b[0], pl = l - b[1] - b[3], ph = h - b[0] - b[2], tl = 0, th = 0, nl = 0, nh = 0, souple = 0;
     struct Carreau *c;
     struct Op *o;
     unsigned n;
@@ -404,11 +419,11 @@ static void fond_image(struct Peint *q, const struct Style *s, int masque, const
     px -= q->avant;
     pl += q->avant + q->apres;
     if (!(f->taille == FT_LG && !LG_SPECIALE(f->l) && !LG_SPECIALE(f->h)) &&   /* deux longueurs : la sienne ne compte pas */
-        (!q->d->taille || !q->d->taille(q->d->ctx, t, &nl, &nh) || nl <= 0 || nh <= 0)) {
-        if (a->image) a->image(a->ctx, t, AFFICHE_LISTE, 0, dessous, 0, ordonnee(a, u, x, y, l, h));   /* sa taille est à demander */
+        (!q->d->taille || !(souple = q->d->taille(q->d->ctx, t, &nl, &nh)) || nl <= 0 || nh <= 0)) {
+        if (a->image) a->image(a->ctx, t, AFFICHE_LISTE, 0, 0, dessous, 0, ordonnee(a, u, x, y, l, h));   /* sa taille est à demander */
         return;
     }
-    if (f->taille == FT_COUVRE || f->taille == FT_CONTIENT) {
+    if (f->taille == FT_COUVRE || f->taille == FT_CONTIENT || (f->taille == FT_AUTO && souple == 2)) {   /* sans taille à lui : comme « contain » */
         int large = (long long)pl * nh > (long long)ph * nl;   /* la boîte est plus large que l'image */
         if (large == (f->taille == FT_COUVRE)) tl = pl, th = (int)(((long long)pl * nh + nl / 2) / nl);
         else th = ph, tl = (int)(((long long)ph * nl + nh / 2) / nh);
@@ -424,7 +439,7 @@ static void fond_image(struct Peint *q, const struct Style *s, int masque, const
         th = nh;
     }
     if (tl <= 0 || th <= 0) return;
-    if (!a->image || !(n = a->image(a->ctx, t, tl, th, dessous, 0, ordonnee(a, u, x, y, l, h)))) return;
+    if (!a->image || !(n = a->image(a->ctx, t, tl, th, 0, dessous, 0, ordonnee(a, u, x, y, l, h)))) return;
     if (!(c = (struct Carreau *)reserve_grand(a->r, sizeof(*c)))) return;
     c->x = px + (LG_SPECIALE(f->x) ? 0 : pixel(f->x.px + (int)((long long)(pl - tl) * PX * f->x.pc / LG_UN)));
     c->y = py + (LG_SPECIALE(f->y) ? 0 : pixel(f->y.px + (int)((long long)(ph - th) * PX * f->y.pc / LG_UN)));
@@ -453,6 +468,40 @@ static void fond_image(struct Peint *q, const struct Style *s, int masque, const
     (void)coins;
 }
 
+/* Toutes les couches, la dernière dessous (S171). */
+static void fond_image(struct Peint *q, const struct Style *s, int masque, const struct Lieu *u, int x, int y, int l, int h, const int *b, struct Coins *coins, unsigned dessous, unsigned lien)
+{
+    int k;
+    if (!masque && s->fonds) for (k = s->fonds->nb - 1; k >= 0; k--) fond_couche(q, s, &s->fonds->f[k], 0, u, x, y, l, h, b, coins, dessous, lien), dessous |= SUR_IMAGE;
+    fond_couche(q, s, &s->f[masque], masque, u, x, y, l, h, b, coins, dessous, lien);
+}
+
+/* background-clip: text : le fond de cette boîte attend ses lettres (encre_de). Un dégradé, ou une couleur ; une image n'y est pas peinte. */
+static void encre_garder(struct Peint *q, const struct Style *s, int x, int y, int l, int h)
+{
+    struct Affiche *a = q->a;
+    struct Encre *e = &a->encres[a->nb_encres];
+    struct Degrade *g = 0;
+    const char *t = s->f[0].image;
+    if (a->nb_encres == AFFICHE_ENCRES || l <= 0 || h <= 0) return;
+    if (t && (commence(t, "linear-") || commence(t, "radial-") || commence(t, "-webkit-") || commence(t, "repeating-"))) g = degrade_lire(a, t, l, h);
+    else if (s->fond_a && (g = (struct Degrade *)reserve_grand(a->r, sizeof(*g))) != 0) {   /* une couleur : un dégradé d'un seul arrêt */
+        g->rond = 0, g->nb = 1, g->dx = 0, g->dy = 1, g->cx = g->cy = 0, g->base = 0, g->longueur = 1;
+        g->t[0].p = 0, g->t[0].c = s->fond, g->t[0].a = s->fond_a;
+    }
+    if (!g) return;
+    g->coins = 0;
+    e->g = g, e->x = x, e->y = y, e->l = l, e->h = h;
+    a->nb_encres++;
+}
+
+static int encre_de(const struct Affiche *a, int x, int y)   /* celle de la dernière boîte qui contient ce point ; -1 sans */
+{
+    int k;
+    for (k = a->nb_encres - 1; k >= 0 && (x < a->encres[k].x || y < a->encres[k].y || x >= a->encres[k].x + a->encres[k].l || y >= a->encres[k].y + a->encres[k].h); k--) {}
+    return k;
+}
+
 static unsigned melange(unsigned dessous, unsigned c, int a)
 {
     unsigned r = 0;
@@ -476,15 +525,54 @@ static unsigned plus_clair(unsigned c, int num)          /* un bord en relief : 
     return (c >> 16 & 255) * (unsigned)num / 3 << 16 | (c >> 8 & 255) * (unsigned)num / 3 << 8 | (c & 255) * (unsigned)num / 3;
 }
 
+/* Les ombres d'une boîte de l × h pixels, de rayons r et de bords b : celles du dehors, ou celles du dedans. */
+static void ombres(struct Peint *q, const struct Style *s, const struct Lieu *u, int x, int y, int l, int h, const short *r, const int *b, int dedans)
+{
+    int i, k;
+    for (i = s->ombres->nb - 1; i >= 0; i--) {           /* la première par-dessus */
+        const struct Ombre *m = &s->ombres->o[i];
+        struct OmbreOp *z;
+        struct Op *o;
+        int e = m->dedans ? -m->etendue : m->etendue, loin = (m->flou > 0 ? m->flou * 3 / 2 : 0) + PX, x0, y0, x1, y1;
+        if (m->dedans != dedans || !(z = (struct OmbreOp *)reserve_grand(q->a->r, sizeof(*z)))) continue;
+        z->bx = x, z->by = y, z->bl = l, z->bh = h;
+        for (k = 0; k < 4; k++) z->r[k] = r[k];
+        if (dedans) {                                    /* contre l'intérieur des bords */
+            z->bx += b[3], z->by += b[0], z->bl -= b[1] + b[3], z->bh -= b[0] + b[2];
+            for (k = 0; k < 4; k++) z->r[k] = (short)max2(0, r[k] - max2(b[k], b[(k + 3) & 3]));
+            if (z->bl <= 0 || z->bh <= 0) continue;
+        }
+        z->x0 = z->bx * PX + m->x - e;
+        z->y0 = z->by * PX + m->y - e;
+        z->x1 = (z->bx + z->bl) * PX + m->x + e;
+        z->y1 = (z->by + z->bh) * PX + m->y + e;
+        z->flou = m->flou > 0 ? m->flou : 0;
+        z->dedans = (unsigned char)dedans;
+        for (k = 0; k < 4; k++) z->rayon[k] = (short)(z->r[k] ? max2(0, z->r[k] + e / PX) : 0);
+        if (z->x0 >= z->x1 || z->y0 >= z->y1) {
+            if (!dedans) continue;
+            z->x1 = z->x0, z->y1 = z->y0;
+        }
+        x0 = dedans ? z->bx : (z->x0 - loin) >> 6;
+        y0 = dedans ? z->by : (z->y0 - loin) >> 6;
+        x1 = dedans ? z->bx + z->bl : (z->x1 + loin + PX - 1) >> 6;
+        y1 = dedans ? z->by + z->bh : (z->y1 + loin + PX - 1) >> 6;
+        if (!(o = op(q->a, OP_OMBRE, u, x0, y0, x1 - x0, y1 - y0))) return;
+        o->couleur = m->c;
+        o->alpha = (unsigned char)opacite(u->alpha, m->a);
+        o->p = z;
+    }
+}
+
 /* Le fond et les bords d'une boîte, en 64es de pixel ; ce qui est derrière son contenu ensuite dans *dessous. */
 static void peindre_fond(struct Peint *q, const struct Style *s, const struct Lieu *u, int x64, int y64, int l64, int h64, const int *b64, int gauche, int droite,
                          unsigned *dessous, unsigned lien, int sans_fond)
 {
-    int x = pixel(x64), y = pixel(y64), l = pixel(x64 + l64) - x, h = pixel(y64 + h64) - y, b[4], k, r_vu, n = 0;
+    int x = posee(x64, u->tx), y = posee(y64, u->ty), l = posee(x64 + l64, u->tx) - x, h = posee(y64 + h64, u->ty) - y, b[4], k, r_vu, n = 0;
     short r[4];
     struct Coins *c = 0;
     struct Op *o;
-    if (s->cache || l <= 0 || h <= 0) return;
+    if ((s->cache && !u->montre) || l <= 0 || h <= 0) return;
     for (k = 0; k < 4; k++) b[k] = b64[k] >= PX ? b64[k] / PX : b64[k] > 0;
     if (!gauche) b[3] = 0;
     if (!droite) b[1] = 0;
@@ -492,6 +580,8 @@ static void peindre_fond(struct Peint *q, const struct Style *s, const struct Li
     if (!gauche) r[0] = r[3] = 0;
     if (!droite) r[1] = r[2] = 0;
     if (r_vu) c = coins_faire(q->a, r);
+    if (s->fond_lettres && !sans_fond) encre_garder(q, s, x, y, l, h), sans_fond = 1;
+    if (s->ombres && !sans_fond && gauche && droite) ombres(q, s, u, x, y, l, h, r, b, 0);
     if (!sans_fond && s->f[1].image) {                   /* un masque : la couleur du fond ne se voit qu'à travers (les icônes de Wikipédia) */
         if (s->fond_a) fond_image(q, s, 1, u, x, y, l, h, b, c, SUR_IMAGE, lien);
         sans_fond = 1;
@@ -507,6 +597,7 @@ static void peindre_fond(struct Peint *q, const struct Style *s, const struct Li
         fond_image(q, s, 0, u, x, y, l, h, b, c, *dessous, lien);
         *dessous |= SUR_IMAGE;
     }
+    if (s->ombres && !sans_fond && gauche && droite) ombres(q, s, u, x, y, l, h, r, b, 1);
     for (k = 0; k < 4; k++) n += b[k] && s->bord_s[k] && s->bord_a[k];
     if (!n) return;
     if (!r_vu && s->bord_s[0] <= BS_PLEIN && s->bord_s[1] <= BS_PLEIN && s->bord_s[2] <= BS_PLEIN && s->bord_s[3] <= BS_PLEIN) {   /* des traits droits */
@@ -558,6 +649,33 @@ static int vrai_contexte(const struct Boite *b)          /* il empile lui-même 
     return !s->z_auto || s->transforme || s->opacite < 255 || s->position == POS_FIXE;
 }
 
+static int contenu_vu(const struct Boite *b, int prof)   /* du texte ou une image */
+{
+    const struct Boite *k;
+    const struct LigneB *l;
+    const struct Item *i;
+    if (b->genre == G_REMPLACE || b->s->f[0].image || prof > 40) return 1;
+    if (b->genre == G_LIGNES) {
+        for (l = b->u.f.lignes; l; l = l->suivante) {
+            const struct Frag *f;
+            int j;
+            for (f = l->frags; f; f = f->suivant) if (f->item->genre == I_TEXTE) for (j = 0; j < f->n; j++) if (f->t[j] != ' ') return 1;
+        }
+        for (i = b->u.f.items; i; i = i->suivant) if (i->b && contenu_vu(i->b, prof + 1)) return 1;
+    }
+    for (k = b->premiere; k; k = k->suivante) if (contenu_vu(k, prof + 1)) return 1;
+    return 0;
+}
+
+/* L'écran d'attente qu'un script enlèverait : fixe, vide, opaque, devant toute la page. */
+static int ecran_d_attente(const struct Peint *q, const struct Boite *b)
+{
+    const struct Style *s = b->s;
+    return s->position == POS_FIXE && s->fond_a == 255 && !s->z_auto && s->z > 0 && b->l >= q->d->vue_l && b->h >= q->d->vue_h && !contenu_vu(b, 0);
+}
+
+static int invisible(const struct Peint *q, const struct Boite *b) { return (b->s->opacite == 0 && !attend_defilement(b)) || b->s->rogne || b->s->nul || ecran_d_attente(q, b); }
+
 /* Le lieu du contenu de b, posée en u : son coin, sa découpe. */
 static struct Lieu dedans(struct Peint *q, const struct Boite *b, const struct Lieu *u)
 {
@@ -565,6 +683,9 @@ static struct Lieu dedans(struct Peint *q, const struct Boite *b, const struct L
     const struct Style *s = b->s;
     v.x = u->x + b->x;
     v.y = u->y + b->y;
+    if (s->transforme && (s->opacite || !attend_defilement(b))) v.tx += lg(s->tx, b->l), v.ty += lg(s->ty, b->h);
+    if (s->cache && !v.montre) v.montre = (unsigned char)attend_defilement(b);
+    if (s->filtre) v.filtre = s->filtre;
     if ((s->deborde_x || s->deborde_y) && b->parent && !(b->n && b->n->balise == B_BODY)) {   /* celle de <body> est celle de la fenêtre */
         int x0 = s->deborde_x ? pixel(v.x + b->b[3]) : -0x3FFFFFFF, y0 = s->deborde_y ? pixel(v.y + b->b[0]) : -0x3FFFFFFF;
         int x1 = s->deborde_x ? pixel(v.x + b->l - b->b[1]) : 0x3FFFFFFF, y1 = s->deborde_y ? pixel(v.y + b->h - b->b[2]) : 0x3FFFFFFF;
@@ -578,7 +699,6 @@ static struct Lieu dedans(struct Peint *q, const struct Boite *b, const struct L
     return v;
 }
 
-static int invisible(const struct Boite *b) { return b->s->opacite == 0 || b->s->rogne; }
 
 static void contexte(struct Peint *q, const struct Boite *b, const struct Lieu *u);
 static void interieur(struct Peint *q, const struct Boite *b, const struct Lieu *v, int prof);
@@ -589,9 +709,11 @@ static void ramasser(struct Peint *q, const struct Boite *b, const struct Lieu *
 static void ramasser_enfant(struct Peint *q, const struct Boite *k, const struct Lieu *v, struct Couche ***fin, int prof)
 {
     struct Lieu w = *v;
-    if (invisible(k)) return;
+    if (invisible(q, k)) return;
+    if (k->s->position == POS_ABSOLUE || k->s->position == POS_FIXE) w.montre = 0;
     if (k->s->position == POS_ABSOLUE) w.coupe = v->coupe_abs;
     else if (k->s->position == POS_FIXE) w.coupe = 0;
+    if (k->hors_flux) w.dessous |= SUR_IMAGE;            /* une absolue peut couvrir n'importe quoi, et ses descendants avec elle */
     if (positionnee(k)) {
         struct Couche *c = (struct Couche *)d_prendre(q->d, sizeof(*c)), **p = *fin;
         if (!c) return;
@@ -602,7 +724,11 @@ static void ramasser_enfant(struct Peint *q, const struct Boite *k, const struct
         c->coupe = w.coupe;
         c->coupe_abs = w.coupe_abs;
         c->alpha = w.alpha;
-        c->dessous = w.dessous | (k->hors_flux ? SUR_IMAGE : 0);   /* une absolue peut couvrir n'importe quoi */
+        c->tx = w.tx;
+        c->ty = w.ty;
+        c->filtre = w.filtre;
+        c->montre = w.montre;
+        c->dessous = w.dessous;
         c->suivante = 0;
         *p = c;
         *fin = &c->suivante;
@@ -627,42 +753,114 @@ static void ramasser(struct Peint *q, const struct Boite *b, const struct Lieu *
 
 static int commence_par(const char *t, const char *m) { if (!t) return 0; while (*m && (*t | 32) == *m) t++, m++; return !*m; }
 
+/* object-fit et object-position, sur un côté : de l'image, longue de exacte 64es de pixel, ce qui se voit dans une boîte de p pixels. Rend la
+   longueur de cette partie, en pixels ; *place : son début dans la boîte ; *taille et *debut : struct Partie. */
+static int cadrer(struct Lg g, int p, int exacte, int *place, int *taille, int *debut)
+{
+    int d = g.px + (int)((long long)(p * PX - exacte) * g.pc / LG_UN), l;
+    if (exacte > p * PX && d <= 0 && d + exacte >= p * PX) {   /* plus grande : la boîte entière */
+        *place = 0;
+        *taille = exacte;
+        *debut = -d;
+        return p;
+    }
+    *place = pixel(d);
+    l = max2(1, pixel(d + exacte) - *place);
+    *taille = l * PX;
+    *debut = 0;
+    return l;
+}
+
+/* filter: drop-shadow() (S171) : l'ombre d'une image, ou de chaque texte, sous eux. */
+static void ombre_image(struct Peint *q, const struct Ombres *z, const struct Lieu *u, unsigned n, int x, int y, int l, int h)
+{
+    int i;
+    for (i = z->nb - 1; i >= 0; i--) {
+        const struct Ombre *m = &z->o[i];
+        int e = min2(m->flou, 40 * PX), loin = (3 * e + PX - 1) / PX + 1, dx = pixel(m->x), dy = pixel(m->y);
+        struct Carreau *c = (struct Carreau *)reserve_grand(q->a->r, sizeof(*c));
+        struct Op *o;
+        if (!c || !(o = op(q->a, OP_OMBRE_IMAGE, u, x + dx - loin, y + dy - loin, l + 2 * loin, h + 2 * loin))) return;
+        c->x = x + dx, c->y = y + dy, c->l = (short)min2(l, 32000), c->h = (short)min2(h, 32000);
+        c->repete = 0;
+        c->bx = c->by = c->bl = c->bh = 0;
+        o->n = (int)n;
+        o->p = c;
+        o->style = (unsigned char)pixel(e);
+        o->couleur = m->c;
+        o->alpha = (unsigned char)opacite(u->alpha, m->a);
+    }
+}
+
+static void ombres_texte(struct Peint *q, const struct Ombres *z, int filtre, const struct Lieu *u, const struct Op *t, int montee, int descente)
+{
+    struct Op s = *t;                                    /* sa place peut bouger avec la liste */
+    int i;
+    for (i = z->nb - 1; i >= 0; i--) {
+        const struct Ombre *m = &z->o[i];
+        int e = min2(filtre ? m->flou : m->flou / 2, 40 * PX), loin = (3 * e + PX - 1) / PX + 2;
+        struct OmbreLettres *c = (struct OmbreLettres *)reserve_grand(q->a->r, sizeof(*c));
+        struct Op *o;
+        if (!c) return;
+        c->t = (const char *)s.p, c->n = s.n, c->blanc = s.h, c->flou = (short)max2(e, 0);
+        c->x = s.x + m->x;
+        c->y = s.y + pixel(m->y);
+        if (!(o = op(q->a, OP_OMBRE_TEXTE, u, (c->x >> 6) - loin, c->y - montee - loin, (s.l >> 6) + 2 + 2 * loin, montee + descente + 2 * loin))) return;
+        o->p = c;
+        o->sorte = s.sorte;
+        o->style = (unsigned char)(s.style & ~ENCRE_FOND);
+        o->couleur = m->c;
+        o->alpha = (unsigned char)opacite(u->alpha, m->a);
+    }
+}
+
 static void image_op(struct Peint *q, const struct Boite *b, const struct Lieu *u, const char *src, unsigned dessous)
 {
     const struct Style *s = b->s;
     int x64 = u->x + b->x + b->b[3] + b->r[3], y64 = u->y + b->y + b->b[0] + b->r[0];
-    int x = pixel(x64), y = pixel(y64), l = pixel(x64 + b->l - cadre_l(b)) - x, h = pixel(y64 + b->h - cadre_h(b)) - y, il = l, ih = h, nl = b->u.i.nat_l, nh = b->u.i.nat_h;
+    int tx = u->tx + (s->transforme ? lg(s->tx, b->l) : 0), ty = u->ty + (s->transforme ? lg(s->ty, b->h) : 0);
+    int x = posee(x64, tx), y = posee(y64, ty), l = posee(x64 + b->l - cadre_l(b), tx) - x, h = posee(y64 + b->h - cadre_h(b), ty) - y, il = l, ih = h, ix, iy, el, eh, nl = b->u.i.nat_l, nh = b->u.i.nat_h;
     struct Lieu v = *u;
     struct Op *o;
+    struct Partie k;
+    int entiere;
     unsigned n;
     short r[4];
     if (!src || !*src || !q->a->image) return;
+    if (s->filtre || u->filtre) dessous |= SUR_IMAGE;    /* son ombre est dessous */
     if (b->remplace == R_IMAGE && !nl && b->u.i.manque != 1 && s->ajuste && q->d->taille) q->d->taille(q->d->ctx, src, &nl, &nh);
     if ((b->remplace == R_IMAGE && b->u.i.manque) || (b->remplace == R_ICONE && !nl)) {   /* sa taille est à demander */
         int o = ordonnee(q->a, u, x, y, max2(l, 1), max2(h, 1)), paresse = b->n && b->n->genre == N_ELEMENT && commence_par(noeud_valeur(b->n, AT_LOADING), "lazy");
         if (o == AFFICHE_JAMAIS && !paresse) o = AFFICHE_CACHEE;   /* loading="lazy" : Chrome non plus ne la charge pas */
-        if (b->u.i.manque == 2 && b->remplace == R_IMAGE) q->a->image(q->a->ctx, src, AFFICHE_RETOUCHE, s->ratio_l << 16 | s->ratio_h, dessous, 0, o);
-        else q->a->image(q->a->ctx, src, AFFICHE_PLACE, 0, dessous, 0, o);
+        if (b->u.i.manque == 2 && b->remplace == R_IMAGE) q->a->image(q->a->ctx, src, AFFICHE_RETOUCHE, s->ratio_l << 16 | s->ratio_h, 0, dessous, 0, o);
+        else q->a->image(q->a->ctx, src, AFFICHE_PLACE, 0, 0, dessous, 0, o);
     }
     if (l <= 0 || h <= 0) return;
+    el = l * PX;
+    eh = h * PX;
     if (b->remplace == R_IMAGE && s->ajuste && !nl) {   /* son cadrage en dépend, pas sa place */
-        q->a->image(q->a->ctx, src, AFFICHE_LISTE, 0, dessous, 0, ordonnee(q->a, u, x, y, l, h));
+        q->a->image(q->a->ctx, src, AFFICHE_LISTE, 0, 0, dessous, 0, ordonnee(q->a, u, x, y, l, h));
         return;
     }
     if (b->remplace == R_IMAGE && s->ajuste && nl > 0 && nh > 0) {   /* object-fit */
         long long pl = (long long)l * nh, ph = (long long)h * nl;
         int mode = s->ajuste;
         if (mode == AJ_REDUIT) mode = nl <= l && nh <= h ? AJ_AUCUN : AJ_CONTIENT;
-        if (mode == AJ_AUCUN) il = nl, ih = nh;
-        else if ((pl > ph) == (mode == AJ_COUVRE)) il = l, ih = (int)(pl / nl);
-        else ih = h, il = (int)(ph / nh);
-        if (il < 1) il = 1;
-        if (ih < 1) ih = 1;
+        if (mode == AJ_AUCUN) el = nl * PX, eh = nh * PX;
+        else if ((pl > ph) == (mode == AJ_COUVRE)) eh = (int)(pl * PX / nl);
+        else el = (int)(ph * PX / nh);
     }
+    il = cadrer(s->cadrage[0], l, el, &ix, &k.l, &k.x);
+    ih = cadrer(s->cadrage[1], h, eh, &iy, &k.h, &k.y);
+    if (tx & (PX - 1)) k.x += pixel(tx) * PX - tx;       /* une fraction de pixel : Chrome la prend entre ceux de l'image */
+    if (ty & (PX - 1)) k.y += pixel(ty) * PX - ty;
     if (rayons(s, l, h, r)) v.coupe = coupe_faire(q->a, u->coupe, x, y, x + l, y + h, r);
-    else if (il > l || ih > h) v.coupe = coupe_faire(q->a, u->coupe, x, y, x + l, y + h, 0);
-    n = q->a->proche ? q->a->proche(q->a->ctx, src, &il, &ih, dessous, b->lien, ordonnee(q->a, &v, x, y, l, h)) : 0;
-    if ((!n && !(n = q->a->image(q->a->ctx, src, il, ih, dessous, b->lien, ordonnee(q->a, &v, x, y, l, h)))) || !(o = op(q->a, OP_IMAGE, &v, x + (l - il) / 2, y + (h - ih) / 2, il, ih))) return;
+    else if (ix < 0 || iy < 0 || ix + il > l || iy + ih > h) v.coupe = coupe_faire(q->a, u->coupe, x, y, x + l, y + h, 0);
+    entiere = PARTIE_ENTIERE(&k, il, ih);
+    n = q->a->proche && entiere ? q->a->proche(q->a->ctx, src, &il, &ih, dessous, b->lien, ordonnee(q->a, &v, x, y, l, h)) : 0;
+    if (!n && !(n = q->a->image(q->a->ctx, src, il, ih, entiere ? 0 : &k, dessous, b->lien, ordonnee(q->a, &v, x, y, l, h)))) return;
+    if (s->filtre || u->filtre) ombre_image(q, s->filtre ? s->filtre : u->filtre, u, n, x + ix, y + iy, il, ih);
+    if (!(o = op(q->a, OP_IMAGE, &v, x + ix, y + iy, il, ih))) return;
     o->n = (int)n;
     o->lien = b->lien;
 }
@@ -701,7 +899,7 @@ static void remplacee(struct Peint *q, const struct Boite *b, const struct Lieu 
 {
     int x64 = u->x + b->x, y64 = u->y + b->y;
     struct Op *o;
-    if (b->s->cache) return;
+    if (b->s->cache && !u->montre && !attend_defilement(b)) return;
     switch (b->remplace) {
     case R_IMAGE: image_op(q, b, u, b->u.i.src, dessous); break;
     case R_SVG: image_op(q, b, u, source_svg(q, b), dessous); break;
@@ -734,7 +932,7 @@ static void puce(struct Peint *q, const struct Boite *b, const struct Lieu *u)
     const struct LisseSorte *t;
     int sorte = sorte_de(q->d, s), base = b->base >= 0 ? b->base : 0, asc, x = u->x + b->x + b->b[3] + b->r[3], y;
     struct Op *o;
-    if (s->cache) return;
+    if (s->cache && !u->montre) return;
     t = &q->d->lisse->sortes[sorte];
     asc = t->montee;
     if (b->base < 0) base = b->b[0] + b->r[0] + asc * PX;
@@ -781,7 +979,7 @@ static void lignes(struct Peint *q, const struct Boite *b, const struct Lieu *v,
             const struct Style *s = e->item->s;
             const struct LisseSorte *t = &q->d->lisse->sortes[e->item->sorte ? e->item->sorte : sorte_de(q->d, s)];
             int b64[4], k, haut, bas;
-            if (s->cache || (!s->fond_a && !s->f[0].image && !s->bord[0] && !s->bord[1] && !s->bord[2] && !s->bord[3])) continue;
+            if ((s->cache && !v->montre) || (!s->fond_a && !s->f[0].image && !s->bord[0] && !s->bord[1] && !s->bord[2] && !s->bord[3])) continue;
             for (k = 0; k < 4; k++) b64[k] = s->bord[k];
             haut = base + e->dy - t->montee * PX - s->bord[0] - lg(s->remb[0], b->l);
             bas = base + e->dy + t->descente * PX + s->bord[2] + lg(s->remb[2], b->l);
@@ -807,11 +1005,23 @@ static void lignes(struct Peint *q, const struct Boite *b, const struct Lieu *v,
             const struct Style *s = i->s;
             struct Op *o;
             const struct LisseSorte *t;
-            int st;
-            if (i->genre != I_TEXTE || s->cache || !s->couleur_a || f->n <= 0) continue;
+            int st, ea = s->encre_dite ? s->encre_a : s->couleur_a, enc = -1;
+            const struct Ombres *z[2];
+            struct Op modele;
+            if (i->genre != I_TEXTE || (s->cache && !v->montre) || f->n <= 0) continue;
+            z[0] = v->filtre;
+            z[1] = s->ombres_texte;
+            if (ea < 255 && q->a->nb_encres) enc = encre_de(q->a, pixel(cx + l->dx + f->x + f->l / 2), pixel(base + f->dy) - 1);
+            if (!ea && enc < 0 && !z[1]) continue;
             t = &q->d->lisse->sortes[i->sorte];
             st = (s->gras ? 1 : 0) | (s->italique ? 2 : 0) | (s->deco & DECO_SOUS ? TRAIT_SOUS : 0) | (s->deco & DECO_BARRE ? TRAIT_BARRE : 0) | (s->deco & DECO_SUR ? TRAIT_SUR : 0);
-            if (!(o = op(q->a, OP_TEXTE, v, cx + l->dx + f->x, pixel(base + f->dy), f->l, l->blanc))) return;
+            modele.x = cx + l->dx + f->x, modele.y = pixel(base + f->dy), modele.l = f->l, modele.h = l->blanc;
+            modele.p = f->t, modele.n = f->n, modele.sorte = i->sorte, modele.style = (unsigned char)st;
+            if (z[0] && (ea || enc >= 0)) ombres_texte(q, z[0], 1, v, &modele, t->montee, t->descente);
+            if (s->filtre && s->filtre != z[0] && (ea || enc >= 0)) ombres_texte(q, s->filtre, 1, v, &modele, t->montee, t->descente);   /* un élément en ligne */
+            if (z[1]) ombres_texte(q, z[1], 0, v, &modele, t->montee, t->descente);
+            if (!ea && enc < 0) continue;
+            if (!(o = op(q->a, OP_TEXTE, v, modele.x, modele.y, f->l, l->blanc))) return;
             {
                 struct PaquetOps *p = q->a->paquets[q->a->nb_paquets - 1];
                 p->y0 = min2(p->y0, o->y - t->montee - 4);
@@ -820,16 +1030,16 @@ static void lignes(struct Peint *q, const struct Boite *b, const struct Lieu *v,
             o->p = f->t;
             o->n = f->n;
             o->sorte = i->sorte;
-            o->style = (unsigned char)st;
-            o->couleur = s->couleur;
+            o->style = (unsigned char)(st | (enc >= 0 ? ENCRE_FOND : 0));
+            o->couleur = enc >= 0 ? (unsigned)enc : s->encre_dite ? s->encre : s->couleur;
             o->lien = i->lien;
-            o->alpha = (unsigned char)opacite(v->alpha, s->couleur_a);
+            o->alpha = (unsigned char)opacite(v->alpha, enc >= 0 ? 255 : ea);
         }
     }
     {
         const struct Item *i;
         for (i = b->u.f.items; i; i = i->suivant)        /* les boîtes d'un seul tenant : chacune tout à la fois */
-            if (i->genre == I_ATOME && i->b && !positionnee(i->b) && !invisible(i->b)) {
+            if (i->genre == I_ATOME && i->b && !positionnee(i->b) && !invisible(q, i->b)) {
                 struct Lieu x = *v, y;
                 x.dessous = fond_boite(q, i->b, v);
                 if (i->b->genre == G_REMPLACE) {
@@ -846,8 +1056,10 @@ static void lignes(struct Peint *q, const struct Boite *b, const struct Lieu *v,
 static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct Lieu *u)
 {
     unsigned dessous = u->dessous;
+    struct Lieu ici;
     int corps = b->n && (b == q->d->racine || (b->n->balise == B_BODY && !q->d->racine->s->fond_a && !q->d->racine->s->f[0].image));   /* le fond de la toile */
     struct Op *o;
+    if (b->s->cache && !u->montre && attend_defilement(b)) ici = *u, ici.montre = 1, u = &ici;
     if (b->genre == G_RANGEE) {
         const struct Style *g = b->u.g.groupe;
         static const int zero[4];
@@ -884,7 +1096,7 @@ static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct 
         peindre_fond(q, b->s, u, u->x + b->x, u->y + b->y, b->l, b->h, b->premiere ? zero : b->b, 1, 1, &dessous, 0, 0);
         return dessous;
     }
-    if (b->lien && b->genre != G_REMPLACE && b->n && (b->n->balise == B_A || b->n->balise == B_BUTTON || b->n->balise == B_INPUT) && !b->s->cache && (o = op(q->a, OP_LIEN, u, pixel(u->x + b->x), pixel(u->y + b->y), pixel(b->l), pixel(b->h))) != 0)
+    if (b->lien && b->genre != G_REMPLACE && b->n && (b->n->balise == B_A || b->n->balise == B_BUTTON || b->n->balise == B_INPUT) && (!b->s->cache || u->montre) && (o = op(q->a, OP_LIEN, u, pixel(u->x + b->x), pixel(u->y + b->y), pixel(b->l), pixel(b->h))) != 0)
         o->lien = b->lien;
     if (legende_de(b) && b->b[0]) {                      /* son bord du haut passe au milieu de sa légende, sans la traverser */
         const struct Boite *g = legende_de(b);
@@ -908,7 +1120,7 @@ static void phase(struct Peint *q, const struct Boite *b, const struct Lieu *v, 
         if (p == 2) lignes(q, b, v, prof);
         if (p == 1)
             for (i = b->u.f.items; i; i = i->suivant)
-                if (i->genre == I_FLOTTANT && i->b && !positionnee(i->b) && !invisible(i->b)) {
+                if (i->genre == I_FLOTTANT && i->b && !positionnee(i->b) && !invisible(q, i->b)) {
                     struct Lieu x = *v, y;
                     x.dessous = fond_boite(q, i->b, v);
                     if (i->b->genre == G_REMPLACE) {
@@ -922,7 +1134,7 @@ static void phase(struct Peint *q, const struct Boite *b, const struct Lieu *v, 
     }
     for (k = b->premiere; k; k = k->suivante) {
         struct Lieu x = *v, y;
-        if (positionnee(k) || invisible(k)) continue;
+        if (positionnee(k) || invisible(q, k)) continue;
         if (b->genre == G_FLEX || b->genre == G_GRILLE) {   /* chaque boîte d'un flex se peint d'un seul tenant */
             if (p != 2) continue;
             x.dessous = fond_boite(q, k, v);
@@ -957,8 +1169,8 @@ static void contexte(struct Peint *q, const struct Boite *b, const struct Lieu *
     struct Couche *liste = 0, **fin = &liste, *c;
     struct Lieu x = *u, v;
     int z, suivant;
-    if (invisible(b)) return;
-    if (b->s->opacite < 255) x.alpha = (unsigned char)opacite(x.alpha, b->s->opacite);
+    if (invisible(q, b)) return;
+    if (b->s->opacite && b->s->opacite < 255) x.alpha = (unsigned char)opacite(x.alpha, b->s->opacite);
     x.dessous = fond_boite(q, b, &x);
     if (b->genre == G_REMPLACE) {
         remplacee(q, b, &x, x.dessous);
@@ -970,7 +1182,7 @@ static void contexte(struct Peint *q, const struct Boite *b, const struct Lieu *
         if (!suivant) break;
         for (c = liste; c; c = c->suivante)
             if (c->z == suivant) {
-                struct Lieu w = {c->x, c->y, c->coupe, c->coupe_abs, c->alpha, c->dessous};
+                struct Lieu w = {c->x, c->y, c->coupe, c->coupe_abs, c->alpha, c->dessous, c->tx, c->ty, c->filtre, c->montre};
                 contexte(q, c->b, &w);
             }
     }
@@ -980,7 +1192,7 @@ static void contexte(struct Peint *q, const struct Boite *b, const struct Lieu *
         for (c = liste; c; c = c->suivante) {
             struct Lieu w;
             if (c->z != z) continue;
-            w.x = c->x, w.y = c->y, w.coupe = c->coupe, w.coupe_abs = c->coupe_abs, w.alpha = c->alpha, w.dessous = c->dessous;
+            w.x = c->x, w.y = c->y, w.coupe = c->coupe, w.coupe_abs = c->coupe_abs, w.alpha = c->alpha, w.dessous = c->dessous, w.tx = c->tx, w.ty = c->ty, w.filtre = c->filtre, w.montre = c->montre;
             if (vrai_contexte(c->b)) contexte(q, c->b, &w);
             else {                                       /* z-index: auto : ses descendants positionnés sont déjà dans la liste */
                 struct Lieu y;
@@ -1008,6 +1220,7 @@ int affiche_faire(struct Affiche *a, struct Disposition *d, struct Reserve *r)
     a->paquets = 0;
     a->nb_paquets = a->places = a->nb_coupes = a->places_coupes = a->plein = 0;
     a->nb = 0;
+    a->nb_encres = 0;
     a->coupes = 0;
     a->fond = 0xFFFFFF;
     a->fond_dit = 0;
@@ -1017,7 +1230,9 @@ int affiche_faire(struct Affiche *a, struct Disposition *d, struct Reserve *r)
     q.a = a;
     q.d = d;
     q.avant = q.apres = q.tout_l = 0;
-    u.x = u.y = 0;
+    u.x = u.y = u.tx = u.ty = 0;
+    u.filtre = 0;
+    u.montre = 0;
     u.alpha = 255;
     u.coupe = u.coupe_abs = 0;
     u.dessous = 0xFFFFFF;

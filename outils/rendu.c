@@ -31,9 +31,11 @@
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include "brotli.h"
 #include "description.h"
 #include "icone.h"
 #include "image.h"
+#include "svg.h"
 #include "page.h"
 #include "moteur.h"
 #include "source.h"
@@ -302,10 +304,22 @@ static unsigned char *police_icone(const char *chemin, unsigned long *n)
 {
     long m;
     unsigned char *o = (unsigned char *)lire_fichier(chemin, &m), *d = NULL;
-    void *travail = malloc(ICONE_DEPLIAGE);
-    if (o && (*n = icone_police_taille(o, (unsigned long)m)) != 0 && (d = malloc(*n)) != NULL && !icone_police(o, (unsigned long)m, d, *n, travail)) {
-        free(d);
-        d = NULL;
+    void *travail = o ? malloc(icone_police_travail(o, (unsigned long)m)) : NULL;
+    if (o && (*n = icone_police_taille(o, (unsigned long)m)) != 0 && (d = malloc(*n)) != NULL) {
+        int r = icone_police(o, (unsigned long)m, d, *n, NULL, travail);
+        if (r < 0) {                                     /* WOFF 2 : le dictionnaire, à côté des lettres lissées */
+            char nom[4096];
+            long k;
+            unsigned char *mots;
+            snprintf(nom, sizeof(nom), "%s/Brotli.mots", getenv("RENDU_LISSES") ? getenv("RENDU_LISSES") : "build/polices/lisses");
+            mots = (unsigned char *)lire_fichier(nom, &k);
+            r = mots && k == (long)BROTLI_MOTS ? icone_police(o, (unsigned long)m, d, *n, mots, travail) : 0;
+            free(mots);
+        }
+        if (r <= 0) {
+            free(d);
+            d = NULL;
+        }
     }
     free(o);
     free(travail);
@@ -313,6 +327,8 @@ static unsigned char *police_icone(const char *chemin, unsigned long *n)
 }
 
 /* La taille de l'image src d'après son fichier : dossier de la page, ou racine pour « /chemin ». */
+static int proportions;                                 /* pour le moteur d'Horizon : celles d'un <svg> sans taille, au plus juste */
+static int souple;                                      /* la dernière n'a que des proportions (image_dimensions) */
 static void apprendre(const char *src, const char *racine, const char *dossier, int *largeur, int *hauteur)
 {
     static unsigned char debut[65536];
@@ -320,6 +336,7 @@ static void apprendre(const char *src, const char *racine, const char *dossier, 
     size_t n;
     FILE *f;
     *largeur = *hauteur = fictives ? 16 : 0;
+    souple = 0;
     struct Icone icone;
     if (icone_lue(src, &icone)) {                        /* RF87 */
         unsigned long t = 0;
@@ -332,7 +349,9 @@ static void apprendre(const char *src, const char *racine, const char *dossier, 
     if (source_taille(src)) {                            /* S160 */
         unsigned char *o = malloc(source_taille(src));
         unsigned long m = o ? source_ecrire(src, o) : 0;
-        if (!o || !image_dimensions(o, m, largeur, hauteur)) *largeur = *hauteur = 0;
+        int r = o ? image_dimensions(o, m, largeur, hauteur) : 0;
+        if (!r) *largeur = *hauteur = 0;
+        souple = r == 2 && proportions && svg_proportions(o, m, largeur, hauteur);
         free(o);
         return;
     }
@@ -340,7 +359,9 @@ static void apprendre(const char *src, const char *racine, const char *dossier, 
     if (!(f = fopen(chemin, "rb"))) return;
     n = fread(debut, 1, sizeof(debut), f);
     fclose(f);
-    if (!image_dimensions(debut, (unsigned long)n, largeur, hauteur)) *largeur = *hauteur = fictives ? 16 : 0;
+    int r = image_dimensions(debut, (unsigned long)n, largeur, hauteur);
+    if (!r) *largeur = *hauteur = fictives ? 16 : 0;
+    souple = r == 2 && proportions && svg_proportions(debut, (unsigned long)n, largeur, hauteur);
 }
 
 static struct MesureTableau mesures[TABLEAU_CONNUS];   /* retenues à la première lecture (S56) */
@@ -497,7 +518,7 @@ static const char *racine_h, *dossier_h;
 static int vue_hauteur = 1000;                           /* celle de la vue, pour le moteur d'Horizon */
 static int taille_horizon(void *ctx, const char *src, int *l, int *h)
 {
-    static struct { char *src; int l, h; } vues[8192];
+    static struct { char *src; int l, h, souple; } vues[8192];
     static int nb;
     int k;
     (void)ctx;
@@ -506,12 +527,15 @@ static int taille_horizon(void *ctx, const char *src, int *l, int *h)
         if (nb == 8192) return 0;
         vues[nb].src = malloc(strlen(src) + 1);
         strcpy(vues[nb].src, src);
+        proportions = 1;
         apprendre(src, racine_h, dossier_h, &vues[nb].l, &vues[nb].h);
+        proportions = 0;
+        vues[nb].souple = souple;
         nb++;
     }
     *l = vues[k].l;
     *h = vues[k].h;
-    return *l > 0;
+    return *l > 0 ? 1 + vues[k].souple : 0;
 }
 
 static void lire_horizon(struct Page *page, const struct Gabarit *g, const char *html, long n, long morceau, const char *type, const char *racine, const char *dossier)
@@ -636,7 +660,9 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
         fond[1] = (unsigned char)(c >> 8);
         fond[2] = (unsigned char)c;
     }
-    unsigned long t = icone.point ? icone_travail(im->largeur, im->hauteur) : image_travail(octets, (unsigned long)n, im->largeur, im->hauteur, &erreur);
+    int moteur = v->p->moteur != 0;
+    const struct Partie *cadre = moteur ? &((const struct ImageMoteur *)im)->cadre : NULL;
+    unsigned long t = icone.point ? icone_travail(im->largeur, im->hauteur) : moteur ? image_travail_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, &erreur) : image_travail(octets, (unsigned long)n, im->largeur, im->hauteur, &erreur);
     void *travail = t ? malloc(t) : NULL;
     size_t taille_px = (size_t)IMAGE_RANGEE_RVB(im->largeur) * (size_t)im->hauteur;
     unsigned char *px = t ? calloc(taille_px + IMAGE_CLE + (size_t)im->largeur * (size_t)im->hauteur, 1) : NULL;
@@ -652,6 +678,7 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
     if (px) image_cle(px + taille_px, icone.point ? 2 : image_transparente(octets, (unsigned long)n), fond);
     int r = travail && px && icone.point ? icone_dessiner(octets, np, &icone, im->largeur, im->hauteur, fond, travail, px,
                                                           IMAGE_RANGEE_RVB(im->largeur)) ? JPEG_OK : -1
+            : travail && px && moteur ? image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, px, IMAGE_RANGEE_RVB(im->largeur), fond)
             : travail && px ? image_preparer(octets, (unsigned long)n, im->largeur, im->hauteur, NULL, travail, t, px,
                                            IMAGE_RANGEE_RVB(im->largeur), fond) : -1;
     if (r == JPEG_OK && v->p->moteur && (((const struct ImageMoteur *)im)->fond & SUR_IMAGE) && (icone.point || image_transparente(octets, (unsigned long)n) == 2)) {   /* S160 */
@@ -660,7 +687,7 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
         for (k = 0; k < 2 && b; k++) {
             unsigned char *f = k ? blanc : noir, *d = k ? b : px;
             if (icone.point) icone_dessiner(octets, np, &icone, im->largeur, im->hauteur, f, travail, d, IMAGE_RANGEE_RVB(im->largeur));
-            else image_preparer(octets, (unsigned long)n, im->largeur, im->hauteur, NULL, travail, t, d, IMAGE_RANGEE_RVB(im->largeur), f);
+            else image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, d, IMAGE_RANGEE_RVB(im->largeur), f);
         }
         if (b) {
             image_opacite(px, b, (long)im->largeur * im->hauteur, px + taille_px + IMAGE_CLE);

@@ -86,6 +86,16 @@ const struct CacheImage *cache_ajouter(struct Cache *c, const char *adresse, int
     return e;
 }
 
+void cache_retirer(struct Cache *c, const unsigned char *pixels)
+{
+    struct CacheImage **lien;
+    for (lien = &c->tete; *lien; lien = &(*lien)->suivante)
+        if ((*lien)->pixels == pixels) {
+            oublier(c, lien);
+            return;
+        }
+}
+
 void cache_nouvelle_page(struct Cache *c)
 {
     struct CacheImage *e;
