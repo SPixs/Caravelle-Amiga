@@ -132,6 +132,17 @@ static ULONG microsecondes(struct Device *TimerBase, struct EClockVal *a)   /* d
     return d > 4000000UL ? d / (f / 1000) * 1000 : d * 1000 / (f / 1000);
 }
 
+ULONG machine_calcul(struct Device *TimerBase)
+{
+    struct EClockVal a;
+    volatile ULONG garde;
+    if (!TimerBase) return 0;
+    ReadEClock(&a);
+    garde = calcul();
+    (void)garde;
+    return microsecondes(TimerBase, &a);
+}
+
 static void duree(struct Texte *d, ULONG us)
 {
     nombre(d, us / 1000, 10);

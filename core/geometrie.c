@@ -1,0 +1,142 @@
+/* geometrie.c : la place et le style des éléments numérotés d'une page disposée (geometrie.h). */
+#include "geometrie.h"
+
+/* Par numéro : vu, puis x0, y0, x1, y1 en 64es de pixel. Un élément en ligne : l'union de ses morceaux. */
+struct Releve { int nombre, *t; };
+
+static int numero_de(const struct Noeud *n, int max)
+{
+    const char *v = n && n->genre == N_ELEMENT ? noeud_valeur(n, AT_CVL) : 0;
+    int k = 0;
+    if (!v) return 0;
+    for (; *v >= '0' && *v <= '9' && k <= max; v++) k = k * 10 + *v - '0';
+    return k <= max ? k : 0;
+}
+
+static void joindre(struct Releve *r, const struct Noeud *n, int x0, int y0, int x1, int y1)
+{
+    int k = numero_de(n, r->nombre), *p;
+    if (!k) return;
+    p = r->t + 5L * k;
+    if (!p[0]) {
+        p[0] = 1, p[1] = x0, p[2] = y0, p[3] = x1, p[4] = y1;
+        return;
+    }
+    if (x0 < p[1]) p[1] = x0;
+    if (y0 < p[2]) p[2] = y0;
+    if (x1 > p[3]) p[3] = x1;
+    if (y1 > p[4]) p[4] = y1;
+}
+
+static void parcourir(const struct Disposition *d, struct Releve *r, const struct Boite *b, int x, int y, int prof)
+{
+    const struct Boite *k;
+    if (prof > 400) return;
+    x += b->x;
+    y += b->y;
+    if (b->n) joindre(r, b->n, x, y, x + b->l, y + b->h);
+    if (b->n && !b->hors_flux && !b->s->flotte) {        /* un bloc dans un élément en ligne compte pour lui aussi */
+        const struct Noeud *p = b->n->parent;
+        for (; p && p->genre == N_ELEMENT && p->style && p->style->affiche == D_EN_LIGNE; p = p->parent) joindre(r, p, x, y, x + b->l, y + b->h);
+    }
+    y += b->dy_contenu;
+    if (b->genre == G_LIGNES) {
+        const struct Item *i;
+        const struct LigneB *l;
+        int cx = x + b->b[3] + b->r[3], cy = y + b->b[0] + b->r[0];
+        for (l = b->u.f.lignes; l; l = l->suivante) {
+            const struct Frag *f;
+            const struct Deco *e;
+            for (e = l->decos; e; e = e->suivant) {      /* un élément à fond, ou à bords */
+                const struct LisseSorte *s = &d->lisse->sortes[e->item->sorte];
+                int base = cy + l->y + l->base + e->dy;
+                joindre(r, e->item->n, cx + l->dx + e->x, base - s->montee * PX, cx + l->dx + e->x + e->l, base + s->descente * PX);
+            }
+            for (f = l->frags; f; f = f->suivant) {
+                const struct LisseSorte *s = &d->lisse->sortes[f->item->sorte];
+                const struct Noeud *n = f->item->n;
+                int x0 = cx + l->dx + f->x, base = cy + l->y + l->base + f->dy, y0 = base - s->montee * PX, y1 = base + s->descente * PX;
+                if (f->item->b) y0 = y + f->item->b->y, y1 = y0 + f->item->b->h, n = n ? n->parent : 0;
+                for (; n && n->genre == N_ELEMENT && !(b->n && n == b->n) && n->style && n->style->affiche == D_EN_LIGNE; n = n->parent) joindre(r, n, x0, y0, x0 + f->l, y1);
+            }
+        }
+        for (i = b->u.f.items; i; i = i->suivant) {
+            if (i->genre == I_OUVRE && i->n) {           /* vide : là, sans surface */
+                int c = numero_de(i->n, r->nombre);
+                if (c && !r->t[5L * c]) joindre(r, i->n, cx, cy, cx, cy);
+            }
+            if (i->b) parcourir(d, r, i->b, x, y, prof + 1);
+        }
+    }
+    for (k = b->premiere; k; k = k->suivante) parcourir(d, r, k, x, y, prof + 1);
+}
+
+struct Ligne { char t[320]; int n; };
+static void entier(struct Ligne *l, long v)
+{
+    char c[12];
+    int k = 0;
+    if (l->n > 300) return;
+    l->t[l->n++] = ' ';
+    if (v < 0) l->t[l->n++] = '-', v = -v;
+    do c[k++] = (char)('0' + v % 10); while ((v /= 10) != 0 && k < 11);
+    while (k) l->t[l->n++] = c[--k];
+}
+static void longueur(struct Ligne *l, int v)             /* des 64es de pixel, au centième */
+{
+    int s = v < 0, c = (int)(((long long)(s ? -v : v) * 100 + 32) / 64);
+    if (l->n > 296) return;
+    entier(l, s ? -(c / 100) : c / 100);
+    if (s && c < 100 && c) l->t[l->n - 1] = '-', l->t[l->n++] = '0';
+    if (c % 100) l->t[l->n++] = '.', l->t[l->n++] = (char)('0' + c % 100 / 10), l->t[l->n++] = (char)('0' + c % 10);
+}
+static void quatre(struct Ligne *l, const struct Lg *v, int base) { int k; for (k = 0; k < 4; k++) longueur(l, LG_SPECIALE(v[k]) ? 0 : lg(v[k], base)); }
+
+int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (*sortie)(void *ctx, const char *t, int n), void *ctx)
+{
+    static const unsigned char affiches[] = {0, 2, 3, 4, 6, 7, 8, 9, 1, 5, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};   /* D_… vers les noms de dom.js */
+    struct Releve r;
+    const struct Noeud *n;
+    long k;
+    int nb = 0;
+    r.nombre = nombre;
+    r.t = table;
+    for (k = 0; k < 5L * (nombre + 1); k++) table[k] = 0;
+    if (!d->racine) return 0;
+    parcourir(d, &r, d->racine, 0, 0, 0);
+    for (n = d->c->arbre->racine; n;) {
+        int c = numero_de(n, nombre);
+        const struct Style *s = n->genre == N_ELEMENT ? n->style : 0;
+        if (c && s && table[5L * c]) {
+            const int *p = table + 5L * c;
+            struct Ligne l;
+            int base = n->boite && n->boite->parent ? n->boite->parent->l : p[3] - p[1], q;
+            l.n = 0;
+            entier(&l, c);
+            l.t[0] = '\n';
+            longueur(&l, p[1]), longueur(&l, p[2]), longueur(&l, p[3] - p[1]), longueur(&l, p[4] - p[2]);
+            q = s->affiche < (int)sizeof(affiches) ? s->affiche : D_BLOC;
+            if (q == D_EN_LIGNE && n->boite && n->boite->genre != G_REMPLACE) q = D_BLOC;   /* l'enfant d'un flex ou d'une grille */
+            entier(&l, affiches[q]);
+            entier(&l, s->position), entier(&l, s->cache);
+            longueur(&l, s->opacite * 64 / 255);
+            entier(&l, s->flotte), entier(&l, s->deborde_x || s->deborde_y);
+            longueur(&l, s->corps);
+            entier(&l, (long)(s->couleur & 0xFFFFFF)), entier(&l, s->couleur_a), entier(&l, (long)(s->fond & 0xFFFFFF)), entier(&l, s->fond_a);
+            quatre(&l, s->marge, base);
+            entier(&l, s->bord_compris), entier(&l, s->poids * 10);
+            for (q = 0; q < 4; q++) longueur(&l, s->bord[q]);
+            entier(&l, s->z_auto ? -99999 : s->z);
+            quatre(&l, s->remb, base);
+            sortie(ctx, l.t, l.n);
+            nb++;
+        }
+        if (n->premier) {
+            n = n->premier;
+            continue;
+        }
+        while (n && !n->suivant) n = n->parent;
+        if (n) n = n->suivant;
+    }
+    return nb;
+}

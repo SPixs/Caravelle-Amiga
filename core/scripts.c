@@ -1,0 +1,110 @@
+/* scripts.c : voir scripts.h (sonde S173). */
+#include "scripts.h"
+
+/* Rien d'eux ne sert à lire la page, et ils pèsent souvent plus qu'elle. Un morceau du nom de l'hôte. */
+static const char *const traceurs[] = {"googletagmanager.", "google-analytics.", "googlesyndication.", "doubleclick.", "googleadservices.", "adservice.", "connect.facebook.",
+    "analytics.", "hotjar.", "segment.", "clarity.ms", "matomo.", "piwik.", "chartbeat.", "scorecardresearch.", "quantserve.", "criteo.", "taboola.", "outbrain.", "amazon-adsystem.",
+    "newrelic.", "nr-data.", "sentry", "bugsnag.", "datadoghq", "optimizely.", "didomi.", "cookielaw.", "onetrust.", "consensu.", "cookiebot.", "mouseflow.", "fullstory.", "pubmatic.",
+    "adnxs.", "rubiconproject.", "stats.wp.", "snowplow", "plausible.", "umami.", "poool.", "batch.com", "braze", "intercom", "recaptcha", "hcaptcha", "challenges.cloudflare.", 0};
+
+static int minuscule(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+/* Où m commence dans t[0, n), sans la casse ; -1 sans. */
+static long chercher(const char *t, long n, const char *m)
+{
+    long i;
+    int k;
+    for (i = 0; i < n; i++) {
+        if (minuscule(t[i]) != m[0]) continue;
+        for (k = 1; m[k] && i + k < n && minuscule(t[i + k]) == m[k]; k++) {}
+        if (!m[k]) return i;
+    }
+    return -1;
+}
+
+int scripts_traceur(const char *a, int n)
+{
+    long h = chercher(a, n, "//"), f;
+    int k;
+    if (h < 0) return 0;
+    for (f = h += 2; f < n && a[f] != '/' && a[f] != '?' && a[f] != '#'; f++) {}
+    for (k = 0; traceurs[k]; k++) if (chercher(a + h, f - h, traceurs[k]) >= 0) return 1;
+    return 0;
+}
+
+/* La valeur de l'attribut nom dans une balise ; sa longueur, -1 sans. */
+static long valeur(const char *b, long n, const char *nom, const char **v)
+{
+    long i = 0, d;
+    char g;
+    while ((d = chercher(b + i, n - i, nom)) >= 0) {
+        i += d;
+        for (d = 0; nom[d]; d++) {}
+        if (i && (b[i - 1] == ' ' || b[i - 1] == '\n' || b[i - 1] == '\t' || b[i - 1] == '\r' || b[i - 1] == '"' || b[i - 1] == '\'')) {
+            for (i += d; i < n && b[i] == ' '; i++) {}
+            if (i < n && b[i] == '=') {
+                for (i++; i < n && b[i] == ' '; i++) {}
+                g = i < n && (b[i] == '"' || b[i] == '\'') ? b[i++] : 0;
+                *v = b + i;
+                for (d = 0; i + d < n && (g ? b[i + d] != g : b[i + d] > ' ' && b[i + d] != '>'); d++) {}
+                return d;
+            }
+        } else i += d;
+    }
+    return -1;
+}
+
+/* Une balise <script : est-ce du JavaScript ? */
+static int executable(const char *b, long f)
+{
+    const char *v;
+    long l = valeur(b, f, "type", &v);
+    return l <= 0 || chercher(v, l, "javascript") >= 0 || chercher(v, l, "ecmascript") >= 0 || (l == 6 && !chercher(v, l, "module"));
+}
+
+const char *scripts_suivant(const char *t, unsigned long taille, unsigned long *i, int *l)
+{
+    long n = (long)taille, d;
+    while ((d = chercher(t + *i, n - (long)*i, "<script")) >= 0) {
+        const char *b = t + (*i += (unsigned long)d + 7), *v;
+        long f = 0, k;
+        while ((long)*i + f < n && b[f] != '>') f++;
+        *i += (unsigned long)f;
+        if (!executable(b, f) || (k = valeur(b, f, "src", &v)) <= 0 || scripts_traceur(v, (int)k)) continue;
+        *l = (int)k;
+        return v;
+    }
+    return 0;
+}
+
+int scripts_utiles(const char *t, unsigned long taille)
+{
+    long n = (long)taille, i = 0, d;
+    while ((d = chercher(t + i, n - i, "<script")) >= 0) {
+        const char *b = t + (i += d + 7), *v;
+        long l, f = 0;
+        while (i + f < n && b[f] != '>') f++;
+        i += f;
+        if (!executable(b, f)) continue;
+        l = valeur(b, f, "src", &v);
+        if (l > 0) {
+            if (!scripts_traceur(v, (int)l)) return 1;
+            continue;
+        }
+        l = chercher(t + i, n - i, "</script");
+        if (l < 0) return 0;
+        for (d = 1; d < l && (unsigned char)t[i + d] <= ' '; d++) {}
+        if (d >= l) continue;
+        if (chercher(t + i, l, "gtag(") >= 0 || chercher(t + i, l, "gtm.start") >= 0 || chercher(t + i, l, "_paq") >= 0 || chercher(t + i, l, "googleanalytics") >= 0) continue;   /* le démarrage d'un traceur */
+        return 1;
+    }
+    return 0;
+}
+
+/* Un dixième de perte passe toujours. Au-delà : une petite page change beaucoup avec une seule phrase ; jusqu'à 200 lettres, si la moitié au moins reste, et
+   jusqu'à 40 (« Chargement… ») même sinon. */
+int scripts_acceptable(unsigned long avant, unsigned long apres)
+{
+    unsigned long perte = apres < avant ? avant - apres : 0;
+    return 10 * perte <= avant || (perte <= 200 && 2 * apres >= avant) || (perte <= 40 && apres);
+}

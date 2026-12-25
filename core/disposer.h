@@ -88,6 +88,8 @@ struct Flux { struct Flottant *f; int nb, places; int bas[2]; };
 
 #define LIENS_BLOC 256
 #define COMPTEURS 48
+/* L'adresse d'un élément qu'un script veut voir cliqué (data-cvl, S173) : ce code, son numéro, une fin de ligne, l'adresse sans lui (vide sans). */
+#define PAGE_SCRIPT 2
 struct Disposition {
     struct Cascade *c;
     struct Reserve *r;               /* celle des boîtes : vidée à chaque mise en page */
@@ -107,6 +109,7 @@ struct Disposition {
     struct Boite *absolues;
     const char **liens[256];         /* adresse de chaque lien */
     unsigned nb_liens;
+    unsigned char sans_liens;        /* S173 : seulement mesurée : data-cvl n'y fait pas de liens */
     int vue_l, vue_h;                /* 64es */
     int bas, droite;                 /* ce que la page occupe */
     unsigned long nb_boites, nb_items, nb_frags;

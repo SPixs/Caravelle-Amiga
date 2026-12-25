@@ -130,6 +130,8 @@ struct Comptes { struct Comptes *suivant; const char *texte; int nb; struct { un
 
 struct PoliceWeb { unsigned famille; const char *src; unsigned char gras, italique, poids, poids_max, icones; };   /* poids : de font-weight, / 10 ; icones : sans les lettres ordinaires, seulement des signes à usage privé (unicode-range) */
 
+/* Des @font-face de suite pour une même famille : lus quand la page la demande. Un hébergeur en déclare quinze mille pour en employer trois (S177). */
+struct FacesVues { struct FacesVues *suivantes; const char *t, *adresse; int n; unsigned famille; };
 struct Decl { unsigned char prop, genre, important; int a, b; const char *t; };
 struct Bloc { struct Decl *d; int nb; };
 struct Animation { struct Animation *suivant; unsigned nom; struct Bloc *fin; };   /* @keyframes : son dernier état */
@@ -137,7 +139,9 @@ struct Entree;
 struct Partage;
 #define CASCADE_ALVEOLES 512
 #define CASCADE_COUCHES 64
-#define CASCADE_POLICES 64
+#define CASCADE_MEDIAS 128           /* @media différents retenus ; au-delà, une autre largeur relit les feuilles */
+#define CASCADE_FACES 64
+#define CASCADE_POLICES 256
 
 struct Cascade {
     struct Arbre *arbre;
@@ -147,11 +151,18 @@ struct Cascade {
     struct Entree *par_id[CASCADE_ALVEOLES], *par_classe[CASCADE_ALVEOLES], *par_balise[CASCADE_ALVEOLES], *toutes;
     unsigned ordre;
     int origine;                                         /* 0 : la feuille du navigateur ; 1 : la page */
+    int cadre;                                           /* celui dont la feuille se lit (arbre.h, AT_CADRE), 0 : la page */
+    unsigned noms[64];                                   /* un bit par classe et par attribut qu'un sélecteur nomme (cascade_nomme) */
+    struct { const char *t; int n; unsigned char va, cadre; } medias[CASCADE_MEDIAS];
+    int nb_medias;
     int molles;                                          /* les marges qui se lisent sont « qem » (Style.marge_molle) */
     unsigned couches[CASCADE_COUCHES];                   /* @layer : leurs noms, dans l'ordre */
     int nb_couches;
     struct PoliceWeb polices[CASCADE_POLICES];
     int nb_polices;
+    struct FacesVues *faces[CASCADE_FACES], *dernieres_faces[CASCADE_FACES], *derniere_face;   /* par famille, dans l'ordre */
+    unsigned familles_lues[CASCADE_FACES];               /* celles dont les polices sont dans polices */
+    int nb_familles_lues;
     struct Animation *animations;                        /* la dernière lue d'abord */
     struct Declaree *declarees[64];
     const struct Vars *heritees;                         /* la portée que l'élément en cours tient de son parent, faute d'en avoir une */
@@ -177,11 +188,14 @@ void cascade_imports(const char *texte, unsigned long n, void (*import)(void *ct
 void cascade_styler(struct Cascade *c);
 /* À appeler quand des feuilles ont été lues depuis le dernier calcul. */
 void cascade_oublier(struct Cascade *c);
+/* Un sélecteur parle peut-être de « .classe » ou de « [attribut » ; 0 : aucun, à coup sûr. */
+int cascade_nomme(const unsigned noms[64], const char *t);
+int cascade_medias_tiennent(const struct Cascade *c, int vue_l);   /* les @media lus répondraient la même chose à cette largeur */
 /* Un attribut media vaut-il dans une fenêtre de vue_l pixels ? */
 int cascade_media(const char *t, int vue_l);
 /* Le style d'une boîte sans élément, enfant de parent (boîtes anonymes) : ce qui s'hérite, affiche donné. */
 const struct Style *cascade_anonyme(struct Cascade *c, const struct Style *parent, int affiche);
-const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int poids, int italique);   /* S171 : la plus proche de ce poids, comme le dit CSS */
+const struct PoliceWeb *cascade_police(struct Cascade *c, unsigned famille, int poids, int italique);   /* S171 : la plus proche de ce poids, comme le dit CSS */
 /* Une couleur seule ; rend 0 si elle n'en est pas une. */
 int cascade_couleur(const char *t, int n, unsigned *rvb, int *alpha);
 #endif

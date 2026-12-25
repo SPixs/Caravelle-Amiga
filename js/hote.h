@@ -1,0 +1,46 @@
+/* hote.h : le programme des scripts (sonde S173) : une page HTML et ses scripts entrent, la page telle qu'ils la laissent sort.
+ *
+ * Rien ici ne connaît l'Amiga ni le PC : l'appelant donne de quoi lire une adresse, l'heure, et la mise en page de Caravelle quand un script
+ * demande une mesure. Le temps des minuteries est virtuel ; le vrai n'est que borné. */
+#ifndef HOTE_H
+#define HOTE_H
+
+struct ReponseJs { int etat; const char *type; char *texte; unsigned long n; };   /* texte : à l'appelant, repris par rendre */
+struct HoteJs {
+    /* Lit une adresse ; genre : "script", "fetch" ou "xhr". Rend 0 si rien ne viendra. */
+    int (*lire)(void *ctx, const char *adresse, const char *methode, const char *corps, const char *genre, struct ReponseJs *r);
+    void (*rendre)(void *ctx, struct ReponseJs *r);
+    /* Des adresses que la page va lire, une par ligne : de quoi les demander d'avance ; NULL sans. */
+    void (*prevoir)(void *ctx, const char *adresses);
+    /* La géométrie de cette page (geometrie.h) ; NULL sans. Le texte est à l'appelant, bon jusqu'au prochain appel. */
+    const char *(*mesurer)(void *ctx, const char *html, unsigned long n, const char *adresse, int largeur, int hauteur, unsigned long *m);   /* celle d'un cadre a les siennes */
+    int (*nomme)(void *ctx, const char *adresse, const char *nom);   /* mesure_nomme (places.h) ; NULL sans */
+    void (*journal)(void *ctx, const char *t);
+    unsigned long (*heure)(void *ctx);                   /* en ms, depuis n'importe quand */
+    const volatile unsigned char *arret;                 /* non nul : tout s'arrête ; NULL sans */
+    void *ctx;
+    int largeur, hauteur;                                /* la fenêtre, en pixels */
+    int mesures;                                         /* combien de mises en page un script peut demander, par page puis par clic */
+    unsigned long memoire;                               /* au plus, en octets */
+    unsigned long pile;                                  /* celle du programme, pour s'arrêter avant son bout ; 0 : pas de garde */
+    unsigned long patience;                              /* ms réelles d'un seul tenant : au-delà, un script tourne sans fin */
+    unsigned long total;                                 /* et en tout, par page puis par clic ; 0 : sans borne */
+    const char *agent;
+    struct Tas *tas;                                     /* tas.h, sur l'Amiga ; NULL ailleurs */
+    int bavard;                                          /* 1 : console.log aussi, 2 : la pile des erreurs */
+};
+struct PageJs;
+
+struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse);   /* NULL : la mémoire manque */
+int js_charger(struct PageJs *p, const char *html, unsigned long n);     /* lit la page et exécute ses scripts ; 0 : arrêté (temps, mémoire) */
+int js_evenement(struct PageJs *p, const char *genre, int numero, const char *valeur);   /* "clic", "valeur", "entree" ; 1 : la page a changé, 0 : non, -1 : arrêté */
+void js_avancer(struct PageJs *p, long ms);              /* le temps des minuteries */
+/* La page, en UTF-8, sans scripts ; à rendre par js_liberer. NULL si elle n'a plus rien. */
+char *js_html(struct PageJs *p, unsigned long *n);
+/* Une page demandée par un script ou un formulaire : « get ADRESSE », « post ADRESSE\nDONNÉES » ; NULL sans. À rendre par js_liberer. */
+char *js_aller(struct PageJs *p);
+void js_liberer(struct PageJs *p, char *t);
+unsigned long js_memoire(const struct PageJs *p);
+unsigned long js_compile(const struct PageJs *p);        /* ms passées à compiler, pour les essais */
+void js_fermer(struct PageJs *p);
+#endif

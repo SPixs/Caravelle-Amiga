@@ -1,0 +1,12 @@
+/* scripts.h : une page a-t-elle des scripts qui valent d'être exécutés (sonde S173) ? */
+#ifndef SCRIPTS_H
+#define SCRIPTS_H
+/* Publicité, mesure d'audience : leurs scripts ne sont jamais demandés. */
+int scripts_traceur(const char *adresse, int n);
+/* 1 si la page (ses octets, tels que reçus) a un script à exécuter : ni un traceur, ni des données. */
+int scripts_utiles(const char *html, unsigned long n);
+/* Le fichier de script suivant que la page lira, à partir de *i : son adresse telle qu'écrite et sa longueur ; NULL sans. */
+const char *scripts_suivant(const char *html, unsigned long n, unsigned long *i, int *l);
+/* Le filet : la page que ses scripts ont faite, qui montre apres lettres, remplace-t-elle celle qui en montrait avant ? */
+int scripts_acceptable(unsigned long avant, unsigned long apres);
+#endif

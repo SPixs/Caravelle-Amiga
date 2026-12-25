@@ -17,7 +17,7 @@ struct FeuilleMoteur {
     const char *absolue;             /* la sienne, une fois reçue */
     const char *media, *texte;
     unsigned long n;
-    unsigned char etat, importee;
+    unsigned char etat, importee, demandee, cadre;   /* cadre : arbre.h, AT_CADRE */
 };
 
 struct PlaceImage { struct PlaceImage *suivante; int y; };
@@ -37,8 +37,13 @@ struct TailleVoulue { struct TailleVoulue *suivante; const char *src; int y; uns
 enum { POLICE_RIEN, POLICE_VOULUE, POLICE_DEMANDEE, POLICE_LA, POLICE_ECHEC };
 struct PoliceMoteur { unsigned famille; const char *src[4]; unsigned char etat[4]; };
 
+/* S173 : les règles de la même page, mise en page plusieurs fois (places.h) : lues une fois tant que ses feuilles sont les mêmes.
+   Elles ont leur arbre, vide : ses mots durent autant qu'elles. Un signe hors du Latin-1 dans un « content » n'y a pas toujours sa largeur. */
+struct ReglesGardees { struct Reserve r; struct Arbre arbre; struct Cascade c; unsigned long cle; int pretes; };
+
 struct Moteur {
     struct Reserve doc, boites, liste;   /* le document, ses styles, ses images ; la mise en page ; la liste d'affichage : refaites */
+    struct Reserve styles;               /* les règles et les styles à part : une autre largeur les refait */
     struct Arbre arbre;
     struct Cascade cascade;
     struct Disposition d;
@@ -57,8 +62,10 @@ struct Moteur {
     void *ctx;
     const struct Noeud *noeuds_champs[PAGE_CHAMPS];
     const struct Noeud *formulaires[PAGE_FORMULAIRES];
+    struct ReglesGardees *gardees;   /* NULL : la page lit ses feuilles elle-même, au fil de leur arrivée */
     int pret;                        /* une mise en page est faite */
     int a_styler, finie;
+    int restyles;                    /* de suite, sans relire les feuilles : leurs styles s'ajoutent */
     unsigned long octets;
     void (*instant)(void *ctx, int etape);   /* pour les essais : 1 les styles sont faits, 2 les boîtes, 3 la liste ; NULL sans */
 };
@@ -69,9 +76,13 @@ void moteur_ouvrir(struct Moteur *m, struct Page *p, struct Lisse *l, int vue_l,
 void moteur_lire(struct Moteur *m, const unsigned char *octets, unsigned long n);
 void moteur_terminer(struct Moteur *m);
 void moteur_fermer(struct Moteur *m);
+/* La fenêtre a une autre taille : les règles (@media) et les styles se referont à la prochaine moteur_disposer. */
+void moteur_taille(struct Moteur *m, int l, int h);
 /* Une feuille à demander (elle passe à FEUILLE_DEMANDEE), NULL sans ; puis son texte, copié (NULL : elle ne viendra pas). */
 struct FeuilleMoteur *moteur_feuille(struct Moteur *m);
 void moteur_feuille_venue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue);
+/* De même, sans copie : l'appelant garde ce texte tant que la page est là. */
+void moteur_feuille_tenue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue);
 /* La police voulue (polices[rang], style) est arrivée : ses octets, dépliés, doivent durer autant que la page (NULL : elle ne viendra pas). */
 void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned char *d, unsigned long n);
 /* Toutes les feuilles vues jusqu'ici sont-elles lues ? Chrome ne montre rien avant. */
@@ -80,6 +91,14 @@ int moteur_feuilles_finies(struct Moteur *m);
 int moteur_disposer(struct Moteur *m);
 /* L'ordonnée, en pixels, de l'élément id=nom (ou <a name=nom>) ; -1 sans. */
 long moteur_ancre(const struct Moteur *m, const char *nom);
+/* Le numéro de data-cvl du champ k de la page, 0 sans (S173). */
+long moteur_champ_script(const struct Moteur *m, int k);
+/* Combien de lettres la page montre : blancs, lettres transparentes et lettres hors de leur découpe ne comptent pas (S173). */
+unsigned long moteur_lettres(const struct Moteur *m);
+/* Un repère de lecture (S173) : le premier texte assez long à partir de l'ordonnée y ; puis où il est dans la même page, refaite. */
+struct Repere { char t[48]; int n, y, rang; };   /* rang : combien de textes pareils le précèdent */
+int moteur_repere(const struct Moteur *m, int y, struct Repere *r);      /* 0 sans */
+int moteur_retrouver(const struct Moteur *m, const struct Repere *r);    /* l'ordonnée qui lui correspond, -1 sans */
 /* La liste seule, quand des tailles d'images qui ne déplacent rien sont arrivées. */
 int moteur_lister(struct Moteur *m);
 #endif

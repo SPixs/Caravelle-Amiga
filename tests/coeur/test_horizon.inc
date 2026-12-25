@@ -5,6 +5,8 @@
 #include "source.h"
 
 #define TOLERANCE 2
+#include "geometrie.h"
+#include "scripts.h"
 static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", 0};
 
 static struct Moteur moteur_essai;
@@ -362,11 +364,12 @@ static void essais_horizon_poids(void)                   /* S171 : la police d'u
     int k;
     moteur_charger(page, (long)sizeof(page) - 1, 4096);
     l = moteur_essai.cascade.polices[0].famille;
-    v = moteur_essai.cascade.polices[5].famille;
+    v = (unsigned)css_empreinte("v", 1);
+    VERIFIER(l == (unsigned)css_empreinte("l", 1) && moteur_essai.cascade.nb_polices == 5);   /* S177 : les autres familles attendent qu'on les demande */
     for (k = 0; t[k].f; k++) VERIFIER((w = cascade_police(&moteur_essai.cascade, l, t[k].voulu, 0)) != NULL && w->src[strlen(w->src) - 5] == t[k].f);
     VERIFIER((w = cascade_police(&moteur_essai.cascade, v, 70, 0)) != NULL && w->poids == 10 && w->poids_max == 90);
-    VERIFIER((w = cascade_police(&moteur_essai.cascade, moteur_essai.cascade.polices[6].famille, 40, 0)) != NULL && w->src[0] == '1');   /* le fichier qui a les lettres */
-    VERIFIER((w = cascade_police(&moteur_essai.cascade, moteur_essai.cascade.polices[8].famille, 40, 0)) != NULL && w->src[0] == 'i');
+    VERIFIER((w = cascade_police(&moteur_essai.cascade, (unsigned)css_empreinte("f", 1), 40, 0)) != NULL && w->src[0] == '1');   /* le fichier qui a les lettres */
+    VERIFIER((w = cascade_police(&moteur_essai.cascade, (unsigned)css_empreinte("i", 1), 40, 0)) != NULL && w->src[0] == 'i');
     page_fermer(&page_essai);
 }
 
@@ -429,8 +432,124 @@ static void essais_horizon_titre(void)                   /* celui de la fenêtre
     page_fermer(&page_essai);
 }
 
+/* --- les scripts d'une page (S173) --- */
+
+static int utiles(const char *t) { return scripts_utiles(t, strlen(t)); }
+
+static char geometrie_essai[2000];
+static void geometrie_noter(void *ctx, const char *t, int n)
+{
+    (void)ctx;
+    strncat(geometrie_essai, t, (size_t)n);
+}
+
+static void essais_scripts(void)
+{
+    static const char suite[] = "<script src='/a.js'></script><SCRIPT data-src=x type=\"text/plain\" src=/b.js></SCRIPT><script defer src=\"https://www.googletagmanager.com/g.js\"></script>"
+                                "<script type=module src=\"c.js?x=1&amp;y=2\"></script>";
+    static int table[5 * 11];
+    unsigned long i = 0;
+    int l = 0, k;
+    const char *t;
+    struct Repere r;
+    VERIFIER(!utiles("<p>rien</p>") && !utiles("<script type=\"application/ld+json\">{\"a\":1}</script>") && !utiles("<script> \n </script>"));
+    VERIFIER(!utiles("<script src=https://www.google-analytics.com/a.js></script>") && !utiles("<script>gtag('config')</script>"));
+    VERIFIER(utiles("<script>a()</script>") && utiles("<SCRIPT TYPE='text/javascript' SRC=a.js></SCRIPT>") && utiles("<script type=module>import'./a.js'</script>"));
+    VERIFIER(utiles("<script type=\"application/json\">1</script><script async src=/x.js></script>") && !utiles("<script") && !utiles("<script>"));
+    VERIFIER(scripts_traceur("//cdn.cookielaw.org/x", 21) && !scripts_traceur("/analytics.js", 13) && !scripts_traceur("https://a.b/hotjar.js", 21));
+    VERIFIER((t = scripts_suivant(suite, sizeof(suite) - 1, &i, &l)) != 0 && l == 5 && !strncmp(t, "/a.js", 5));
+    VERIFIER((t = scripts_suivant(suite, sizeof(suite) - 1, &i, &l)) != 0 && l == 16 && !strncmp(t, "c.js?x=1&amp;y=2", 16));
+    VERIFIER(!scripts_suivant(suite, sizeof(suite) - 1, &i, &l));
+
+    VERIFIER(scripts_acceptable(1000, 900) && !scripts_acceptable(5000, 4400) && scripts_acceptable(205, 150) && !scripts_acceptable(365, 4) && scripts_acceptable(20, 5));
+    VERIFIER(!scripts_acceptable(20, 0) && scripts_acceptable(0, 0) && scripts_acceptable(68, 500) && !scripts_acceptable(390, 190));
+
+    /* un élément qu'un script écoute est un lien ; ceux qu'il contient aussi, avec l'adresse qu'ils auraient sans lui */
+    t = "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><div data-cvl=5 style='width:200px'>abc <a href=/a>def</a></div><a href=/c data-cvl=7>ghi</a> <a href=/d><b data-cvl=8>jkl</b></a>"
+        "<form action=/f><button data-cvl=9>ok</button></form>";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(page_lien(&page_essai, 1) && !strcmp(page_lien(&page_essai, 1), "\0025\n"));
+    VERIFIER(page_lien(&page_essai, 2) && !strcmp(page_lien(&page_essai, 2), "/a"));
+    VERIFIER(!strcmp(page_lien(&page_essai, 4), "\0027\n/c") && !strcmp(page_lien(&page_essai, 6), "\0028\n/d"));
+    for (k = 1, l = 0; k <= (int)moteur_essai.d.nb_liens; k++) l |= page_lien(&page_essai, (unsigned)k) && !strncmp(page_lien(&page_essai, (unsigned)k), "\0029\n\001", 4);
+    VERIFIER(l);
+    VERIFIER(affiche_a(&moteur_essai.affiche, 190, 10) && affiche_a(&moteur_essai.affiche, 190, 10)->lien == 1 && !affiche_a(&moteur_essai.affiche, 210, 10));
+
+    /* leur place, en pixels : numéro, x, y, largeur, hauteur */
+    geometrie_essai[0] = 0;
+    VERIFIER(geometrie_ecrire(&moteur_essai.d, 10, table, geometrie_noter, 0) == 4);
+    VERIFIER(!strncmp(geometrie_essai, "\n5 0 0 200 20 ", 14) && strstr(geometrie_essai, "\n7 0 ") && strstr(geometrie_essai, "\n9 "));
+    page_fermer(&page_essai);
+
+    /* une autre largeur : les @media, les styles et la mise en page refaits, sans relire la page */
+    t = "<!DOCTYPE html><style>body{margin:0}p{margin:0;height:20px}#a{width:50%}@media(max-width:600px){#b{height:50px}}</style><style media='(max-width:600px)'>#c{height:70px}</style>"
+        "<p id=a>a</p><p id=b>b</p><p id=c>c</p><p id=d>d</p>";
+    moteur_charger(t, (long)strlen(t), 9999);
+    {
+        static const int l[6] = {1702, 500, 700, 900, 500, 400};
+        struct Place64 a, z;
+        int l0 = moteur_essai.cascade.vue_l, j;
+        for (j = 0; j < 6; j++) {
+            if (j || l0 != 1702) moteur_taille(&moteur_essai, l[j], 800);
+            while (moteur_feuille(&moteur_essai)) {}
+            VERIFIER(moteur_feuilles_finies(&moteur_essai) && moteur_disposer(&moteur_essai));
+            a.vu = z.vu = 0;
+            placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("a", 1), &a);
+            placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("d", 1), &z);
+            VERIFIER(a.x1 - a.x0 == l[j] * PX / 2 && z.y0 == (l[j] <= 500 ? 140 : 60) * PX);
+            VERIFIER(!j || moteur_essai.restyles == (j == 3 || j == 5));
+        }
+    }
+    page_fermer(&page_essai);
+
+    /* la page d'un cadre, écrite dedans : ses styles ne valent que pour elle, ceux de la page s'arrêtent à lui ; il rogne ce qui en sort */
+    t = "<!DOCTYPE html><style>p{color:#f00;margin:0}.x{font-size:40px}body{margin:0;font:16px/20px Arial;color:#00f}iframe{border:0;display:block}</style><p id=a>dehors</p>"
+        "<iframe data-cadre='1 200 100' width=200 height=100><x-html><style>p{color:#0f0}body{margin:0;background:#eee}:root{--g:#123456}span{color:var(--g)}@media(max-width:300px){b{color:#abcdef}}"
+        "i{width:50vw;display:block;position:fixed;right:0;bottom:0;height:10px}</style><x-body class=x><p id=b>dedans</p><span id=c>v</span><b id=d>m</b><i id=e></i><div id=f style='height:900px'>g</div></x-body></x-html></iframe><p id=h>apres</p>";
+    moteur_charger(t, (long)strlen(t), 9999);
+    {
+        static const struct { const char *id; unsigned couleur; int cadre; } vus[] = {{"a", 0xFF0000, 0}, {"b", 0x00FF00, 1}, {"c", 0x123456, 1}, {"d", 0xABCDEF, 1}, {"f", 0, 1}, {"h", 0xFF0000, 0}};
+        const struct Noeud *n;
+        struct Place64 z = {0, 0, 0, 0, 0}, e = z, h = z;
+        for (k = 0; k < 6; k++) {
+            for (n = moteur_essai.arbre.racine; n && !(n->genre == N_ELEMENT && n->u.e.id == (unsigned)css_empreinte(vus[k].id, 1));) {
+                if (n->premier) { n = n->premier; continue; }
+                while (n && !n->suivant) n = n->parent;
+                if (n) n = n->suivant;
+            }
+            VERIFIER(n && n->cadre == vus[k].cadre && n->style && n->style->couleur == vus[k].couleur && n->style->corps == 16 * PX);
+        }
+        placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("b", 1), &z);
+        placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("e", 1), &e);
+        placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("h", 1), &h);
+        VERIFIER(z.vu && z.x0 == 0 && z.y0 == (20 + 16) * PX && z.x1 == 200 * PX);   /* la marge de <p> dans le cadre : celle du navigateur */
+        VERIFIER(e.x0 == 100 * PX && e.x1 == 200 * PX && e.y0 == 110 * PX && e.y1 == 120 * PX);   /* fixe : au bas du cadre, moitié de sa largeur */
+        VERIFIER(h.y0 == 120 * PX && moteur_essai.affiche.hauteur < 700);
+    }
+    page_fermer(&page_essai);
+
+    /* les lettres montrées : ni blancs, ni ce qui est caché, transparent ou hors de sa découpe */
+    t = "<!DOCTYPE html><p>ab c<p style=opacity:0>xyz<p style=display:none>xyz<p style=visibility:hidden>xyz<div style='height:0;overflow:hidden'>xyz</div><p style='position:absolute;left:-900px'>xyz";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_lettres(&moteur_essai) == 3);
+    page_fermer(&page_essai);
+
+    /* le repère de lecture, dans la page puis dans la même, allongée */
+    t = "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><p>Le texte qui se repete<p>Le texte qui se repete<p>Un autre texte assez long";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_repere(&moteur_essai, 30, &r) && r.rang == 1 && r.n == 22);
+    k = moteur_retrouver(&moteur_essai, &r);
+    VERIFIER(k == 30);
+    page_fermer(&page_essai);
+    t = "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><div style=height:100px></div><p>Le texte qui se repete<p>Le texte qui se repete<p>Un autre texte assez long";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_retrouver(&moteur_essai, &r) > 100);
+    page_fermer(&page_essai);
+}
+
 static void essais_horizon(void)
 {
+    essais_scripts();
     essais_horizon_titre();
     essais_horizon_lettres();
     essais_horizon_places();

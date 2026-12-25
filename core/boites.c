@@ -259,6 +259,34 @@ static unsigned lien_nouveau(struct Disposition *d, const char *adresse)
     return ++d->nb_liens;
 }
 
+/* Un élément qu'un script veut voir cliqué (data-cvl) : « PAGE_SCRIPT », son numéro, une fin de ligne, puis l'adresse qu'il aurait sans les
+   scripts : la sienne, ou celle du lien qui le contient. */
+static unsigned lien_script(struct Disposition *d, const struct Noeud *n, unsigned lien)
+{
+    const char *v = d->sans_liens ? 0 : noeud_valeur(n, AT_CVL), *h = "";
+    char *c;
+    int k = 0, i;
+    if (!v || !*v) return lien;
+    if (lien) {
+        h = d->liens[(lien - 1) / LIENS_BLOC][(lien - 1) % LIENS_BLOC];
+        if (!h) h = "";
+        if (*h == PAGE_SCRIPT) {
+            for (i = 0; v[i] && h[i + 1] == v[i]; i++) {}
+            if (!v[i] && h[i + 1] == '\n') return lien;  /* déjà le sien */
+            while (*h++ != '\n') {}
+        }
+    }
+    while (v[k]) k++;
+    for (i = 0; h[i]; i++) {}
+    if (!(c = (char *)d_prendre(d, (unsigned long)k + (unsigned long)i + 3))) return lien;
+    c[0] = PAGE_SCRIPT;
+    for (k = 0; v[k]; k++) c[k + 1] = v[k];
+    c[++k] = '\n';
+    for (i = 0; h[i]; i++) c[++k] = h[i];
+    c[++k] = 0;
+    return lien_nouveau(d, c);
+}
+
 static void absolue(struct Disposition *d, struct Boite *b)   /* en tête : celle de dehors, construite après celles qu'elle contient, est placée avant */
 {
     b->absolue_suivante = d->absolues;
@@ -314,6 +342,7 @@ static void element(struct Suite *q, struct Noeud *n, unsigned lien)
         const char *h = noeud_valeur(n, AT_HREF);
         if (h) lien = lien_nouveau(d, h);
     }
+    lien = lien_script(d, n, lien);
     if (n->balise == B_BR) {
         struct Item *i = item(q, I_SAUT, n, s, 0);
         if (i) i->sorte = (unsigned char)sorte_de(d, s);
@@ -619,6 +648,7 @@ static void contenir_items(struct Disposition *d, struct Boite *b, struct Noeud 
                     continue;
                 }
                 if (e->balise == B_A && noeud_valeur(e, AT_HREF)) l = lien_nouveau(d, noeud_valeur(e, AT_HREF));
+                l = lien_script(d, e, l);
                 {
                     struct Boite *a = boite_element(d, b, e, t, l);
                     if (!a) continue;
@@ -841,7 +871,7 @@ static void bouton_input(struct Disposition *d, struct Boite *b, struct Noeud *n
 static unsigned lien_bouton(struct Disposition *d, const struct Noeud *n, unsigned lien)
 {
     const char *a = d->envoi ? d->envoi(d->ctx, n) : 0;
-    return a ? lien_nouveau(d, a) : lien;
+    return a ? lien_script(d, n, lien_nouveau(d, a)) : lien;
 }
 
 static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, struct Noeud *n, const struct Style *s, unsigned lien)
@@ -850,6 +880,7 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
     int a = s->affiche, bouton = n->balise == B_BUTTON;
     if (s->affiche == D_AUCUN || d->plein) return 0;
     compter(d, s);
+    lien = lien_script(d, n, lien);
     if (bouton && !type_de(n, "button") && !type_de(n, "reset")) lien = lien_bouton(d, n, lien);
     if (n->balise == B_INPUT && (type_de(n, "submit") || type_de(n, "button") || type_de(n, "reset"))) {
         b = boite_nouvelle(d, parent, n, s, G_BLOC);
@@ -861,7 +892,7 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
         bouton_input(d, b, n, lien);
         return b;
     }
-    if (remplacee(n->balise)) {
+    if (remplacee(n->balise) && !(n->balise == B_IFRAME && noeud_attr(n, AT_CADRE))) {
         b = boite_nouvelle(d, parent, n, s, G_REMPLACE);
         if (!b) return 0;
         b->lien = (unsigned short)lien;

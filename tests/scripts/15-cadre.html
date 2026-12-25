@@ -1,0 +1,8 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><title>Cadre</title>
+<style>body{margin:20px;font:16px/20px sans-serif}p{margin:0 0 20px;color:#c00}iframe{border:0;display:block;margin-bottom:20px}</style>
+<p id=p>Dehors</p><iframe id=c src="cadre/dedans.html?nom=premier" width=400 height=160></iframe><p id=q>attend</p>
+<script>
+const c = document.getElementById("c"), q = document.getElementById("q");
+addEventListener("message", (e) => { q.textContent = "reçu " + e.data.dit + " " + (e.source === c.contentWindow) + " " + (e.origin === location.origin); if (e.data.dit === "bonjour") e.source.postMessage({ reponse: ["un", "deux"] }, "*"); });
+c.addEventListener("load", () => { document.getElementById("p").textContent = "Dehors chargé"; });
+</script>

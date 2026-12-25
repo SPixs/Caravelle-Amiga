@@ -1,6 +1,6 @@
 # Guide de Caravelle
 
-Caravelle est un navigateur web pour l'Amiga. Il ouvre des pages en HTTP et en HTTPS, lit leur mise en forme (CSS) et montre leurs images. Il n'exécute pas de JavaScript.
+Caravelle est un navigateur web pour l'Amiga. Il ouvre des pages en HTTP et en HTTPS, lit leur mise en forme (CSS) et montre leurs images. Sur une machine rapide à carte graphique, il exécute aussi leurs scripts (JavaScript).
 
 ## Ce qu'il faut
 
@@ -102,14 +102,28 @@ avec beaucoup de patience.
 
 - **Mise en page** : blocs, flottants, positions, colonnes, `flex`, grilles, tableaux, listes, contenus ajoutés par les styles, compteurs, variables, `calc()`, `@media`,
   `@supports`, `@layer`.
-- **Texte** lissé, aux largeurs de Chrome sous Linux. Le grec et le cyrillique sont dessinés ; le chinois, le japonais, l'arabe et l'hébreu ne le sont pas. Les polices TTF et WOFF
-  des sites servent ; WOFF2, non.
+- **Texte** lissé, aux largeurs de Chrome sous Linux. Le grec et le cyrillique sont dessinés ; le chinois, le japonais, l'arabe et l'hébreu ne le sont pas. Les polices TTF, WOFF
+  et WOFF2 des sites servent.
 - **Images** en couleurs vraies, toutes chargées d'office, celles de l'écran d'abord ; SVG simples, fonds, masques, dégradés, coins arrondis, transparence.
 - **Animations** : un élément animé est montré dans son état final.
 
+### Les scripts des pages
+
+Sur cet écran, et si la machine est assez rapide (PiStorm, émulateur avec JIT) et a 16 Mio de mémoire Fast libre, Caravelle exécute le JavaScript des pages, en deux temps :
+
+1. La page s'affiche d'abord sans ses scripts. Vous pouvez la lire et cliquer tout de suite.
+2. Ils travaillent ensuite, sans gêner la lecture. Quelques secondes plus tard, la page prend sa forme définitive : un menu devient cliquable, un carrousel se range, un contenu
+   chargé après coup apparaît. Le texte que vous lisiez reste à sa place.
+
+Si le résultat montrait nettement moins de texte, Caravelle garde la première version. La publicité et la mesure d'audience ne sont jamais chargées. Un script trop long est arrêté ;
+la touche Échap l'arrête aussi. Pour les éteindre : `SetEnv CaravelleScripts 0`, puis relancez Caravelle. À `1`, elle les exécute même sur une machine lente.
+
+Ce qui ne marche pas : les animations continues, les vidéos, les jeux, la connexion à un compte.
+
 ## Les limites
 
-- **JavaScript** : les menus qui s'ouvrent, les contenus chargés après coup et les carrousels manquent. Un site construit entièrement ainsi reste vide.
+- **JavaScript sans carte graphique**, ou sur une machine lente : les menus qui s'ouvrent, les contenus chargés après coup et les carrousels manquent. Un site construit entièrement ainsi reste vide.
+- **Certains scripts**, même sur une machine rapide : animations, vidéos, jeux, et les sites les plus lourds. Voir « Les scripts des pages ».
 - **Formulaires** : envoyés en GET seulement. Un formulaire en POST, une connexion à un forum par exemple, ne part pas, et la barre d'état le dit. Les cases à cocher et les menus
   déroulants sont dessinés, mais ne changent pas.
 - **Images** : JPEG, PNG, GIF (la première image d'une animation) et WebP, jusqu'à 1 Mio par fichier, 4 Mio sur une carte graphique. Pas d'AVIF.

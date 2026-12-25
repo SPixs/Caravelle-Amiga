@@ -1,0 +1,4 @@
+Ce dossier est QuickJS (https://bellard.org/quickjs/), version du fichier VERSION, licence MIT (LICENSE), sans ses programmes ni sa bibliothèque.
+Six retouches dans quickjs.c. Pour l'Amiga : pas d'Atomics, pas de malloc_usable_size, pas de tm_gmtoff (l'heure locale est UTC). Pour le DOM : un nom inconnu reste une
+erreur quand l'objet global a un Proxy pour prototype (OP_get_var). Pour la mémoire : JS_SHORT_SOURCE
+(d'une longue fonction, toString() ne garde que l'en-tête) et JS_STRIP_LINES (pas de numéros de ligne).

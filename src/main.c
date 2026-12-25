@@ -37,6 +37,8 @@
 #include "page.h"
 #include "moteur.h"
 #include "ressources.h"
+#include "scripts.h"
+#include "scripts_page.h"
 #include "rivagehttp.h"
 #include "url.h"
 #include "machine.h"
@@ -56,14 +58,14 @@ extern struct WBStartup *_WBenchMsg;   /* libnix : le message du Workbench, ou N
 /* La pile (S112). Lancé d'un Shell, Caravelle reçoit la pile du Shell (4 096 octets par défaut) ; il en prend
    jusqu'à 6 332 (mesuré sur 13 pages), et la pile débordait sur la mémoire du système. libnix en prend une de
    __stack octets au démarrage si celle reçue est plus petite (__stkinit, dans la liste des constructeurs) ; il faut
-   citer __stkinit pour que libnix la lie. 32 768 : au moins quatre fois le plus haut relevé. */
-unsigned long __stack = 32768;
+   citer __stkinit pour que libnix la lie. 98 304 : une adresse peut faire 4 Kio (url.h), et suivre un lien en tient plusieurs. */
+unsigned long __stack = 98304;
 extern void __stkinit(void);
 void (*const caravelle_pile)(void) = __stkinit;
 
 #define BUDGET_PAGE (1024UL * 1024UL)  /* le budget du document, docs/CODE.md */
 #define HISTOIRE 8
-#define ADRESSE (URL_HOTE + URL_CHEMIN + 16)
+#define ADRESSE (URL_HOTE + 2048 + 16)   /* celle d'une page : une plus longue s'ouvre, mais ne va ni dans l'histoire ni dans les souvenirs */
 #define REFRESH_DELAI 30                /* un refresh plus lent n'est pas suivi (RC1) */
 #define REFRESH_SUITE 5                 /* refresh suivis de suite au plus, depuis la dernière adresse demandée */
 
@@ -223,6 +225,9 @@ struct Navigateur {
        combien de 1/50 s). finie : la page a tout ; sa sortie d'essai est écrite. */
     struct Moteur *moteur;
     struct Ressources *res;
+    struct ScriptsPage *scripts;     /* S173 : les scripts de la page ; NULL s'il n'y en aura pas sur cette machine */
+    ULONG lettres;                   /* celles que la page montrait sans eux */
+    int refaite;                     /* la page affichée est en train d'être remplacée par celle de ses scripts */
     int a_disposer, tailles_neuves, h_finie, h_sortie;   /* tailles_neuves : seulement des tailles d'images */
     int a_lister;                    /* la liste d'affichage seule est à refaire : 1 pour l'écran, 2 pour plus loin */
     int tailles_ecran;               /* à la dernière mise en page, l'écran attendait des tailles */
@@ -915,7 +920,7 @@ static int taille_connue(void *ctx, const char *src, int *largeur, int *hauteur)
 static void adresse_page(struct Navigateur *n, char *a)
 {
     a[0] = 0;
-    if (n->a_url) url_ecrire(&n->url, a, ADRESSE);
+    if (n->a_url && url_ecrire(&n->url, a, ADRESSE) <= 0) a[0] = 0;
 }
 
 static struct Souvenir *souvenir_de(struct Navigateur *n, const char *a)
@@ -1029,7 +1034,8 @@ static void moteur_commencer(struct Navigateur *n)
     n->moteur->ctx = n->res;
     if (n->sortie) n->moteur->instant = etape_vue;
     page_moteur(n->page, n->moteur);
-    res_page(n->res, n->moteur, n->a_url ? &n->url : NULL);
+    if (n->refaite) res_page_refaite(n->res, n->moteur);
+    else res_page(n->res, n->moteur, n->a_url ? &n->url : NULL);
     n->vue.images = NULL;
     n->vue.nb_images = 0;
     n->a_disposer = n->tailles_neuves = n->h_finie = n->h_sortie = 0;
@@ -1040,6 +1046,7 @@ static void moteur_commencer(struct Navigateur *n)
 static void nouvelle_page(struct Navigateur *n)
 {
     champ_quitter(n);
+    if (n->scripts) scripts_oublier(n->scripts, n->res);
     if (n->res) cache_nouvelle_page(&n->cache);
     else images_liberer(n, 0);
     source_liberer(n);
@@ -1082,6 +1089,10 @@ static void nouvelle_page(struct Navigateur *n)
 }
 
 static ULONG ticks_depuis(const struct DateStamp *d);
+static void horizon_avancer(struct Navigateur *n);
+static void naviguer(struct Navigateur *n, const struct Url *u);
+static void valeurs_garder(struct Navigateur *n);
+static void valeurs_rendre(struct Navigateur *n);
 
 /* S160 : la mise en page descend dans l'arbre : une pile à elle. */
 #define PILE_MOTEUR (512UL * 1024UL)
@@ -1182,6 +1193,171 @@ static void horizon_disposer(struct Navigateur *n, int liste)
         for (k = 1; k < 4; k++)
             noter_instant(n, k == 1 ? " styles" : k == 2 ? " boites" : " liste", (ULONG)((essai_etapes[k].ds_Minute - essai_etapes[k - 1].ds_Minute) * 3000L + essai_etapes[k].ds_Tick - essai_etapes[k - 1].ds_Tick));
     }
+}
+
+/* --- les scripts de la page (S173) --- */
+
+#define SCRIPTS_CALCUL 60000UL          /* µs du calcul témoin (machine.h) : une machine plus lente n'exécute pas de scripts */
+#define SCRIPTS_MEMOIRE (32UL * 1024UL * 1024UL)
+
+static void scripts_ouvrir(struct Navigateur *n)         /* une carte graphique, un processeur rapide, de la mémoire */
+{
+    char quoi[8] = "";
+    ULONG t;
+    GetVar((CONST_STRPTR)"CaravelleScripts", (STRPTR)quoi, sizeof(quoi), 0);   /* ENV:CaravelleScripts à 0 : jamais */
+    if (quoi[0] == '0' || !n->res || !n->minuterie_ouverte || AvailMem(MEMF_FAST) < SCRIPTS_MEMOIRE / 2) return;
+    t = machine_calcul(n->minuterie->tr_node.io_Device);
+    if (!t || (t > SCRIPTS_CALCUL && quoi[0] != '1')) return;   /* à 1 : même lentement */
+    n->scripts = (struct ScriptsPage *)AllocMem(sizeof(struct ScriptsPage), MEMF_PUBLIC | MEMF_CLEAR);
+}
+
+/* La page est là, et l'écran complet : ses scripts, s'ils valent la peine. */
+static void scripts_commencer(struct Navigateur *n)
+{
+    struct ScriptsPage *s = n->scripts;
+    char a[LIAISON_ADRESSE];
+    ULONG libre;
+    if (!s || s->vus || n->en_cours || !n->a_url || n->chargement->annuler || s->absent || (s->occupe && !s->perime)) return;
+    if (s->occupe) return;                               /* il finit la page d'avant : au prochain tour */
+    s->vus = 1;
+    if (n->chargement->statut != 200 || !s->source || !scripts_utiles((const char *)s->source, s->n) || url_ecrire(&n->url, a, sizeof(a)) <= 0) return;
+    libre = AvailMem(MEMF_FAST) / 2;
+    if (libre < SCRIPTS_MEMOIRE / 4) return;
+    n->lettres = moteur_lettres(n->moteur);
+    if (scripts_lancer(s, n->port, a, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/" CARAVELLE_VERSION, page_codage(n->page) == CODAGE_UTF8,
+                       n->gabarit.largeur, n->vue.page_hauteur, libre < SCRIPTS_MEMOIRE ? libre : SCRIPTS_MEMOIRE)) noter_instant(n, "scripts", n->lettres);
+}
+
+/* Le numéro de l'élément qu'un script écoute derrière ce lien, 0 sans. */
+static long script_de_lien(const struct Navigateur *n, unsigned lien)
+{
+    const char *h = lien ? page_lien(n->page, lien) : NULL;
+    long v = 0;
+    if (h && *h == PAGE_SCRIPT) for (h++; *h >= '0' && *h <= '9'; h++) v = v * 10 + *h - '0';
+    return v;
+}
+
+/* La page telle que ses scripts la laissent, à la place de celle qu'on lit, au même endroit. */
+static void page_refaire(struct Navigateur *n, const UBYTE *html, ULONG l)
+{
+    LONG y = n->vue.defilement, x = n->vue.decalage;
+    int repris;
+    ULONG d;
+    long choisi = script_de_lien(n, n->vue.lien_choisi);
+    unsigned l1;
+    struct Repere lu;
+    int repere = y > 0 && moteur_repere(n->moteur, (int)y, &lu);
+    valeurs_garder(n);
+    repris = n->champ_repris;
+    page_fermer(n->page);
+    vue_lettres_oublier(&n->vue);
+    page_ouvrir(n->page, &n->gabarit, allouer, liberer, NULL, BUDGET_PAGE);
+    page_css(n->page, &n->css, 0);
+    n->refaite = 1;
+    moteur_commencer(n);
+    n->refaite = 0;
+    n->vue.lien_choisi = 0;
+    n->sel_ligne = 0;
+    page_type(n->page, "text/html; charset=utf-8");
+    for (d = 0; d < l; d += 65536) page_lire(n->page, html + d, l - d < 65536 ? l - d : 65536);
+    page_terminer(n->page);
+    n->vue.defilement = y;
+    n->vue.decalage = x;
+    n->a_disposer = 1;
+    horizon_avancer(n);
+    if (repere && n->dispositions && (repere = moteur_retrouver(n->moteur, &lu)) >= 0 && repere != n->vue.defilement) vue_aller(&n->vue, n->page, repere);
+    valeurs_rendre(n);
+    if (n->valeurs && repris && repris <= page_nb_champs(n->page)) champ_editer(n, repris - 1);
+    valeurs_oublier(n);
+    for (l1 = 1; choisi && l1 <= n->moteur->d.nb_liens; l1++)    /* l'élément choisi au clavier le reste */
+        if (script_de_lien(n, l1) == choisi) {
+            n->vue.lien_choisi = l1;
+            if (n->dispositions) vue_montrer_lien(&n->vue, n->page, l1);
+            break;
+        }
+    if (page_titre(n->page)[0]) vue_titre(&n->vue, page_titre(n->page));
+}
+
+/* Pour les essais : des Kio, puis la mémoire Fast libre et le plus grand bloc. */
+static void noter_memoire(struct Navigateur *n, const char *quoi, ULONG a, ULONG b, ULONG c, ULONG d, ULONG e, ULONG f, ULONG g)
+{
+    ULONG v[9] = {a, b, c, d, e, f, g, AvailMem(MEMF_FAST), AvailMem(MEMF_FAST | MEMF_LARGEST)};
+    char ligne[160];
+    int k;
+    ligne[0] = 0;
+    ajouter(ligne, sizeof(ligne), "memoire ");
+    ajouter(ligne, sizeof(ligne), quoi);
+    for (k = 0; k < 9; k++) ajouter(ligne, sizeof(ligne), " "), ajouter_nombre(ligne, sizeof(ligne), v[k] >> 10);
+    ajouter(ligne, sizeof(ligne), "\n");
+    noter(n, ligne);
+}
+static void memoire_page(struct Navigateur *n, const char *quoi)   /* document, styles, boîtes, liste, fichiers, images, page */
+{
+    if (n->sortie && n->res) noter_memoire(n, quoi, n->moteur->doc.pris, n->moteur->styles.pris, n->moteur->boites.pris, n->moteur->liste.pris, n->res->octets, n->cache.total, n->page->reserve.pris);
+}
+
+/* Un ordre du programme des scripts est fini. */
+static void scripts_finis(struct Navigateur *n)
+{
+    struct ScriptsPage *s = n->scripts;
+    struct OrdreJs *o = &s->js.ordre;
+    if (n->sortie) {                                     /* essais : « ordre genre rendu lettres ms mesures ms_mesures erreurs memoire » */
+        char ligne[160];
+        ligne[0] = 0;
+        ajouter(ligne, sizeof(ligne), o->rendu < 0 ? "ordre - " : "ordre ");
+        ajouter_nombre(ligne, sizeof(ligne), o->genre);
+        ajouter(ligne, sizeof(ligne), " ");
+        ajouter_nombre(ligne, sizeof(ligne), o->lettres);
+        ajouter(ligne, sizeof(ligne), " lettres, ");
+        ajouter_nombre(ligne, sizeof(ligne), o->ms);
+        ajouter(ligne, sizeof(ligne), " ms, ");
+        ajouter_nombre(ligne, sizeof(ligne), (ULONG)o->nb_mesures);
+        ajouter(ligne, sizeof(ligne), " mesures en ");
+        ajouter_nombre(ligne, sizeof(ligne), o->ms_mesures);
+        ajouter(ligne, sizeof(ligne), " ms, ");
+        ajouter_nombre(ligne, sizeof(ligne), (ULONG)o->erreurs);
+        ajouter(ligne, sizeof(ligne), " erreurs, ");
+        ajouter_nombre(ligne, sizeof(ligne), o->prise >> 10);
+        ajouter(ligne, sizeof(ligne), " Kio\n");
+        noter(n, ligne);
+        noter_memoire(n, "scripts", o->tenue, o->tenue_max, o->feuilles, o->prise, o->ms_compile << 10, 0, 0);
+    }
+    if (o->genre == ORDRE_PAGE) {
+        /* Le filet : une page qui perd trop de ce qu'elle montrait reste comme elle était ; ses clics aussi. */
+        s->la = o->rendu > 0 && o->sortie && scripts_acceptable(n->lettres, o->lettres);
+        if (!s->la) {
+            noter_instant(n, "refus", o->lettres);
+            scripts_refuser(s);
+            return;
+        }
+        if (o->largeur != n->gabarit.largeur) scripts_ordre(s, ORDRE_TAILLE, (LONG)n->vue.largeur << 16 | n->vue.page_hauteur, "");   /* changée entre-temps */
+    }
+    if (o->aller && o->aller[0] == 'g') {                /* « get ADRESSE » */
+        char a[ADRESSE];
+        struct Url u;
+        int bon;
+        a[0] = 0;
+        ajouter(a, sizeof(a), o->aller + 4);
+        bon = url_resoudre(&n->url, a, &u) == URL_OK;
+        scripts_rendre(s);
+        if (bon) naviguer(n, &u);
+        return;
+    }
+    if (o->rendu > 0 && o->sortie) {
+        memoire_page(n, "avant");
+        page_refaire(n, o->sortie, o->sortie_n);
+        memoire_page(n, "refaite");
+        noter_instant(n, "refaite", o->sortie_n);
+    }
+    scripts_rendre(s);
+}
+
+/* La valeur tapée dans ce champ, pour les scripts qui l'écoutent. */
+static void champ_dire(struct Navigateur *n, int k)
+{
+    const struct Champ *c = page_champ_lu(n->page, k);
+    LONG numero = n->scripts && n->scripts->la ? moteur_champ_script(n->moteur, k) : 0;
+    if (c && numero) scripts_ordre(n->scripts, ORDRE_VALEUR, numero, c->valeur);
 }
 
 static void page_interne(struct Navigateur *n)
@@ -1465,7 +1641,9 @@ static void attendre_fin(struct Navigateur *n)
         while ((m = GetMsg(n->port))) {
             if (m == &n->chargement->msg) n->en_cours = 0;
             else if (n->feuille_ch && m == &n->feuille_ch->msg) n->feuille_en_cours = 0;
-            else if (n->res && horizon_recevoir(n, m)) {}
+            else if (n->scripts && scripts_message(n->scripts, n->res, m)) {   /* S173 : un ordre fini, alors que la page s'en va */
+                if (!n->scripts->occupe) scripts_refuser(n->scripts);
+            } else if (n->res && horizon_recevoir(n, m)) {}
             else ReplyMsg(m);
         }
     }
@@ -1575,7 +1753,7 @@ static void aller(struct Navigateur *n, const struct Url *u, int memoriser)
             for (i = 1; i < HISTOIRE; i++) CopyMem(n->histoire[i], n->histoire[i - 1], ADRESSE);
             n->nb_histoire--;
         }
-        url_ecrire(&n->url, n->histoire[n->nb_histoire++], ADRESSE);
+        if (url_ecrire(&n->url, n->histoire[n->nb_histoire], ADRESSE) > 0) n->nb_histoire++;
     }
     n->url = *u;
     n->a_url = 1;
@@ -1585,7 +1763,7 @@ static void aller(struct Navigateur *n, const struct Url *u, int memoriser)
     nouvelle_page(n);
     souvenir_rappeler(n);                                /* S60 */
     char adresse[ADRESSE];
-    url_ecrire(u, adresse, ADRESSE);
+    if (url_ecrire(u, adresse, ADRESSE) <= 0) adresse[0] = 0;
     vue_titre(&n->vue, adresse);
     vue_adresse(&n->vue, adresse);
     n->etat[0] = 0;
@@ -2117,6 +2295,8 @@ static void horizon_avancer(struct Navigateur *n)
     ULONG depuis = n->dispositions ? ticks_depuis(&n->disposee) : 0;
     if (!n->page->moteur || (n->a_url && n->chargement->location[0])) return;   /* une redirection : cette page ne se montre pas */
     if (n->res->occupee && !n->en_cours && !n->a_disposer && !(n->tailles_neuves && n->tailles_ecran)) n->res->neuf = 1;
+    if (n->res->scripts && !(n->scripts && n->scripts->occupe && !n->scripts->perime)) n->res->neuf = 1;
+    n->res->scripts = n->scripts && n->scripts->occupe && !n->scripts->perime;
     n->res->occupee = n->en_cours || n->a_disposer || (n->tailles_neuves && n->tailles_ecran);
     if (res_neuf(n->res) || n->res->y0 != y0) MESURER(M_AVANCER, n->res_actifs = res_avancer(n->res, y0, y1));
     actifs = n->res_actifs;
@@ -2157,6 +2337,16 @@ static void horizon_avancer(struct Navigateur *n)
         DateStamp(&n->peinte);
     }
     if (n->en_cours) return;
+    if (n->scripts && !n->scripts->prevus) {             /* S173 : leurs fichiers, dès que la page est là */
+        struct ScriptsPage *s = n->scripts;
+        unsigned long i = 0;
+        const char *t;
+        int l;
+        s->prevus = 1;
+        if (n->a_url && n->chargement->statut == 200 && s->source && !s->absent)
+            while ((t = scripts_suivant((const char *)s->source, s->n, &i, &l))) res_prevoir(n->res, t, l);
+    }
+    if (n->scripts && !n->scripts->vus && n->dispositions && !n->a_disposer && !res_ecran_attend(n->res) && !res_tailles_attendues(n->res, n->vue.defilement + n->vue.page_hauteur)) scripts_commencer(n);
     if (actifs) {
         if (n->tics - n->tics_etat >= 3) {               /* la jauge des images */
             unsigned k, faites = 0;
@@ -2457,6 +2647,7 @@ static void paquet_lire(struct Navigateur *n, struct Paquet *p, ULONG debut)
         if (n->chargement->type[0]) page_type(n->page, n->chargement->type);
         n->type_pose = 1;
     }
+    if (n->page->moteur && n->scripts) scripts_source(n->scripts, p->donnees, (ULONG)p->n);   /* S173 */
     if (!debut && !n->page->moteur) source_garder(n, p->donnees, (ULONG)p->n);   /* pour la relire avec les tailles des images (S47) */
     MESURER(M_LECTURE, k = page_lire(n->page, p->donnees + debut, (unsigned long)p->n - debut));
     if (n->page->moteur) {
@@ -2551,13 +2742,15 @@ static int horizon_recevoir(struct Navigateur *n, struct Message *m)
 static void recevoir(struct Navigateur *n)
 {
     struct Message *m;
-    int fini = 0;
+    int fini = 0, fait;
     GARDE_VERIFIER();
     if ((m = GetMsg(n->port))) {
         if (m == &n->chargement->msg) {
             cookies_garder(n, n->chargement);            /* avant de suivre une redirection (RC1) */
             if (n->html_arrete || n->nb_attente) n->fin_attendue = 1;   /* après les feuilles (RF1) */
             else fini = 1;
+        } else if (n->scripts && (fait = scripts_message(n->scripts, n->res, m)) != 0) {   /* S173 */
+            if (fait == 2) scripts_finis(n);
         } else if (n->res && horizon_recevoir(n, m)) {   /* S160 */
         } else if (n->image_ch && m == &n->image_ch->msg) {
             cookies_garder(n, n->image_ch);
@@ -2719,6 +2912,11 @@ static void soumettre(struct Navigateur *n, int k, const char *bouton)   /* bout
     char adresse[ADRESSE];
     struct Url u;
     int r;
+    if (!bouton && n->scripts && n->scripts->la && moteur_champ_script(n->moteur, k)) {   /* S173 */
+        champ_dire(n, k);
+        scripts_ordre(n->scripts, ORDRE_ENTREE, moteur_champ_script(n->moteur, k), NULL);
+        return;
+    }
     if (!n->a_url) {                                     /* la page d'accueil : son seul champ est la recherche */
         const struct Champ *c = page_champ_lu(n->page, bouton ? 0 : k);
         if (c) chercher(n, c->valeur);
@@ -2755,17 +2953,31 @@ static void menus_basculer(struct Navigateur *n)
     relire(n);
 }
 
-static void suivre_lien(struct Navigateur *n, unsigned numero)
+static void suivre_lien(struct Navigateur *n, unsigned lien)
 {
-    const char *href = page_lien(n->page, numero);
+    const char *href = page_lien(n->page, lien);
     struct Url u;
-    int champ = page_champ_de_lien(n->page, numero);
+    int champ = page_champ_de_lien(n->page, lien);
     if (champ >= 0) {                                    /* un champ : la saisie, pas une adresse (S38) */
         const struct Champ *c = page_champ_lu(n->page, champ);
         if (c && c->genre != CHAMP_CHOIX) champ_editer(n, champ);   /* RF47 : un menu déroulant ne se tape pas */
         return;
     }
     if (!href) return;
+    if (href[0] == PAGE_SCRIPT) {                        /* S173 : un script l'écoute ; il dira si l'adresse doit être suivie */
+        LONG numero = script_de_lien(n, lien);
+        const char *t = href + 1;
+        while (*t >= '0' && *t <= '9') t++;
+        if (n->scripts && n->scripts->la) {
+            int k = n->champ_edite;
+            champ_quitter(n);
+            if (k) champ_dire(n, k - 1);
+            scripts_ordre(n->scripts, ORDRE_CLIC, numero, NULL);
+            return;
+        }
+        if (!*t || !*++t) return;
+        href = t;
+    }
     if (href[0] == PAGE_ENVOI) {                         /* un bouton : la saisie en cours d'abord */
         champ_quitter(n);
         soumettre(n, 0, href);
@@ -2787,6 +2999,7 @@ static void suivre_lien(struct Navigateur *n, unsigned numero)
         if (y >= 0) vue_aller(&n->vue, n->page, y);
         return;
     }
+    if (r == URL_SCHEMA && n->url.schema == SCHEMA_FICHIER && est_a_propos(href)) { a_propos(n); return; }   /* une page du disque y mène, comme celle d'accueil */
     if (r == URL_SCHEMA) { etat(n, TEXTE(SCHEMA)); return; }
     if (r != URL_OK) { etat(n, TEXTE(ADRESSE_INVALIDE)); return; }
     naviguer(n, &u);
@@ -2970,6 +3183,25 @@ static void lien_suivant(struct Navigateur *n)
 }
 
 /* Tout repeindre : le cadre, la page, les barres et la bande d'état (Horizon : surface neuve, UI_H_REDRAW). */
+/* La fenêtre a changé (Horizon) : la page à sa nouvelle largeur, au même endroit de la lecture ; ses scripts aussi. */
+static int fenetre_changee(struct Navigateur *n)
+{
+    struct Repere lu;
+    long repere;
+    int la;
+    if (!vue_surface_changee(&n->vue)) return 0;
+    if (!n->page->moteur || !n->gabarit.lisse || (n->gabarit.largeur == n->vue.largeur && n->moteur->cascade.vue_h == n->vue.page_hauteur)) return 1;
+    la = n->vue.defilement > 0 && moteur_repere(n->moteur, (int)n->vue.defilement, &lu);
+    n->gabarit.largeur = n->vue.largeur;
+    moteur_taille(n->moteur, n->vue.largeur, n->vue.page_hauteur);
+    n->a_disposer = 1;
+    if (n->res) n->res->neuf = 1;                        /* une feuille qu'un @media écartait */
+    horizon_avancer(n);
+    if (la && !n->a_disposer && (repere = moteur_retrouver(n->moteur, &lu)) >= 0) n->vue.defilement = repere;
+    if (n->scripts && n->scripts->la) scripts_ordre(n->scripts, ORDRE_TAILLE, (LONG)n->vue.largeur << 16 | n->vue.page_hauteur, "");
+    return 1;
+}
+
 static void tout_redessiner(struct Navigateur *n)
 {
     vue_cadre(&n->vue);
@@ -3009,7 +3241,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
                     break;
                 }
                 if (suite == VUE_MESSAGE_REDESSINER) {
-                    vue_surface_changee(&n->vue);
+                    fenetre_changee(n);
                     tout_redessiner(n);
                 }
                 continue;
@@ -3074,6 +3306,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
             case IDCMP_VANILLAKEY:
                 if (code == 27) {                       /* Échap : arrête un chargement, sinon quitte (I2) */
                     if (n->en_cours) arreter_chargement(n);   /* RF1 : les feuilles aussi */
+                    else if (n->scripts && n->scripts->occupe && !n->scripts->perime) scripts_oublier(n->scripts, n->res), n->scripts->vus = 1;   /* S173 */
                     else if (n->refresh_prevu) {        /* ou le refresh prévu (RC1) */
                         refresh_annuler(n);
                         etat_page(n);
@@ -3170,7 +3403,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
         }
         /* Horizon (G5) : la surface renouvelée après la vidange ; un rangement ou une nouvelle taille la déplace. Une
            notification du bureau peut aussi réveiller la tâche sans message. */
-        if (!quitter && vue_surface_changee(&n->vue)) tout_redessiner(n);
+        if (!quitter && fenetre_changee(n)) tout_redessiner(n);
         if (barre_bouge) {                               /* les gestes du tour, en un défilement (S58, S69) */
             vue_barres_suivre(&n->vue, n->page);
             barre_bouge = 0;
@@ -3289,6 +3522,7 @@ int main(void)
                 FreeMem(n->res, sizeof(struct Ressources));
                 n->res = NULL;
             }
+            if (n->res) scripts_ouvrir(n);               /* S173 */
             if (n->res) n->chargement->priorite = 1;     /* la page elle-même : comme les chargeurs de ressources.c */
             if (n->res) n->cache.budget = libre / 4 > 32UL * 1024UL * 1024UL ? 32UL * 1024UL * 1024UL : libre / 4;
         }
@@ -3333,6 +3567,7 @@ int main(void)
         source_liberer(n);
         if (n->sortie && !n->sortie_faite) ecrire_sortie(n);
         page_fermer(n->page);
+        if (n->scripts) scripts_fermer(n->scripts, n->res, n->port);   /* S173 */
         if (n->res) res_fermer(n->res);
         cache_fermer(&n->cache);
         chargeurs_terminer(n);                           /* avant les ancres, que tient une connexion gardée */
@@ -3355,6 +3590,7 @@ int main(void)
         reserve_vider(&n->reserve_css);
         if (n->palette) FreeMem(n->palette, sizeof(struct Palette));
         if (n->page) FreeMem(n->page, sizeof(struct Page));
+        if (n->scripts) FreeMem(n->scripts, sizeof(struct ScriptsPage));
         if (n->res) FreeMem(n->res, sizeof(struct Ressources));
         if (n->moteur) FreeMem(n->moteur, sizeof(struct Moteur));
         FreeMem(n, sizeof(struct Navigateur));

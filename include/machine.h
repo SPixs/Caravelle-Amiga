@@ -14,4 +14,6 @@ struct Machine {
     void *ctx;
 };
 void machine_decrire(const struct Machine *m);
+/* La durée du calcul témoin, en microsecondes : 279 000 sur un A1200 à 14 MHz ; 0 sans horloge. */
+ULONG machine_calcul(struct Device *horloge);
 #endif

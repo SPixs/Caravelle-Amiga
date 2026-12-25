@@ -28,6 +28,9 @@ static const char champs_police[] = "User-Agent: Caravelle/" CARAVELLE_VERSION "
 static const char champs_feuille[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                      "Accept: text/css, */*;q=0.1\r\n";   /* S160 */
 
+static const char champs_script[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
+                                    "Accept: */*\r\n";   /* S173 : un script, ou ce qu'il demande */
+
 /* Content-Length (S68) : un nombre décimal d'au plus 2 147 483 647, la limite de ui_meter ; 0 sinon (champ absent,
    répété, ou autre chose qu'un nombre). La jauge montre alors seulement que des octets arrivent. */
 static ULONG longueur_lue(const char *t)
@@ -521,7 +524,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
     /* Les champs de la demande : ceux de Caravelle, puis la ligne Cookie qui tient dans ce qui reste (RC1). Le jar
        n'est lu qu'ici, dans la tâche de l'interface. */
     {
-        const char *base = c->brut ? c->accepte == 1 ? champs_feuille : c->accepte == 2 ? champs_police : champs_image :
+        const char *base = c->brut ? c->accepte == 1 ? champs_feuille : c->accepte == 2 ? champs_police : c->accepte == 3 ? champs_script : champs_image :
                            !c->palette ? champs : c->icone.point ? champs_police : champs_image;
         int n = 0;
         while (base[n]) {

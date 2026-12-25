@@ -5,14 +5,16 @@ PROG := $(OUT)/Caravelle
 PYTHON ?= python3
 CC_HOTE ?= cc
 CC_AMIGA ?= m68k-amigaos-gcc
-.PHONY: aide test porter rendu https test-https amiga paquet clean
+.PHONY: aide test test-scripts test-doubles porter rendu scripts https test-https amiga paquet clean
 aide:
 	@echo "make test     les essais du cœur, sur le PC"
+	@echo "make test-scripts  des pages à scripts, exécutées et comparées à ce que montre Chrome"
 	@echo "make rendu    build/hote/rendu : une page mise en forme, sur le PC (voir outils/voir.py)"
+	@echo "make scripts  build/hote/scripts : les scripts d'une page exécutés, sur le PC"
 	@echo "make porter   build/hote/porter : le plus petit programme autour du cœur (docs/PORTER.md)"
 	@echo "make https    build/hote/https : une page en HTTPS ; BEARSSL=dossier de BearSSL 0.6 (https/LISEZMOI.md)"
 	@echo "make polices  les polices, faites depuis DejaVu et Liberation"
-	@echo "make amiga    build/Caravelle, avec m68k-amigaos-gcc"
+	@echo "make amiga    build/Caravelle et build/Caravelle.js, avec m68k-amigaos-gcc"
 	@echo "make paquet   build/paquet/Caravelle/ : le tiroir à copier sur l'Amiga"
 
 include outils/polices.mk
@@ -37,6 +39,26 @@ rendu: $(OUT)/hote/rendu
 $(OUT)/hote/rendu: outils/rendu.c outils/police_fichier.c outils/police_fichier.h $(COEUR) $(ENTETES)
 	mkdir -p $(OUT)/hote
 	$(CC_HOTE) $(OPTIONS_HOTE) -Ioutils -o $@ outils/rendu.c outils/police_fichier.c $(COEUR)
+
+# --- Les scripts des pages, sur le PC : QuickJS (js/quickjs), son DOM (js/dom.js) et la mise en page du cœur ---
+QUICKJS := quickjs libregexp libunicode cutils dtoa
+VERSION_QUICKJS := $(shell cat js/quickjs/VERSION)
+$(OUT)/js/dom.inc: js/dom.js js/entites.txt outils/dom_inclus.py
+	mkdir -p $(OUT)/js
+	"$(PYTHON)" outils/dom_inclus.py js/dom.js js/entites.txt > $@
+$(OUT)/hote/js/qjs-%.o: js/quickjs/%.c js/quickjs/quickjs.h
+	mkdir -p $(OUT)/hote/js
+	$(CC_HOTE) -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -w -D_GNU_SOURCE -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -c -o $@ $<
+scripts: $(OUT)/hote/scripts
+$(OUT)/hote/scripts: outils/scripts.c js/hote.c js/hote.h js/places.c js/places.h $(OUT)/js/dom.inc $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS)) $(COEUR) $(ENTETES)
+	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icore -Ijs -I$(OUT)/js -isystem js/quickjs -o $@ $(filter %.c %.o,$^) -lm -lpthread
+test-scripts: $(OUT)/hote/scripts $(OUT)/hote/rendu $(POLICES)/lisses/OFL.txt
+	"$(PYTHON)" tests/scripts.py
+# Les nombres à virgule de Caravelle.js (js/doubles.c) contre le processeur du PC
+test-doubles:
+	mkdir -p $(OUT)/hote
+	$(CC_HOTE) -std=gnu99 -O2 -Wall -Wextra -o $(OUT)/hote/doubles tests/doubles.c -lm
+	$(OUT)/hote/doubles
 
 # --- HTTPS : l'exemple et les essais de https/, avec un dossier de sources de BearSSL 0.6 ---
 $(BEARSSL)/build/libbearssl.a:
@@ -75,13 +97,29 @@ $(OUT)/core/%.o: core/%.c Makefile
 	$(CC_AMIGA) $(CFLAGS_COEUR) $(INCLUDES) -MMD -MP -c $< -o $@
 $(PROG): $(OBJETS)
 	$(CC_AMIGA) $(CFLAGS) -o $@ $^ -lm kit/calls.s
-amiga: $(PROG)
+# Caravelle.js : le programme des scripts. QuickJS compte sur -fwrapv ; sans -fno-strict-aliasing, gcc pour 68k perd l'indice d'un texte parcouru.
+SCRIPTS := $(OUT)/Caravelle.js
+# La bibliothèque mathématique livrée avec le compilateur, avant celle du système (voir js/doubles.c)
+MATHS = $(dir $(shell command -v "$(CC_AMIGA)"))../m68k-amigaos/lib/libm020/libm.a
+OBJETS_JS := $(patsubst js/%.c,$(OUT)/js/%.o,$(wildcard js/*.c)) $(patsubst %,$(OUT)/js/qjs-%.o,$(QUICKJS)) $(patsubst core/%.c,$(OUT)/core/%.o,$(COEUR))
+$(OUT)/js/hote.o: $(OUT)/js/dom.inc
+$(OUT)/js/%.o: js/%.c Makefile $(TEXTES)
+	mkdir -p $(OUT)/js
+	$(CC_AMIGA) $(CFLAGS_COEUR) -DHOTE_TAS $(INCLUDES) -Ijs -I$(OUT)/js -isystem js/quickjs -MMD -MP -c $< -o $@
+$(OUT)/js/qjs-%.o: js/quickjs/%.c Makefile
+	mkdir -p $(OUT)/js
+	$(CC_AMIGA) -m68020 -mnobitfield -noixemul -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -fomit-frame-pointer -D_GNU_SOURCE \
+	    -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -w -fpermissive -Wno-incompatible-pointer-types -c $< -o $@
+$(SCRIPTS): $(OBJETS_JS)
+	$(CC_AMIGA) $(CFLAGS) -s -o $@ $^ "$(MATHS)" -lm
+amiga: $(PROG) $(SCRIPTS)
 
 PAQUET := $(OUT)/paquet/Caravelle
-paquet: $(PROG) polices
+paquet: $(PROG) $(SCRIPTS) polices
 	rm -rf $(OUT)/paquet
 	mkdir -p $(PAQUET)/Fonts
-	cp app.json $(PROG) ressources/Caravelle.ancres ressources/VP8.licence LICENSE $(PAQUET)/
+	cp app.json $(PROG) $(SCRIPTS) ressources/Caravelle.ancres ressources/VP8.licence ressources/Brotli.licence LICENSE $(PAQUET)/
+	cp js/quickjs/LICENSE $(PAQUET)/QuickJS.licence
 	cp -r $(OUT)/Catalogs $(PAQUET)/
 	cp -r $(POLICES)/* $(PAQUET)/Fonts/
 	for p in A C D G; do cp "$(LICENCE_A)" $(PAQUET)/Fonts/Caravelle$$p.licence; done
@@ -90,4 +128,4 @@ paquet: $(PROG) polices
 clean:
 	rm -rf $(OUT)
 
--include $(wildcard $(OUT)/*.d $(OUT)/core/*.d)
+-include $(wildcard $(OUT)/*.d $(OUT)/core/*.d $(OUT)/js/*.d)

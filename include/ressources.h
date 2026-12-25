@@ -10,6 +10,7 @@
 #include "cache.h"
 #include "chargeur.h"
 #include "moteur.h"
+#include "scripts_js.h"
 #include "vue.h"
 
 #define RES_CHARGEURS 6              /* demandes au plus à la fois */
@@ -18,7 +19,7 @@
    calcule peu et souvent, puis le décodage des images à l'écran, l'interface, et le décodage des autres. */
 #define RES_PRIORITE 2
 #define RES_PRIORITE_ECRAN 1
-#define RES_PRIORITE_LOIN (-1)
+#define RES_PRIORITE_LOIN (-2)       /* après les scripts (-1, S173) */
 #define RES_FICHIERS_OCTETS (6UL * 1024UL * 1024UL)   /* les fichiers gardés, tels que reçus */
 
 enum { FICHIER_RIEN, FICHIER_EN_COURS, FICHIER_LA, FICHIER_ECHEC };
@@ -33,7 +34,16 @@ struct Telecharge {
     UBYTE epingle;                   /* une police dont la page affichée dessine les lettres */
     UBYTE veut;                      /* dans ce tour : demandé, et combien c'est pressé */
     LONG loin;
+    /* S173 : une feuille, un script, des données : ce qu'en disait la réponse. */
+    UBYTE texte;                     /* TEXTE_… ; 0 : une image ou une police */
+    UBYTE prevu;                     /* un script que la page va lire */
+    UBYTE prete;                     /* le programme des scripts lit ce texte-là, sans copie (S177) */
+    int visite;                      /* celle où il est venu */
+    WORD statut;
+    char type[64];
+    char *finale;                    /* son adresse après une redirection (AllocVec), NULL sans */
 };
+enum { TEXTE_FEUILLE = 1, TEXTE_SCRIPT, TEXTE_DONNEES };
 struct Renvoi {                      /* une adresse telle qu'écrite dans la page : son fichier */
     struct Renvoi *suivant;
     ULONG empreinte;
@@ -49,6 +59,9 @@ struct Ressources {
     struct Telecharge *local_f;
     char local_cle[1200];
     int generation;                  /* une par page */
+    int visite;                      /* la même, mais une page refaite par ses scripts n'en change pas (S173) */
+    struct BesoinJs *besoin;         /* ce que le programme des scripts attend, et le fichier qui le lui donnera */
+    struct Telecharge *attendu;
     struct Moteur *m;
     struct Url base;                 /* celle des adresses de la page (<base>, sinon elle-même) */
     const struct Url *page;
@@ -70,6 +83,7 @@ struct Ressources {
     int polices_neuves;              /* des lettres de la page sont arrivées : la mise en page est à refaire */
     int sites, montree;              /* les sites du moteur déjà reliés ; la page a été montrée une première fois */
     int occupee;                     /* écrit par l'appelant : la page arrive, ou il a à peindre : le calcul est pour lui */
+    int scripts;                     /* écrit par l'appelant : ceux de la page s'exécutent (S173) : le reste charge plus doucement */
     int muette;                      /* plus rien à demander (arrêt) */
     ULONG demandes, feuilles;        /* pour les essais */
 };
@@ -81,6 +95,14 @@ enum { RES_PAS_A_MOI, RES_RIEN, RES_DISPOSER, RES_TAILLE, RES_LISTE, RES_LISTE_L
 int res_ouvrir(struct Ressources *r, struct Cache *cache, struct MsgPort *port, struct Ancres *ancres, const char *fichier_ancres, const struct Cookies *jar);
 /* Une nouvelle page, avec ce moteur ; page : son adresse (NULL : une page interne, sans réseau). */
 void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page);
+/* La même page, refaite par ses scripts : ses feuilles et ses images sont déjà là (S173). */
+void res_prets_rendus(struct Ressources *r);   /* il a oublié sa page */
+void res_page_refaite(struct Ressources *r, struct Moteur *m);
+/* Ce que le programme des scripts demande : il lui sera répondu, tout de suite ou plus tard ; ou plus du tout. */
+void res_besoin(struct Ressources *r, struct BesoinJs *b);
+void res_besoin_lacher(struct Ressources *r);
+/* Un script que la page va lire (son adresse telle qu'écrite, l lettres) : après ce qui est à l'écran, avant le reste. */
+void res_prevoir(struct Ressources *r, const char *src, int l);
 /* Un message du port : RES_PAS_A_MOI, ou ce qu'il apporte ; *numero : l'image prête ; *c : le chargeur, pour ses cookies. */
 int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const struct Chargement **c);
 /* Après chaque mise en page : les images déjà décodées reprennent leur place ; 1 s'il y en a de nouvelles à l'écran. */

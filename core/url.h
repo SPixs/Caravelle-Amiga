@@ -7,7 +7,7 @@
 #define URL_H
 
 #define URL_HOTE 128
-#define URL_CHEMIN 512
+#define URL_CHEMIN 4096               /* 512 avant S173 : des scripts sont demandés par des adresses de 1 500 et de 2 500 lettres ; rivagehttp 2.5 s'arrête là */
 
 enum { SCHEMA_HTTP = 1, SCHEMA_HTTPS = 2, SCHEMA_FICHIER = 3 };
 enum { URL_OK = 0, URL_FRAGMENT = 1, URL_INVALIDE = -1, URL_SCHEMA = -2, URL_TROP_LONGUE = -3 };

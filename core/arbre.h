@@ -10,10 +10,13 @@
 #include "html.h"
 #include "reserve.h"
 
+/* AT_CADRE : data-cadre="numéro largeur hauteur" sur un <iframe> dont le programme des scripts a écrit la page à l'intérieur (S176) : ses balises <x-html> et
+   <x-body> y tiennent lieu de <html> et <body>, et les feuilles qu'elle contient ne valent que pour elle.
+   AT_CVL : data-cvl, le numéro que le programme des scripts donne aux éléments qu'il veut mesurer ou voir cliqués (S173). */
 /* Les attributs que le moteur lit ; les autres (AT_AUTRE) ne servent qu'aux sélecteurs, par l'empreinte de leur nom. */
 enum Attribut {
     AT_AUTRE, AT_ACTION, AT_ALIGN, AT_ALT, AT_ARIA_LABEL, AT_BACKGROUND, AT_BGCOLOR, AT_BORDER, AT_BORDERCOLOR, AT_CELLPADDING, AT_CELLSPACING, AT_CHARSET,
-    AT_CHECKED, AT_CLASS, AT_CLEAR, AT_COLOR, AT_COLS, AT_COLSPAN, AT_CONTENT, AT_DISABLED, AT_FACE, AT_HEIGHT, AT_HIDDEN, AT_HREF,
+    AT_CHECKED, AT_CLASS, AT_CLEAR, AT_COLOR, AT_COLS, AT_COLSPAN, AT_CONTENT, AT_CADRE, AT_CVL, AT_DISABLED, AT_FACE, AT_HEIGHT, AT_HIDDEN, AT_HREF,
     AT_HSPACE, AT_HTTP_EQUIV, AT_ID, AT_LANG, AT_LEFTMARGIN, AT_LINK, AT_LOADING, AT_MARGINHEIGHT, AT_MARGINWIDTH, AT_MAXLENGTH, AT_MEDIA, AT_METHOD,
     AT_NAME, AT_NOSHADE, AT_NOWRAP, AT_OPEN, AT_PLACEHOLDER, AT_REL, AT_ROLE, AT_ROWS, AT_ROWSPAN, AT_SELECTED, AT_SIZE, AT_SPAN, AT_SRC, AT_START,
     AT_STYLE, AT_TEXT, AT_TOPMARGIN, AT_TYPE, AT_VALIGN, AT_VALUE, AT_VSPACE, AT_WIDTH,
@@ -41,6 +44,7 @@ struct Noeud {
     unsigned char genre, balise;     /* enum Balise ; B_AUTRE : son nom seul le dit */
     unsigned char nb_classes, etat;  /* etat : pour cascade.c */
     unsigned short rang;             /* parmi les éléments de son parent, 1 pour le premier (cascade_styler) */
+    unsigned char cadre;             /* le <iframe> dont il est la page (AT_CADRE), 0 : la page elle-même */
     union {
         struct {
             struct Attr *attrs;
@@ -55,6 +59,7 @@ struct Noeud {
 };
 
 #define ARBRE_PILE 256               /* éléments ouverts, au plus ; au-delà, leur contenu va au dernier */
+#define ARBRE_CADRES 9               /* numéros 1 à 8 */
 #define ARBRE_INTERNES 512           /* alvéoles des chaînes partagées */
 struct Interne { struct Interne *suivant; unsigned empreinte; int n; char t[1]; };
 
@@ -86,6 +91,8 @@ struct Arbre {
     void *ctx;
     const char *refresh;             /* le content du premier <meta http-equiv="refresh"> */
     const char *base;                /* <base href> */
+    struct { int l, h; } cadres[ARBRE_CADRES];   /* la taille de chacun, par numéro */
+    int cadre;                       /* celui de la feuille donnée à feuille() */
 };
 
 void arbre_ouvrir(struct Arbre *a, struct Reserve *reserve);

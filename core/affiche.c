@@ -1096,7 +1096,7 @@ static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct 
         peindre_fond(q, b->s, u, u->x + b->x, u->y + b->y, b->l, b->h, b->premiere ? zero : b->b, 1, 1, &dessous, 0, 0);
         return dessous;
     }
-    if (b->lien && b->genre != G_REMPLACE && b->n && (b->n->balise == B_A || b->n->balise == B_BUTTON || b->n->balise == B_INPUT) && (!b->s->cache || u->montre) && (o = op(q->a, OP_LIEN, u, pixel(u->x + b->x), pixel(u->y + b->y), pixel(b->l), pixel(b->h))) != 0)
+    if (b->lien && b->genre != G_REMPLACE && b->n && (b->n->balise == B_A || b->n->balise == B_BUTTON || b->n->balise == B_INPUT || noeud_valeur(b->n, AT_CVL)) && (!b->s->cache || u->montre) && (o = op(q->a, OP_LIEN, u, pixel(u->x + b->x), pixel(u->y + b->y), pixel(b->l), pixel(b->h))) != 0)
         o->lien = b->lien;
     if (legende_de(b) && b->b[0]) {                      /* son bord du haut passe au milieu de sa légende, sans la traverser */
         const struct Boite *g = legende_de(b);

@@ -4,6 +4,8 @@
 |---|---|---|
 | Tables du décodeur VP8 (WebP avec perte) | `core/vp8_tables.h` ; `core/webp.c` en suit l'ordre des calculs | Décodeur de référence de la RFC 6386, © Google, licence BSD à trois clauses : `ressources/VP8.licence` |
 | Autorités de certification | `ressources/Caravelle.ancres` | Noms et clés publiques des autorités du magasin de Mozilla (paquet `ca-certificates` de Debian), et des certificats intermédiaires de `ressources/intermediaires.pem` |
+| Moteur JavaScript QuickJS | `js/quickjs/`, retouché : la liste est dans `MODIFICATIONS` | © Fabrice Bellard et Charlie Gordon, licence MIT : `js/quickjs/LICENSE` |
+| Dictionnaire et transformations du format Brotli (polices WOFF 2) | `ressources/Brotli.mots`, `core/brotli_tables.inc` | Bibliothèque Brotli, licence MIT : `ressources/Brotli.licence` |
 | Police d'icônes des essais | `tests/pages/icones.woff` | Trois signes de Liberation Sans, sous un autre nom. SIL Open Font License 1.1 |
 
 Faits à la compilation, et livrés dans l'archive :

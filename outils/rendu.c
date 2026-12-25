@@ -36,6 +36,7 @@
 #include "icone.h"
 #include "image.h"
 #include "svg.h"
+#include "geometrie.h"
 #include "page.h"
 #include "moteur.h"
 #include "source.h"
@@ -898,6 +899,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) budget = atol(argv[++i]);
         else if (!strcmp(argv[i], "--texte")) texte = 1;
         else if (!strcmp(argv[i], "--mots")) texte = 2;
+        else if (!strcmp(argv[i], "--geometrie")) texte = 3;   /* S173 */
         else if (!strcmp(argv[i], "--horizon")) horizon = 1;   /* S160 */
         else if (!strcmp(argv[i], "--type") && i + 1 < argc) type = argv[++i];
         else if (!strcmp(argv[i], "--racine") && i + 1 < argc) racine = argv[++i];
@@ -975,6 +977,10 @@ int main(int argc, char **argv)
     if (peindre) {
         if (!vue || peindre_vers(vue, dossiers, nb_dossiers, peindre, &page, &g, dossier, racine ? racine : dossier))
             return 1;
+    } else if (texte == 3) {
+        int *table = calloc(5 * 200001, sizeof(int));
+        geometrie_ecrire(&moteur.d, 200000, table, ecrire, stdout);
+        free(table);
     } else if (texte == 2) ecrire_mots(&page); else if (texte) ecrire_texte_lisible(&page); else page_decrire(&page, ecrire, stdout);
     if (getenv("RENDU_JOURNAL"))                        /* la taille du journal, pour S64 */
         fprintf(stderr, "journal %lu octets, %lu jetons, source %ld octets, %s\n", journal.octets, journal.jetons, n,

@@ -22,7 +22,7 @@ struct Entree {
     const struct Selecteur *s;
     const struct Bloc *b;
     unsigned ordre;
-    unsigned char origine, couche;                       /* couche : 255 hors de tout @layer */
+    unsigned char origine, couche, cadre;                /* couche : 255 hors de tout @layer ; cadre : elle ne vaut que pour lui */
 };
 struct Partage { struct Partage *suivant; unsigned e; const struct Style *s; const void *cle[2]; const void **liste; int nb; };
 
@@ -161,6 +161,7 @@ static void ranger(struct Cascade *c, const struct Selecteur *s, const struct Bl
     e->ordre = c->ordre;
     e->origine = (unsigned char)c->origine;
     e->couche = (unsigned char)couche;
+    e->cadre = (unsigned char)c->cadre;
     *tete = e;
 }
 
@@ -300,7 +301,7 @@ static const char *adresse_de(struct Cascade *c, const char *base, const char *t
     return arbre_interner(c->arbre, b, k);
 }
 
-static void face(struct Cascade *c, const struct Feuille *f, const char *t, int n)   /* @font-face */
+static void face(struct Cascade *c, const char *adresse, const char *t, int n)   /* @font-face */
 {
     struct PoliceWeb p;
     int i = 0, latin = 1;
@@ -369,12 +370,70 @@ static void face(struct Cascade *c, const struct Feuille *f, const char *t, int 
                     else if (debute(u + x, un - x, "\"woff\"") || debute(u + x, un - x, "'woff'") || debute(u + x, un - x, "truetype") ||
                              debute(u + x, un - x, ".woff") || debute(u + x, un - x, ".ttf")) bon = 1;
                 }
-                if (((bon && !deux) || (deux && !p.src)) && !autre && debute(u, un, "url(")) p.src = adresse_de(c, f->adresse, u, parenthese(u, un, 4) + 1), bon2 = deux;
+                if (((bon && !deux) || (deux && !p.src)) && !autre && debute(u, un, "url(")) p.src = adresse_de(c, adresse, u, parenthese(u, un, 4) + 1), bon2 = deux;
                 a = e + 1;
             }
         }
     }
     if (p.famille && p.src && latin && c->nb_polices < CASCADE_POLICES) c->polices[c->nb_polices++] = p;
+}
+
+/* La famille d'un @font-face, 0 sans : le reste attendra. */
+static unsigned famille_vue(const char *t, int n)
+{
+    int i, d;
+    for (i = 0; i + 12 < n; i++) {
+        if ((t[i] | 32) != 'f' || (t[i + 5] | 32) != 'f' || !est(t + i, 11, "font-family")) continue;
+        for (i += 11; i < n && t[i] != ':'; i++) {}
+        for (d = ++i; i < n && t[i] != ';'; i++) {}
+        n = i - d;
+        t += d;
+        rogner(&t, &n);
+        if (n > 1 && (t[0] == '"' || t[0] == '\'')) t++, n -= 2;
+        return n > 0 ? empreinte_min(t, n) : 0;
+    }
+    return 0;
+}
+
+/* t[d, fin] : « @font-face { corps } », le corps en corps. */
+static void face_vue(struct Cascade *c, const char *adresse, const char *t, int d, int corps, int fin)
+{
+    unsigned famille = famille_vue(t + corps, fin - corps);
+    struct FacesVues *v = c->derniere_face, **q;
+    if (!famille) return;
+    if (v && v->famille == famille && v->adresse == adresse && t + d >= v->t && t + d - v->t < 200000 && t + d - (v->t + v->n) < 8) {
+        v->n = (int)(t + fin - v->t);
+        return;
+    }
+    if (!(v = (struct FacesVues *)prendre(c, sizeof(*v)))) return;
+    v->suivantes = 0;
+    v->t = t + d;
+    v->n = fin - d;
+    v->adresse = adresse;
+    v->famille = famille;
+    q = &c->dernieres_faces[famille % CASCADE_FACES];
+    if (*q) (*q)->suivantes = v;
+    else c->faces[famille % CASCADE_FACES] = v;
+    *q = c->derniere_face = v;
+}
+
+static void faces_lire(struct Cascade *c, unsigned famille)
+{
+    const struct FacesVues *v;
+    int i, d;
+    for (i = 0; i < c->nb_familles_lues; i++) if (c->familles_lues[i] == famille) return;
+    if (!c->faces[famille % CASCADE_FACES] || c->nb_familles_lues == CASCADE_FACES) return;
+    for (v = c->faces[famille % CASCADE_FACES]; v && v->famille != famille; v = v->suivantes) {}
+    if (!v) return;
+    c->familles_lues[c->nb_familles_lues++] = famille;
+    for (; v; v = v->suivantes) {
+        if (v->famille != famille) continue;
+        for (i = 0; i < v->n; i++) {
+            while (i < v->n && v->t[i] != '{') i++;
+            for (d = ++i; i < v->n && v->t[i] != '}'; i++) {}
+            if (d < v->n) face(c, v->adresse, v->t + d, i - d);
+        }
+    }
 }
 
 /* L'écart d'une police de poids [a, b] à celui qui est voulu, dans l'ordre de CSS : de 400 à 500, vers 500 d'abord ; plus maigre, vers le
@@ -387,10 +446,11 @@ static int ecart_poids(int a, int b, int v)
     return a > v ? a - v : 100 + v - b;
 }
 
-const struct PoliceWeb *cascade_police(const struct Cascade *c, unsigned famille, int poids, int italique)
+const struct PoliceWeb *cascade_police(struct Cascade *c, unsigned famille, int poids, int italique)
 {
     const struct PoliceWeb *p = 0;
     int k, note = -1;
+    if (famille) faces_lire(c, famille);
     for (k = 0; k < c->nb_polices; k++)
         if (c->polices[k].famille == famille) {          /* le penché d'abord, puis la graisse */
             int m = (c->polices[k].italique == (italique != 0)) * 1000 + 500 + !c->polices[k].icones * 4000 - ecart_poids(c->polices[k].poids, c->polices[k].poids_max, poids);
@@ -453,6 +513,28 @@ static void declarer(struct Cascade *c, const char *nom, int m, const char *t, i
     c->declarees[p->nom % 64] = p;
 }
 
+static int memes_lettres(const char *a, const char *b, int n)
+{
+    while (n && *a == *b) a++, b++, n--;
+    return !n;
+}
+
+static int media_va(struct Cascade *c, const char *t, int n)
+{
+    int va = css_media(t, n, c->vue_l) != 0, k;
+    if (!c->origine) return va;
+    for (k = c->nb_medias - 1; k >= 0 && k < CASCADE_MEDIAS; k--)
+        if (c->medias[k].n == n && c->medias[k].cadre == c->cadre && memes_lettres(c->medias[k].t, t, n)) return va;
+    if (c->nb_medias < CASCADE_MEDIAS) {
+        c->medias[c->nb_medias].t = t;
+        c->medias[c->nb_medias].n = n;
+        c->medias[c->nb_medias].va = (unsigned char)va;
+        c->medias[c->nb_medias].cadre = (unsigned char)c->cadre;
+    }
+    if (c->nb_medias <= CASCADE_MEDIAS) c->nb_medias++;
+    return va;
+}
+
 static void lire_regles(const struct Feuille *f, int i, int n, int prof)
 {
     const char *t = f->t;
@@ -460,6 +542,11 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
     while (i < n && !c->plein) {
         int d, k, corps, fin;
         while (i < n && (blanc((unsigned char)t[i]) || t[i] == ';' || t[i] == '}')) i++;
+        if (i + 1 < n && t[i] == '/' && t[i + 1] == '*') {
+            for (i += 2; i + 1 < n && !(t[i] == '*' && t[i + 1] == '/'); i++) {}
+            i += 2;
+            continue;
+        }
         if (debute(t + i, n - i, "<!--")) {
             i += 4;
             continue;
@@ -509,12 +596,12 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
             while (e < corps - 1 && ident(t[e])) e++;
             q = t + e;
             m = corps - 1 - e;
-            if (est(t + d, e - d, "@font-face")) face(c, f, t + corps, fin - corps);
+            if (est(t + d, e - d, "@font-face")) face_vue(c, f->adresse, t, d, corps, fin);
             if (est(t + d, e - d, "@keyframes") || est(t + d, e - d, "@-webkit-keyframes")) animation(c, q, m, t + corps, fin - corps);
             if (est(t + d, e - d, "@property")) declarer(c, q, m, t + corps, fin - corps);
             if (prof >= 12) continue;
             if (est(t + d, e - d, "@media")) {
-                if (css_media(q, m, c->vue_l)) lire_regles(f, corps, fin, prof + 1);
+                if (media_va(c, q, m)) lire_regles(f, corps, fin, prof + 1);
             } else if (est(t + d, e - d, "@supports")) {
                 if (condition_supports(c, q, m)) lire_regles(f, corps, fin, prof + 1);
             } else if (est(t + d, e - d, "@layer")) {
@@ -524,7 +611,7 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
                 lire_regles(&g, corps, fin, prof + 1);
             } else if (est(t + d, e - d, "@container")) {   /* la largeur de la fenêtre, faute de celle du conteneur */
                 while (m && *q != '(') q++, m--;
-                if (!m || css_media(q, m, c->vue_l)) lire_regles(f, corps, fin, prof + 1);
+                if (!m || media_va(c, q, m)) lire_regles(f, corps, fin, prof + 1);
             }
             continue;
         }
@@ -544,6 +631,30 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
             for (; s; s = (struct Selecteur *)s->suivant) if (!s->jamais && s->pseudo < 3) ranger(c, s, b, f->couche < 0 ? 255 : f->couche);
         }
     }
+}
+
+/* Un commentaire ailleurs qu'entre deux règles, où lire_regles le saute ; ou une fin de texte qui n'arrête pas la lecture. */
+static int commentaires_dedans(const char *t, unsigned long n)
+{
+    unsigned long i;
+    int entre = 1;
+    if (!n || (t[n - 1] != '}' && !blanc((unsigned char)t[n - 1]))) return 1;
+    for (i = 0; i < n; i++) {
+        char g = t[i];
+        if (g == '/' && i + 1 < n && t[i + 1] == '*') {
+            if (!entre) return 1;
+            for (i += 2; i + 1 < n && !(t[i] == '*' && t[i + 1] == '/'); i++) {}
+            i++;
+        } else if (g == '"' || g == '\'') {
+            for (i++; i < n && t[i] != g && t[i] != '\n'; i++) if (t[i] == '\\') i++;
+            entre = 0;
+        } else if (g == '}') {
+            entre = 1;
+        } else if (entre && !blanc((unsigned char)g)) {
+            entre = 0;
+        }
+    }
+    return 0;
 }
 
 /* Le texte sans ses commentaires, dans la réserve : les déclarations y gardent leurs valeurs. */
@@ -583,12 +694,14 @@ void cascade_feuille(struct Cascade *c, const char *texte, unsigned long n, cons
     int m = 0;
     if (media) {
         while (media[m]) m++;
-        if (m && !css_media(media, m, c->vue_l)) return;
+        if (m && !media_va(c, media, m)) return;
     }
     f.c = c;
     f.adresse = adresse;
     f.couche = -1;
-    f.t = sans_commentaires(c, texte, n, &f.n);
+    f.t = texte;                                         /* l'appelant le garde ; la copie seulement s'il le faut */
+    f.n = (int)n;
+    if (commentaires_dedans(texte, n)) f.t = sans_commentaires(c, texte, n, &f.n);
     if (f.t) lire_regles(&f, 0, f.n, 0);
 }
 
@@ -797,6 +910,7 @@ static void familles(struct Application *a, const char *t, int n)
         if (q > 1 && (m[0] == '"' || m[0] == '\'')) m++, q -= 2;
         if (q <= 0) continue;
         nb++;
+        faces_lire(a->l.c, empreinte_min(m, q));
         for (k = 0; k < a->l.c->nb_polices && a->l.c->polices[k].famille != empreinte_min(m, q); k++) {}
         if (k < a->l.c->nb_polices && !web) {            /* une police du site ; la suivante de la liste la double, si elle ne vient pas */
             a->s->police = a->l.c->polices[k].famille;
@@ -1566,6 +1680,7 @@ static unsigned hacher(unsigned e, const void *o, unsigned long n)
     return e;
 }
 
+
 static int pareils(const void *a, const void *b, unsigned long n)
 {
     const unsigned *x = (const unsigned *)a, *y = (const unsigned *)b;
@@ -1825,6 +1940,7 @@ static void chercher(const struct Cascade *c, const struct Entree *e, const stru
         const struct Selecteur *s = e->s;
         struct Assorties *q = &z[s->pseudo];
         int k;
+        if (e->cadre != n->cadre && e->origine) continue;
         for (k = 0; k < s->nb_f && c->filtre[s->filtres[k] & 1023]; k++) {}
         if (k < s->nb_f || q->nb >= ASSORTIES || !va(s, s->nb_c - 1, n)) continue;
         for (k = q->nb++; k > 0 && passe_avant(q->e[k - 1], e); k--) q->e[k] = q->e[k - 1];   /* de la plus faible à la plus forte */
@@ -1991,7 +2107,7 @@ static void styler(struct Cascade *c, struct Noeud *n)
     static struct Assorties z[3];
     static struct Indices in;
     static struct Style s, t;
-    const struct Style *p = n->parent && n->parent->style ? n->parent->style : &initial;
+    const struct Style *p = n->parent && n->parent->style && n->parent->cadre == n->cadre ? n->parent->style : &initial;
     const char *attr = noeud_valeur(n, AT_STYLE);
     const struct Bloc *style = attr && attr[0] ? bloc_de_style(c, attr) : 0;
     struct Partage *q = 0;
@@ -2007,7 +2123,7 @@ static void styler(struct Cascade *c, struct Noeud *n)
     chercher(c, c->toutes, n, z);
     in.nb = 0;
     indices(c, n, &in);
-    if (!in.nb && z[0].nb + z[1].nb + z[2].nb < 200 && n->balise != B_TABLE && n->balise != B_HTML) {   /* mêmes règles, même parent : même style */
+    if (!in.nb && z[0].nb + z[1].nb + z[2].nb < 200 && n->balise != B_TABLE && n->balise != B_HTML && n->balise != B_IFRAME) {   /* mêmes règles, même parent : même style */
         const void *l[204];
         for (i = 0, k = 0; k < 3; k++) {
             for (e = 0; e < z[k].nb; e++) l[i++] = z[k].e[e];
@@ -2031,6 +2147,14 @@ static void styler(struct Cascade *c, struct Noeud *n)
         }
     }
     calculer(c, &s, p, n, &z[0], &in, style, 0);
+    if (n->cadre && s.position == POS_FIXE) s.position = POS_ABSOLUE;   /* fixe dans son cadre, qui ne défile pas */
+    if (n->balise == B_IFRAME && noeud_attr(n, AT_CADRE)) {             /* sa page est dedans : une boîte à elle, qui la rogne */
+        if (s.affiche == D_EN_LIGNE) s.affiche = D_BLOC_EN_LIGNE;
+        if (s.position == POS_STATIQUE) s.position = POS_RELATIVE;
+        if (!s.deborde_x) s.deborde_x = s.deborde_y = DEB_CACHE;
+        if (LG_SPECIALE(s.l) && s.l.px == LG_AUTO) s.l.px = 300 * PX;
+        if (LG_SPECIALE(s.h) && s.h.px == LG_AUTO) s.h.px = 150 * PX;
+    }
     if (n->balise == B_HTML) c->racine = s.corps_fin;
     for (k = 1; k < 3; k++) {                            /* ::before, ::after : seulement avec un content */
         const struct Decl *contenu = 0;
@@ -2056,11 +2180,14 @@ void cascade_styler(struct Cascade *c)
     struct Noeud *n = c->arbre->racine;
     int k;
     for (k = 0; k < 1024; k++) c->filtre[k] = 0;
+    const int l = c->vue_l, h = c->vue_h;
     c->racine = 16 * FIN;
     if (!n) return;
     n->rang = 1;
     while (n && !c->plein) {
         if (n->genre == N_ELEMENT) {
+            c->vue_l = n->cadre ? c->arbre->cadres[n->cadre].l : l;   /* vw, vh */
+            c->vue_h = n->cadre ? c->arbre->cadres[n->cadre].h : h;
             styler(c, n);
             if (n->premier && n->style && n->style->affiche != D_AUCUN) {   /* rien de caché n'a de boîte : son contenu reste sans style */
                 struct Noeud *e;
@@ -2077,6 +2204,8 @@ void cascade_styler(struct Cascade *c)
         }
         if (n) n = n->suivant;
     }
+    c->vue_l = l;
+    c->vue_h = h;
 }
 
 const struct Style *cascade_anonyme(struct Cascade *c, const struct Style *parent, int affiche)
@@ -2140,6 +2269,26 @@ void cascade_ouvrir(struct Cascade *c, struct Arbre *a, int vue_l, int vue_h)
     c->molles = 0;
     if (!a->standard) cascade_feuille(c, bizarre, sizeof(bizarre) - 1, 0, 0);
     c->origine = 1;
+}
+
+int cascade_nomme(const unsigned noms[64], const char *t)
+{
+    int n = 0, attribut = t[0] == '[';
+    unsigned e;
+    while (t[n + 1]) n++;
+    e = attribut ? empreinte_min(t + 1, n) : empreinte(t + 1, n);
+    e = (e ^ e >> 11 ^ e >> 22) + (attribut ? 977U : 0U);
+    return (noms[e >> 5 & 63] >> (e & 31) & 1) != 0;
+}
+
+/* Un @media, et la réponse retenue : une autre largeur ne demandera de relire les feuilles que si l'une d'elles change. */
+int cascade_medias_tiennent(const struct Cascade *c, int vue_l)
+{
+    int k;
+    if (c->nb_medias > CASCADE_MEDIAS) return 0;
+    for (k = 0; k < c->nb_medias; k++)
+        if (css_media(c->medias[k].t, c->medias[k].n, c->medias[k].cadre ? c->arbre->cadres[c->medias[k].cadre].l : vue_l) != c->medias[k].va) return 0;
+    return 1;
 }
 
 void cascade_oublier(struct Cascade *c)                  /* des règles nouvelles : ce qui était assorti ne vaut plus */

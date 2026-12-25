@@ -5,19 +5,23 @@ static int long_de(const char *t) { int n = 0; while (t && t[n]) n++; return n; 
 static int egales(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 static unsigned melange(const char *t) { unsigned h = 2166136261u; for (; *t; t++) h = (h ^ (unsigned char)*t) * 16777619u; return h ^ h >> 15; }
 
-static const char *copier(struct Moteur *m, const char *t, unsigned long n)
+static const char *copier_dans(struct Reserve *r, const char *t, unsigned long n)
 {
-    char *c = (char *)reserve_grand(&m->doc, n + 1);
+    char *c = (char *)reserve_grand(r, n + 1);
     unsigned long i;
     if (!c) return 0;
     for (i = 0; i < n; i++) c[i] = t[i];
     c[n] = 0;
     return c;
 }
+static const char *copier(struct Moteur *m, const char *t, unsigned long n) { return copier_dans(&m->doc, t, n); }
 
 /* --- les feuilles --- */
 
-static struct FeuilleMoteur *feuille_nouvelle(struct Moteur *m, const char *adresse, int na, const char *media, int nm)
+/* La largeur que les @media de ce cadre voient. */
+static int largeur_vue(const struct Moteur *m, int cadre) { return cadre ? m->arbre.cadres[cadre].l : m->cascade.vue_l; }
+
+static struct FeuilleMoteur *feuille_nouvelle(struct Moteur *m, const char *adresse, int na, const char *media, int nm, int cadre)
 {
     struct FeuilleMoteur *f = (struct FeuilleMoteur *)reserve_grand(&m->doc, sizeof(*f));
     if (!f) return 0;
@@ -26,18 +30,19 @@ static struct FeuilleMoteur *feuille_nouvelle(struct Moteur *m, const char *adre
     f->media = nm ? copier(m, media, (unsigned long)nm) : 0;
     f->depuis = f->absolue = f->texte = 0;
     f->n = 0;
-    f->importee = 0;
+    f->importee = f->demandee = 0;
     f->etat = FEUILLE_VOULUE;
-    if (f->media && !cascade_media(f->media, m->cascade.vue_l)) f->etat = FEUILLE_LUE;   /* print : pas chargée */
+    f->cadre = (unsigned char)cadre;
+    if (f->media && !cascade_media(f->media, largeur_vue(m, cadre))) f->etat = FEUILLE_LUE;   /* print : pas chargée */
     return f;
 }
 
 static void feuille_vue(void *ctx, const char *adresse, const char *texte, unsigned long n, const char *media)   /* arbre.h */
 {
     struct Moteur *m = (struct Moteur *)ctx;
-    struct FeuilleMoteur *f = feuille_nouvelle(m, adresse, long_de(adresse), media, long_de(media)), **q;
+    struct FeuilleMoteur *f = feuille_nouvelle(m, adresse, long_de(adresse), media, long_de(media), m->arbre.cadre), **q;
     if (!f) return;
-    if (!adresse && f->etat != FEUILLE_LUE) {
+    if (!adresse) {                                      /* même celle d'un autre media : la fenêtre peut changer */
         f->texte = copier(m, texte, n);
         f->n = f->texte ? n : 0;
         f->etat = FEUILLE_RECUE;
@@ -67,13 +72,23 @@ struct Import { struct Moteur *m; struct FeuilleMoteur **avant; const struct Feu
 static void import_vu(void *ctx, const char *adresse, int n, const char *media, int nm)
 {
     struct Import *i = (struct Import *)ctx;
-    struct FeuilleMoteur *f = i->nb < 32 ? feuille_nouvelle(i->m, adresse, n, media, nm) : 0;
+    struct FeuilleMoteur *f = i->nb < 32 ? feuille_nouvelle(i->m, adresse, n, media, nm, i->de->cadre) : 0;
     if (!f) return;
     f->depuis = i->de->absolue;
     f->suivante = *i->avant;
     *i->avant = f;
     i->avant = &f->suivante;
     i->nb++;
+}
+
+static void feuille_lue(const struct Moteur *m, struct Cascade *c, const struct FeuilleMoteur *f, const char *texte, const char *absolue)
+{
+    const int l = c->vue_l;
+    c->vue_l = largeur_vue(m, f->cadre);
+    c->cadre = f->cadre;
+    cascade_feuille(c, texte, f->n, absolue, f->media);
+    c->cadre = 0;
+    c->vue_l = l;
 }
 
 /* Lit les feuilles arrivées, dans l'ordre, jusqu'à la première qui manque. */
@@ -87,7 +102,7 @@ static void avancer(struct Moteur *m)
             continue;
         }
         if (f->etat != FEUILLE_RECUE) return;
-        if (!f->importee && f->texte) {                  /* celles qu'elle importe, avant elle */
+        if (!f->importee && f->texte && (!f->media || cascade_media(f->media, largeur_vue(m, f->cadre)))) {                  /* celles qu'elle importe, avant elle */
             struct Import i;
             f->importee = 1;
             i.m = m;
@@ -97,8 +112,8 @@ static void avancer(struct Moteur *m)
             cascade_imports(f->texte, f->n, import_vu, &i);
             if (i.nb) continue;
         }
-        if (f->texte) {
-            cascade_feuille(&m->cascade, f->texte, f->n, f->absolue, f->media);
+        if (f->texte && !m->gardees) {
+            feuille_lue(m, &m->cascade, f, f->texte, f->absolue);
             m->a_styler = 2;
         }
         f->etat = FEUILLE_LUE;
@@ -112,6 +127,7 @@ struct FeuilleMoteur *moteur_feuille(struct Moteur *m)
     for (f = m->feuilles; f; f = f->suivante)
         if (f->etat == FEUILLE_VOULUE) {
             f->etat = FEUILLE_DEMANDEE;
+            f->demandee = 1;
             return f;
         }
     return 0;
@@ -119,7 +135,12 @@ struct FeuilleMoteur *moteur_feuille(struct Moteur *m)
 
 void moteur_feuille_venue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue)
 {
-    f->texte = texte ? copier(m, texte, n) : 0;
+    moteur_feuille_tenue(m, f, !texte ? 0 : m->gardees ? texte : copier(m, texte, n), n, absolue);   /* gardees : l'appelant tient le texte */
+}
+
+void moteur_feuille_tenue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue)
+{
+    f->texte = texte;
     f->n = f->texte ? n : 0;
     f->absolue = absolue ? copier(m, absolue, (unsigned long)long_de(absolue)) : 0;
     f->etat = FEUILLE_RECUE;
@@ -465,6 +486,7 @@ void moteur_ouvrir(struct Moteur *m, struct Page *p, struct Lisse *l, int vue_l,
     reserve_ouvrir(&m->doc, allouer, liberer, ctx, budget);
     reserve_ouvrir(&m->boites, allouer, liberer, ctx, budget);
     reserve_ouvrir(&m->liste, allouer, liberer, ctx, budget);
+    reserve_ouvrir(&m->styles, allouer, liberer, ctx, budget);
     m->page = p;
     arbre_ouvrir(&m->arbre, &m->doc);
     m->arbre.feuille = feuille_vue;
@@ -494,7 +516,46 @@ void moteur_ouvrir(struct Moteur *m, struct Page *p, struct Lisse *l, int vue_l,
 static void cascade_prete(struct Moteur *m)
 {
     int l = m->cascade.vue_l, h = m->cascade.vue_h;
-    if (!m->cascade.arbre) cascade_ouvrir(&m->cascade, &m->arbre, l, h);
+    if (m->gardees) return;                              /* regles_reprendre */
+    if (m->cascade.arbre) return;
+    m->arbre.reserve = &m->styles;
+    cascade_ouvrir(&m->cascade, &m->arbre, l, h);
+    m->arbre.reserve = &m->doc;
+}
+
+/* Les règles gardées, si les feuilles sont les mêmes ; sinon lues, et gardées. */
+static void regles_reprendre(struct Moteur *m)
+{
+    struct ReglesGardees *g = m->gardees;
+    const struct FeuilleMoteur *f;
+    int l = m->cascade.vue_l, h = m->cascade.vue_h;
+    unsigned long cle = (m->arbre.standard ? 7UL : 8UL) + 16UL * (unsigned long)l, i;
+    if (m->cascade.arbre) return;
+    for (f = m->feuilles; f; f = f->suivante) {
+        if (!f->texte) continue;
+        cle = cle * 16777619u ^ f->n;
+        if (f->absolue) cle = cle * 16777619u ^ melange(f->absolue);
+        else for (i = 0; i < f->n; i++) cle = (cle ^ (unsigned char)f->texte[i]) * 16777619u;
+        cle = cle * 31 + melange(f->media ? f->media : "") + (unsigned long)f->cadre * 7919u + (unsigned long)(f->cadre ? largeur_vue(m, f->cadre) : 0);
+    }
+    if (!g->pretes || g->cle != cle) {
+        reserve_vider(&g->r);
+        arbre_ouvrir(&g->arbre, &g->r);
+        g->arbre.standard = m->arbre.standard;
+        g->arbre.signe = m->arbre.signe;
+        g->arbre.ctx = m;
+        cascade_ouvrir(&g->c, &g->arbre, l, h);
+        for (f = m->feuilles; f; f = f->suivante) {      /* les règles désignent des mots de leur texte : celui d'un <style> part avec la page */
+            const char *t = f->texte && !f->adresse ? copier_dans(&g->r, f->texte, f->n) : f->texte;
+            if (t) feuille_lue(m, &g->c, f, t, f->absolue ? copier_dans(&g->r, f->absolue, (unsigned long)long_de(f->absolue)) : 0);
+        }
+        g->cle = cle;
+        g->pretes = 1;
+    }
+    m->cascade = g->c;
+    m->cascade.arbre = &m->arbre;
+    m->cascade.reserve = &m->styles;
+    m->cascade.vue_h = h;
 }
 
 void moteur_lire(struct Moteur *m, const unsigned char *octets, unsigned long n)
@@ -513,6 +574,43 @@ void moteur_terminer(struct Moteur *m)
     avancer(m);
     m->a_styler = m->a_styler ? m->a_styler : 1;
     m->finie = 1;
+}
+
+void moteur_taille(struct Moteur *m, int l, int h)
+{
+    struct FeuilleMoteur *f;
+    struct Noeud *n;
+    int relire;
+    if (l == m->cascade.vue_l && h == m->cascade.vue_h) return;
+    m->d.vue_l = l * PX;
+    m->d.vue_h = h * PX;
+    for (f = m->feuilles; f; f = f->suivante) if (!f->texte && f->media && f->adresse && !f->demandee && cascade_media(f->media, f->cadre ? largeur_vue(m, f->cadre) : l)) break;
+    relire = f || m->restyles >= 8 || (m->cascade.arbre && !cascade_medias_tiennent(&m->cascade, l));
+    m->restyles = relire ? 0 : m->restyles + 1;
+    if (m->cascade.arbre) {
+        if (relire) {
+            m->cascade.arbre = 0;
+            reserve_vider(&m->styles);
+        }
+        for (n = m->arbre.racine; n;) {                  /* leurs styles n'existent plus */
+            n->style = 0;
+            if (n->premier) {
+                n = n->premier;
+                continue;
+            }
+            while (n && !n->suivant) n = n->parent;
+            if (n) n = n->suivant;
+        }
+    }
+    m->cascade.vue_l = l;
+    m->cascade.vue_h = h;
+    for (f = m->feuilles; relire && f; f = f->suivante) {
+        if (f->etat != FEUILLE_LUE) continue;
+        if (f->texte) f->etat = m->gardees ? FEUILLE_LUE : FEUILLE_RECUE;
+        else if (f->media && f->adresse && !f->demandee && cascade_media(f->media, largeur_vue(m, f->cadre))) f->etat = FEUILLE_VOULUE;   /* pas demandée jusque-là */
+    }
+    if (relire && m->arbre.racine) cascade_prete(m);
+    m->a_styler = 2;
 }
 
 static void liste_vider(struct Moteur *m)                /* et les places des images, qui y étaient */
@@ -540,8 +638,10 @@ int moteur_disposer(struct Moteur *m)
 {
     unsigned k;
     const struct Noeud *n;
-    if (!m->arbre.racine || !m->cascade.arbre) return 0;
+    if (!m->arbre.racine) return 0;
     avancer(m);
+    if (m->gardees) regles_reprendre(m);
+    if (!m->cascade.arbre) return 0;
     if (m->a_styler) {
         if (m->a_styler == 2) cascade_oublier(&m->cascade);
         cascade_styler(&m->cascade);
@@ -567,11 +667,97 @@ int moteur_disposer(struct Moteur *m)
     return moteur_lister(m) && !m->cascade.plein && !m->arbre.plein;
 }
 
+static int pareil(const struct Op *o, const struct Repere *r)
+{
+    const char *t = (const char *)o->p;
+    int i;
+    if (o->genre != OP_TEXTE || o->n < r->n) return 0;
+    for (i = 0; i < r->n && t[i] == r->t[i]; i++) {}
+    return i == r->n;
+}
+
+int moteur_repere(const struct Moteur *m, int y, struct Repere *r)
+{
+    const struct Affiche *a = &m->affiche;
+    const struct Op *vu = 0;
+    int p, k, i, h, x, l, haut, mieux = 0;
+    if (!m->pret) return 0;
+    for (p = 0; p < a->nb_paquets; p++) {
+        if (a->paquets[p]->y1 < y) continue;
+        for (k = 0; k < a->paquets[p]->nb; k++) {
+            const struct Op *o = &a->paquets[p]->op[k];
+            if (o->genre != OP_TEXTE || o->n < 12) continue;
+            affiche_rect(a, o, &x, &haut, &l, &h);
+            if (haut < y || (vu && haut >= mieux)) continue;
+            vu = o;
+            mieux = haut;
+        }
+    }
+    if (!vu) return 0;
+    r->n = vu->n < 24 ? vu->n : 24;                      /* le début : la ligne peut se couper ailleurs */
+    for (i = 0; i < r->n; i++) r->t[i] = ((const char *)vu->p)[i];
+    r->y = mieux - y;
+    r->rang = 0;
+    for (p = 0; p < a->nb_paquets; p++)
+        for (k = 0; k < a->paquets[p]->nb; k++) {
+            if (&a->paquets[p]->op[k] == vu) return 1;
+            r->rang += pareil(&a->paquets[p]->op[k], r);
+        }
+    return 1;
+}
+
+int moteur_retrouver(const struct Moteur *m, const struct Repere *r)
+{
+    const struct Affiche *a = &m->affiche;
+    int p, k, x, y, l, h, vus = 0, trouve = -1;
+    if (!m->pret) return -1;
+    for (p = 0; p < a->nb_paquets; p++)
+        for (k = 0; k < a->paquets[p]->nb; k++) {
+            const struct Op *o = &a->paquets[p]->op[k];
+            if (!pareil(o, r) || vus++ > r->rang) continue;
+            affiche_rect(a, o, &x, &y, &l, &h);
+            trouve = y - r->y;                           /* le même rang, ou le dernier avant */
+        }
+    return trouve;
+}
+
+long moteur_champ_script(const struct Moteur *m, int k)
+{
+    const char *v = k >= 0 && k < m->page->nb_champs ? noeud_valeur(m->noeuds_champs[k], AT_CVL) : 0;
+    long n = 0;
+    for (; v && *v >= '0' && *v <= '9'; v++) n = n * 10 + *v - '0';
+    return n;
+}
+
+unsigned long moteur_lettres(const struct Moteur *m)
+{
+    const struct Affiche *a = &m->affiche;
+    unsigned long nb = 0;
+    int p, k, i;
+    if (!m->pret) return 0;
+    for (p = 0; p < a->nb_paquets; p++)
+        for (k = 0; k < a->paquets[p]->nb; k++) {
+            const struct Op *o = &a->paquets[p]->op[k];
+            const char *t = (const char *)o->p;
+            int x, y, l, h;
+            if (o->genre != OP_TEXTE || !o->alpha) continue;
+            affiche_rect(a, o, &x, &y, &l, &h);
+            if (x + l <= 0 || y + h <= 0) continue;
+            if (o->coupe) {
+                const struct Coupe *c = &a->coupes[o->coupe];
+                if (x >= c->x1 || y >= c->y1 || x + l <= c->x0 || y + h <= c->y0) continue;
+            }
+            for (i = 0; i < o->n; i++) nb += (unsigned char)t[i] > ' ' && (unsigned char)t[i] != 0xA0;
+        }
+    return nb;
+}
+
 void moteur_fermer(struct Moteur *m)
 {
     arbre_fermer(&m->arbre);
     liste_vider(m);
     reserve_vider(&m->boites);
     reserve_vider(&m->doc);
+    reserve_vider(&m->styles);
     m->pret = 0;
 }

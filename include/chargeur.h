@@ -58,13 +58,13 @@ struct Chargement {
     ULONG longueur;                 /* Content-Length (S68) ; 0 s'il manque ou n'est pas un seul nombre */
     char location[CHARGEUR_ADRESSE];/* Location d'une redirection */
     char set_cookie[CHARGEUR_COOKIES]; /* les Set-Cookie, joints par « , » (RC1) ; vide sans */
-    char refresh[CHARGEUR_ADRESSE + 32];   /* l'en-tête Refresh (RC1) ; vide sans, ou s'il ne tenait pas */
+    char refresh[1024];   /* l'en-tête Refresh (RC1) ; vide sans, ou s'il ne tenait pas */
     /* Les cookies (RC1) : le jar de l'interface (NULL : aucun), lu par chargeur_lancer, dans la tâche de l'interface,
        pour écrire les champs de la demande ; le processus chargeur ne lit que champs. */
     const struct Cookies *jar;
     char champs[CHARGEUR_CHAMPS];
     WORD range;                     /* RC5 : où commence la ligne Range dans champs (la dernière), 0 sans */
-    char referent[CHARGEUR_ADRESSE];    /* RC2 : le Referer, écrit par l'interface (url_referent) ; vide sans */
+    char referent[1024];    /* RC2 : le Referer, écrit par l'interface (url_referent) ; vide sans */
     /* RC2 : garder (écrit par l'interface, une fois) : le processus reste en vie entre deux demandes et garde la
        connexion réutilisable ; vivant : il attend la demande suivante ; terminer : chargeur_terminer l'arrête.
        Écrits par le chargeur : reprise (cette demande a pris la connexion gardée), ouvertures (connexions ouvertes
@@ -107,7 +107,7 @@ struct Chargement {
     BYTE priorite;                  /* celle du processus (moteur d'Horizon) : le réseau avant l'interface */
     UBYTE liaison;                  /* seulement ouvrir la connexion : elle servira à la demande suivante */
     volatile UBYTE relie;           /* écrit par le chargeur : la connexion de cette demande est ouverte ; l'interface est réveillée */
-    UBYTE brut, accepte, opacite;   /* accepte : 0 une image, 1 une feuille, 2 une police */
+    UBYTE brut, accepte, opacite;   /* accepte : 0 une image, 1 une feuille, 2 une police, 3 un script ou des données */
     const UBYTE *donne;
     ULONG donne_n;
     UBYTE *fichier;

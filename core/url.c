@@ -1,7 +1,7 @@
 /* url.c : lire une adresse, résoudre un lien relatif (url.h). */
 #include "url.h"
 
-#define TAMPON 640
+#define TAMPON (URL_CHEMIN + URL_HOTE)
 
 static char minuscule(char c)
 {

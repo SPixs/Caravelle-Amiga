@@ -18,7 +18,7 @@ static int meme(const char *t, int n, const char *mot)
 
 static const char *const noms_attrs[AT_NOMBRE] = {
     "", "action", "align", "alt", "aria-label", "background", "bgcolor", "border", "bordercolor", "cellpadding", "cellspacing", "charset", "checked",
-    "class", "clear", "color", "cols", "colspan", "content", "disabled", "face", "height", "hidden", "href", "hspace", "http-equiv", "id", "lang",
+    "class", "clear", "color", "cols", "colspan", "content", "data-cadre", "data-cvl", "disabled", "face", "height", "hidden", "href", "hspace", "http-equiv", "id", "lang",
     "leftmargin", "link", "loading", "marginheight", "marginwidth", "maxlength", "media", "method", "name", "noshade", "nowrap", "open", "placeholder", "rel",
     "role", "rows", "rowspan", "selected", "size", "span", "src", "start", "style", "text", "topmargin", "type", "valign", "value", "vspace", "width"
 };
@@ -89,6 +89,7 @@ static struct Noeud *noeud(struct Arbre *a, int genre, int balise)
     n->balise = (unsigned char)balise;
     n->nb_classes = n->etat = 0;
     n->rang = 0;
+    n->cadre = 0;
     n->u.e.attrs = 0;
     n->u.e.classes = 0;
     n->u.e.nom = n->u.e.id = 0;
@@ -96,8 +97,16 @@ static struct Noeud *noeud(struct Arbre *a, int genre, int balise)
     return n;
 }
 
+static int numero_de_cadre(const struct Noeud *e)          /* AT_CADRE d'un <iframe>, 0 sans */
+{
+    const char *v = e->genre == N_ELEMENT && e->balise == B_IFRAME ? noeud_valeur(e, AT_CADRE) : 0;
+    return v && *v >= '1' && *v < '0' + ARBRE_CADRES && (!v[1] || v[1] == ' ') ? *v - '0' : 0;
+}
+
 static void inserer(struct Noeud *parent, struct Noeud *n, struct Noeud *avant)
 {
+    int cadre = numero_de_cadre(parent);
+    n->cadre = (unsigned char)(cadre ? cadre : parent->cadre);
     n->parent = parent;
     n->suivant = avant;
     n->precedent = avant ? avant->precedent : parent->dernier;
@@ -546,11 +555,30 @@ static int en_tete(int b)
     return b == B_HEAD || b == B_LINK || b == B_META || b == B_SCRIPT || b == B_STYLE || b == B_TITLE || b == X_BASE || b == B_TEMPLATE;
 }
 
+static int dans_un_cadre(const struct Arbre *a) { return a->n_pile && (a->pile[a->n_pile - 1]->cadre || numero_de_cadre(a->pile[a->n_pile - 1])); }
+static int page_de_cadre(const char *t, int n) { return meme(t, n, "x-html") || meme(t, n, "x-body"); }
+
+/* « numéro largeur hauteur » : le numéro, 0 sans. */
+static int cadre_ouvert(struct Arbre *a, const struct Noeud *e)
+{
+    const char *v = numero_de_cadre(e) ? noeud_valeur(e, AT_CADRE) : 0;
+    int k, z[3] = {0, 0, 0};
+    for (k = 0; v && k < 3; k++) {
+        while (*v == ' ') v++;
+        for (; *v >= '0' && *v <= '9' && z[k] < 30000; v++) z[k] = z[k] * 10 + *v - '0';
+    }
+    if (!v) return 0;
+    a->cadres[z[0]].l = z[1];
+    a->cadres[z[0]].h = z[2];
+    return z[0];
+}
+
 static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, int n, const struct Brute *at, int nb, int auto_fermante)
 {
-    int b = balise_de(nom, n), k, t;
+    int b = balise_de(nom, n), k, t, cadre;
     struct Noeud *e;
     if (a->plein) return;
+    if (b == B_AUTRE && dans_un_cadre(a) && page_de_cadre(nom, n)) nom += 2, n -= 2;   /* <html> ou <body> de la page d'un cadre */
     if (b == B_HTML || b == B_BODY) {
         squelette(a, b == B_BODY);
         e = b == B_HTML ? a->racine : a->corps;
@@ -632,10 +660,12 @@ static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, i
         inserer(ici(a), e, 0);
         return;
     }
+    cadre = cadre_ouvert(a, e);
     placer(a, e, !(de_tableau(b) || b == B_TD || b == B_TH || b == B_CAPTION || b == X_COL || b == X_COLGROUP || en_tete(b)) || b == B_TABLE);
     if (b == B_META) meta(a, e);
     if (b == X_BASE && !a->base && noeud_valeur(e, AT_HREF)) a->base = noeud_valeur(e, AT_HREF);
     if (b == B_IMG && a->site && noeud_valeur(e, AT_SRC)) a->site(a->ctx, noeud_valeur(e, AT_SRC));
+    a->cadre = e->cadre;
     if (b == B_LINK && a->feuille) {
         const char *r = noeud_valeur(e, AT_REL), *h = noeud_valeur(e, AT_HREF);
         int feuille = 0, autre = 0;
@@ -651,13 +681,15 @@ static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, i
     }
     if (vide(b) || (auto_fermante && b == B_SVG)) return;
     if (a->n_pile < ARBRE_PILE) a->pile[a->n_pile++] = e;
-    if (b == B_SCRIPT || b == B_STYLE || b == B_TITLE || b == B_TEXTAREA || b == B_IFRAME || b == B_TEMPLATE) a->brut = b;
+    if (b == B_SCRIPT || b == B_STYLE || b == B_TITLE || b == B_TEXTAREA || (b == B_IFRAME && !cadre) || b == B_TEMPLATE) a->brut = b;
 }
 
 static void fermante(struct Arbre *a, const char *nom, int n)
 {
     int b = balise_de(nom, n), i, k;
-    unsigned e = (unsigned)css_empreinte(nom, n);
+    unsigned e;
+    if (b == B_AUTRE && dans_un_cadre(a) && page_de_cadre(nom, n)) nom += 2, n -= 2;
+    e = (unsigned)css_empreinte(nom, n);
     if (b == B_HTML || b == B_BODY || b == B_HEAD || !a->n_pile) return;
     if (b == B_BR) {                                     /* </br> vaut <br> */
         ouvrante(a, 0, "br", 2, 0, 0, 0);
@@ -725,6 +757,7 @@ static void contenu_brut(struct Arbre *a, const unsigned char *o, int n)
     int k;
     if (a->brut == B_SCRIPT || a->brut == B_IFRAME || a->brut == B_TEMPLATE) return;
     if (a->brut == B_STYLE) {
+        a->cadre = e->cadre;
         const char *ty = noeud_valeur(e, AT_TYPE);
         if (a->feuille && n > 0 && (!ty || !ty[0] || meme(ty, 8, "text/css"))) a->feuille(a->ctx, 0, (const char *)o, (unsigned long)n, noeud_valeur(e, AT_MEDIA));
         return;

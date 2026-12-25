@@ -5,6 +5,7 @@
 #include "image.h"
 #include "svg.h"
 #include "ressources.h"
+#include "scripts.h"
 #include "source.h"
 
 static ULONG melange(const char *t, char fin)
@@ -17,6 +18,7 @@ static ULONG melange(const char *t, char fin)
 static int egales(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 static int debute(const char *t, const char *m) { while (*m && *t == *m) t++, m++; return !*m; }
 static int longueur(const char *t) { int n = 0; while (t[n]) n++; return n; }
+static int ligne_de(const char *t) { int n = 0; while (t[n] && t[n] != '\n') n++; return n; }
 
 static void *allouer(unsigned long n, void *ctx) { (void)ctx; return AllocMem(n, MEMF_ANY); }
 static void liberer(void *p, unsigned long n, void *ctx) { (void)ctx; FreeMem(p, n); }
@@ -49,9 +51,11 @@ static void fichier_rendre(struct Ressources *r, struct Telecharge *f)
     r->octets -= f->n;
     f->octets = NULL;
     f->n = 0;
+    if (f->finale) FreeVec(f->finale);
+    f->finale = NULL;
 }
 
-void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page)
+static void page_commencer(struct Ressources *r, struct Moteur *m, const struct Url *page, int refaite)
 {
     struct Telecharge **q;
     int k;
@@ -79,9 +83,15 @@ void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page)
     r->vues = NULL;
     r->nb_vues = r->places = 0;
     r->demandes = r->feuilles = 0;
+    if (refaite) return;
+    r->visite++;
+    {
+        struct Telecharge *f;
+        for (f = r->fichiers; f; f = f->suivant) f->prevu = 0;
+    }
     while (r->octets > RES_FICHIERS_OCTETS) {            /* les fichiers les plus anciens */
         struct Telecharge *v = NULL, *f;
-        for (f = r->fichiers; f; f = f->suivant) if (f->octets && !f->pris && !f->epingle && f->etat == FICHIER_LA && (!v || f->age < v->age)) v = f;
+        for (f = r->fichiers; f; f = f->suivant) if (f->octets && !f->pris && !f->epingle && !f->prete && f->etat == FICHIER_LA && (!v || f->age < v->age)) v = f;
         if (!v) break;
         fichier_rendre(r, v);
         v->etat = FICHIER_RIEN;
@@ -102,16 +112,34 @@ void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page)
     }
 }
 
-static struct Telecharge *fichier_de(struct Ressources *r, const char *adresse, char fin)   /* le crée au besoin */
+void res_page(struct Ressources *r, struct Moteur *m, const struct Url *page) { page_commencer(r, m, page, 0); }
+void res_prets_rendus(struct Ressources *r)
+{
+    struct Telecharge *f;
+    for (f = r->fichiers; f; f = f->suivant) f->prete = 0;
+}
+void res_page_refaite(struct Ressources *r, struct Moteur *m) { page_commencer(r, m, r->page, 1); }
+
+static struct Telecharge *chercher(const struct Ressources *r, const char *adresse, char fin)
 {
     ULONG e = melange(adresse, fin);
     struct Telecharge *f;
-    int n = 0, k;
+    int k;
     for (f = r->fichiers; f; f = f->suivant)
         if (f->empreinte == e) {
             for (k = 0; f->adresse[k] && f->adresse[k] == adresse[k]; k++) {}
             if (!f->adresse[k] && (!adresse[k] || adresse[k] == fin)) return f;
         }
+    return NULL;
+}
+static struct Telecharge *fichier_su(const struct Ressources *r, const char *adresse) { return chercher(r, adresse, 0); }
+
+static struct Telecharge *fichier_de(struct Ressources *r, const char *adresse, char fin)   /* le crée au besoin */
+{
+    ULONG e = melange(adresse, fin);
+    struct Telecharge *f = chercher(r, adresse, fin);
+    int n = 0, k;
+    if (f) return f;
     while (adresse[n] && adresse[n] != fin) n++;
     f = (struct Telecharge *)AllocVec(sizeof(struct Telecharge) + n + 1, MEMF_ANY | MEMF_CLEAR);
     if (!f) return NULL;
@@ -126,7 +154,7 @@ static struct Telecharge *fichier_de(struct Ressources *r, const char *adresse, 
 static void mesurer(struct Telecharge *f)                   /* la taille naturelle d'une image arrivée */
 {
     int l = 0, h = 0, r;
-    if (f->police || !f->octets) return;
+    if (f->police || f->texte || !f->octets) return;
     if (!(r = image_dimensions(f->octets, f->n, &l, &h)) || l <= 0 || h <= 0) {
         f->etat = FICHIER_ECHEC;
         return;
@@ -267,6 +295,15 @@ static int feuilles_demander(struct Ressources *r)
             change = 1;
             continue;
         }
+        {                                                /* S173 : la page refaite par ses scripts a déjà ses feuilles */
+            char a[CHARGEUR_ADRESSE];
+            struct Telecharge *t = url_ecrire(&u, a, sizeof(a)) > 0 ? fichier_su(r, a) : NULL;
+            if (t && t->texte == TEXTE_FEUILLE && t->visite == r->visite && t->etat == FICHIER_LA) {
+                moteur_feuille_tenue(r->m, f, (const char *)t->octets, t->n, t->finale ? t->finale : t->adresse);
+                change = 1;
+                continue;
+            }
+        }
         if ((k = chargeur_pour(r, &u)) < 0) continue;
         if (!lancer(r, k, &u, 1, 1, f)) {
             moteur_feuille_venue(r->m, f, NULL, 0, NULL);
@@ -274,6 +311,7 @@ static int feuilles_demander(struct Ressources *r)
             continue;
         }
         f->etat = FEUILLE_DEMANDEE;
+        f->demandee = 1;
         r->feuilles++;
         r->t[k].suites = 0;
     }
@@ -312,6 +350,108 @@ void res_montree(struct Ressources *r)
 }
 
 static LONG loin_de(LONG y, LONG h, LONG y0, LONG y1) { return y + h > y0 && y < y1 ? 0 : y >= y1 ? y - y1 + 1 : y0 - y - h + 1; }
+
+/* --- ce que le programme des scripts demande (S173) --- */
+
+static void repondre(struct Ressources *r)               /* avec le fichier attendu, tel qu'il est */
+{
+    struct BesoinJs *b = r->besoin;
+    struct Telecharge *f = r->attendu;
+    int k;
+    r->besoin = NULL;
+    r->attendu = NULL;
+    if (!b) return;
+    if (f && (f->etat == FICHIER_LA || (f->etat == FICHIER_ECHEC && f->statut > 0))) {
+        b->statut = f->statut;
+        for (k = 0; k < (int)sizeof(f->type) - 1 && f->type[k]; k++) b->type[k] = f->type[k];
+        b->type[k] = 0;
+        for (k = 0; f->finale && k < (int)sizeof(b->finale) - 1 && f->finale[k]; k++) b->finale[k] = f->finale[k];
+        b->finale[k] = 0;
+        if (f->octets && b->genre == BESOIN_FEUILLE && f->texte == TEXTE_FEUILLE) {
+            b->octets = f->octets;                       /* prêtée : la même pour les deux */
+            b->n = f->n;
+            b->prete = f->prete = 1;
+        } else if (f->octets && (b->octets = AllocVec(f->n + 1, MEMF_ANY))) {
+            CopyMem(f->octets, b->octets, f->n);
+            b->octets[f->n] = 0;
+            b->n = f->n;
+        }
+        if (f->octets && !b->octets) b->statut = 0;
+        f->age = ++r->horloge;
+        if (f->texte == TEXTE_DONNEES) {                 /* des données : neuves à chaque demande */
+            fichier_rendre(r, f);
+            f->etat = FICHIER_RIEN;
+        }
+    }
+    ReplyMsg(&b->msg);
+}
+
+void res_besoin_lacher(struct Ressources *r)
+{
+    r->attendu = NULL;
+    repondre(r);
+}
+
+/* Une page du réseau ne lit rien sur les disques ; une page du disque, si. */
+static int lisible(const struct Ressources *r, const char *a) { return debute(a, "http") || (debute(a, "file:") && r->page && r->page->schema == SCHEMA_FICHIER); }
+
+static void prevoir(struct Ressources *r, const char *a, char fin, int l)
+{
+    struct Telecharge *f;
+    if (!lisible(r, a) || scripts_traceur(a, l) || !(f = fichier_de(r, a, fin)) || f->etat != FICHIER_RIEN || f->police) return;
+    f->texte = TEXTE_SCRIPT;
+    f->prevu = 1;
+    r->neuf = 1;
+}
+
+void res_prevoir(struct Ressources *r, const char *src, int l)
+{
+    char s[CHARGEUR_ADRESSE], a[CHARGEUR_ADRESSE];
+    struct Url u;
+    int k, n = 0;
+    for (k = 0; k < l && n < (int)sizeof(s) - 1; k++) {
+        s[n++] = src[k];
+        if (src[k] == '&' && k + 4 < l && src[k + 1] == 'a' && src[k + 2] == 'm' && src[k + 3] == 'p' && src[k + 4] == ';') k += 4;
+    }
+    s[n] = 0;
+    if (r->prete && k == l && url_resoudre(&r->base, s, &u) == URL_OK && url_ecrire(&u, a, sizeof(a)) > 0) prevoir(r, a, 0, longueur(a));
+}
+
+void res_besoin(struct Ressources *r, struct BesoinJs *b)
+{
+    struct Telecharge *f;
+    const char *t = b->adresse;
+    int texte = b->genre == BESOIN_FEUILLE ? TEXTE_FEUILLE : b->genre == BESOIN_SCRIPT ? TEXTE_SCRIPT : b->genre == BESOIN_DONNEES ? TEXTE_DONNEES : 0;
+    r->besoin = b;
+    r->attendu = NULL;
+    if (b->genre == BESOIN_TAILLE) {
+        if (r->m) b->r = res_taille(r, t, &b->l, &b->h);
+        repondre(r);
+        return;
+    }
+    if (b->genre == BESOIN_PREVOIR) {
+        while (*t) {
+            prevoir(r, t, '\n', ligne_de(t));
+            t += ligne_de(t);
+            if (*t) t++;
+        }
+        repondre(r);
+        return;
+    }
+    if (r->muette || !lisible(r, t) || (b->genre == BESOIN_DONNEES && !debute(t, "http")) || !(f = fichier_de(r, t, 0))) {   /* fetch ne lit pas les disques */
+        repondre(r);
+        return;
+    }
+    r->attendu = f;
+    if (f->etat == FICHIER_ECHEC && !f->statut) f->etat = FICHIER_RIEN;   /* une autre fois, peut-être */
+    if (f->etat == FICHIER_LA && (f->texte == TEXTE_FEUILLE) != (texte == TEXTE_FEUILLE) && f->texte) f->texte = (UBYTE)texte;
+    if (f->etat == FICHIER_LA || f->etat == FICHIER_ECHEC) {
+        repondre(r);
+        return;
+    }
+    if (f->etat == FICHIER_RIEN) f->texte = (UBYTE)texte, f->police = b->genre == BESOIN_POLICE;
+    r->neuf = 1;                                         /* res_avancer le demandera */
+}
 
 static void vouloir(struct Telecharge *f, LONG loin)
 {
@@ -501,6 +641,8 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
         while (feuilles_demander(r)) {}
         sites_relier(r);
         for (f = r->fichiers; f; f = f->suivant) f->veut = 0;
+        for (f = r->fichiers; f; f = f->suivant) if (f->prevu && f->etat == FICHIER_RIEN) vouloir(f, r->scripts ? 0 : 1);   /* S173 : les scripts que la page va lire */
+        if (r->attendu) vouloir(r->attendu, 0);
         for (i = 0; i < r->m->nb_polices; i++) {         /* les lettres de la page */
             int st;
             for (st = 0; st < 4; st++) {
@@ -549,6 +691,7 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
             int c;
             for (f = r->fichiers; f; f = f->suivant) if (f->veut && f->etat == FICHIER_RIEN && (!mieux || f->loin < mieux->loin)) mieux = f;
             if (!mieux) break;
+            if (mieux->loin && r->scripts) break;        /* S173 : le reste après eux */
             if (mieux->loin && (presse || r->occupee)) {   /* l'écran d'abord : pour le reste, une demande à la fois, aucune pendant un décodage */
                 if (presse & 2) break;
                 for (i = loin = 0; i < RES_CHARGEURS; i++) loin += r->t[i].genre == 2 && ((struct Telecharge *)r->t[i].objet)->loin;
@@ -556,12 +699,14 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
             }
             if (url_lire(&u, mieux->adresse) != URL_OK) {
                 mieux->etat = FICHIER_ECHEC;
+                if (mieux == r->attendu) repondre(r);
                 continue;
             }
             mieux->veut = 0;                             /* son site est plein : un autre peut passer */
             if ((c = chargeur_pour(r, &u)) < 0) continue;
-            if (!lancer(r, c, &u, 2, mieux->police ? 2 : 0, mieux)) {
+            if (!lancer(r, c, &u, 2, mieux->police ? 2 : mieux->texte == TEXTE_FEUILLE ? 1 : mieux->texte ? 3 : 0, mieux)) {
                 mieux->etat = FICHIER_ECHEC;
+                if (mieux == r->attendu) repondre(r);
                 continue;
             }
             r->t[c].suites = 0;
@@ -576,6 +721,45 @@ int res_avancer(struct Ressources *r, LONG y0, LONG y1)
 }
 
 /* --- les retours --- */
+
+static void reponse_noter(struct Telecharge *f, const struct Chargement *c)
+{
+    char a[CHARGEUR_ADRESSE];
+    struct Url u;
+    int i;
+    f->statut = (WORD)(c->statut < 0 ? 0 : c->statut);
+    for (i = 0; i < (int)sizeof(f->type) - 1 && c->type[i]; i++) f->type[i] = c->type[i];
+    f->type[i] = 0;
+    if (!f->texte) return;
+    u.schema = c->schema;
+    u.port = c->port;
+    for (i = 0; i < URL_HOTE; i++) u.hote[i] = c->hote[i];
+    for (i = 0; i < URL_CHEMIN; i++) u.chemin[i] = c->chemin[i];
+    if (url_ecrire(&u, a, sizeof(a)) <= 0 || egales(a, f->adresse) || !(f->finale = (char *)AllocVec(longueur(a) + 1, MEMF_ANY))) return;
+    for (i = 0; (f->finale[i] = a[i]); i++) {}
+}
+
+/* Une feuille de la page : la même page, refaite par ses scripts, la redemandera (S173). Prend le fichier du chargeur et rend son texte, qui
+   reste là tant que la page y est ; NULL s'il n'est pas gardé. */
+static const char *feuille_garder(struct Ressources *r, const struct FeuilleMoteur *f, struct Chargement *c)
+{
+    struct Url b = r->base, u;
+    char a[CHARGEUR_ADRESSE];
+    struct Telecharge *t;
+    if (!c->fichier || (f->depuis && url_lire(&b, f->depuis) != URL_OK) || url_resoudre(&b, f->adresse, &u) != URL_OK || url_ecrire(&u, a, sizeof(a)) <= 0) return NULL;
+    if (!(t = fichier_de(r, a, 0)) || t->etat == FICHIER_EN_COURS || t->pris || t->prete || (t->octets && (!t->texte || (t->texte == TEXTE_FEUILLE && t->visite == r->visite)))) return NULL;
+    fichier_rendre(r, t);
+    t->octets = c->fichier;
+    t->n = c->fichier_n;
+    c->fichier = NULL;
+    r->octets += t->n;
+    t->texte = TEXTE_FEUILLE;
+    t->etat = FICHIER_LA;
+    t->visite = r->visite;
+    t->age = ++r->horloge;
+    reponse_noter(t, c);
+    return (const char *)t->octets;
+}
 
 int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const struct Chargement **rendu)
 {
@@ -643,7 +827,12 @@ int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const
             for (i = 0; i < URL_HOTE; i++) u.hote[i] = c->hote[i];
             for (i = 0; i < URL_CHEMIN; i++) u.chemin[i] = c->chemin[i];
             if (url_ecrire(&u, a, sizeof(a)) <= 0) a[0] = 0;
-            moteur_feuille_venue(r->m, (struct FeuilleMoteur *)o, (const char *)c->fichier, c->fichier_n, a);
+            {
+                ULONG n = c->fichier_n;
+                const char *t = feuille_garder(r, (const struct FeuilleMoteur *)o, c);
+                if (t) moteur_feuille_tenue(r->m, (struct FeuilleMoteur *)o, t, n, a);
+                else moteur_feuille_venue(r->m, (struct FeuilleMoteur *)o, (const char *)c->fichier, n, a);
+            }
         }
         if (c->fichier) FreeVec(c->fichier);
         c->fichier = NULL;
@@ -656,9 +845,14 @@ int res_message(struct Ressources *r, struct Message *m, unsigned *numero, const
         f->n = c->fichier_n;
         c->fichier = NULL;
         f->age = ++r->horloge;
-        f->etat = f->octets ? FICHIER_LA : FICHIER_ECHEC;
+        f->etat = f->octets || (f->texte && c->statut == 200) ? FICHIER_LA : FICHIER_ECHEC;
         r->octets += f->n;
+        f->visite = r->visite;
+        f->prevu = 0;
+        reponse_noter(f, c);
         mesurer(f);
+        if (f == r->attendu) repondre(r);
+        if (f->texte) return RES_RIEN;
         if (f->police && f->octets) {                    /* ses icônes n'avaient pas de taille */
             int i;
             struct Renvoi *v;
@@ -680,6 +874,7 @@ void res_arreter(struct Ressources *r)
 {
     int k;
     r->muette = 1;
+    res_besoin_lacher(r);
     for (k = 0; k < RES_CHARGEURS; k++) if (r->t[k].genre) chargeur_annuler(r->c[k]);
 }
 
@@ -719,6 +914,7 @@ void res_fermer(struct Ressources *r)
     while (r->fichiers) {
         struct Telecharge *f = r->fichiers->suivant;
         if (r->fichiers->octets) FreeVec(r->fichiers->octets);
+        if (r->fichiers->finale) FreeVec(r->fichiers->finale);
         FreeVec(r->fichiers);
         r->fichiers = f;
     }

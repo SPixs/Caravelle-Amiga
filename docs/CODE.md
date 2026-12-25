@@ -82,6 +82,7 @@ par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbr
 | `src/disque.c` | les adresses `file:` : fichiers, textes, listes des tiroirs et des volumes |
 | `src/machine.c` | la page « À propos de cette machine » (`about:`) et `Caravelle INFOS` |
 | `src/ressources.c` | les images et les polices du moteur en arbre : dans quel ordre les demander |
+| `src/scripts_page.c` | les scripts de la page affichée : lance `Caravelle.js`, lui donne la page, ses fichiers et les clics (`include/scripts_js.h`) |
 | `src/ancres.c`, `src/alea.c` | les autorités de confiance ; l'heure et l'imprévisible pour HTTPS |
 | `src/langue.c` | les textes, en anglais ou en français |
 | `src/piege.c`, `src/garde.c`, `src/profil.c` | mise au point seulement : `make amiga PLUS=-DCARAVELLE_PIEGE`, `PLUS=-DCARAVELLE_MESURES` |
@@ -92,13 +93,31 @@ modifiez pas ici.
 Trois règles apprises en route :
 
 - **Les couleurs.** Un écran n'affiche que 2 puissance *profondeur* couleurs, mais sa table peut en décrire davantage. Un stylo au-delà sort dans une autre couleur.
-- **La pile.** Un Shell en donne 4 Kio ; Caravelle s'en donne une de 32 Kio au démarrage, et une à part au moteur en arbre.
+- **La pile.** Un Shell en donne 4 Kio ; Caravelle s'en donne une de 96 Kio au démarrage, et une à part au moteur en arbre.
 - **Une session de `rivagehttp.library` appartient à la tâche qui l'a ouverte.** Tout passe par le même processus, jusqu'à la fermeture.
+
+## Les scripts des pages
+
+`js/` contient un second programme, `Caravelle.js`, que Caravelle ne charge que sur un écran en couleurs vraies, quand la page a des scripts. Les deux ne
+partagent que des messages : un script fautif ne touche pas au navigateur.
+
+| Fichier | Ce qu'il fait |
+|---|---|
+| `js/quickjs/` | QuickJS, le moteur JavaScript de Fabrice Bellard et Charlie Gordon (licence MIT) ; nos retouches : `MODIFICATIONS` |
+| `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel ; rend la page en HTML |
+| `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire |
+| `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses |
+| `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
+
+La page s'affiche d'abord sans ses scripts. Leur version la remplace ensuite, sauf si elle montre plus d'un dixième de lettres en moins. `outils/scripts.c`
+fait la même chose sur le PC : `build/hote/scripts --adresse URL page.html`. `ENV:CaravelleScripts` à 0 les éteint ; `ENV:CaravelleJournal` donne le fichier
+où écrire leurs erreurs.
 
 ## Les essais
 
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
+- `make test-scripts` : treize petites pages à scripts, comparées à Chrome avant et après des clics.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

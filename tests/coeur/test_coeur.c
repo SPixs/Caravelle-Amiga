@@ -1758,7 +1758,7 @@ static void essais_fichiers(void)
         {"Work:Docs/page.html", "file:///Work:Docs/page.html"}, {"Work:page.html", "file:///Work:page.html"}, {"Work:", "file:///Work:"},
         {"Ram Disk:Mes pages/50% #1 ?.html", "file:///Ram%20Disk:Mes%20pages/50%25%20%231%20%3F.html"}, {"DH0:\xE9t\xE9/\xFF", "file:///DH0:%C3%A9t%C3%A9/%C3%BF"}};
     struct Url u, v;
-    char t[1024], n[256];
+    char t[4600], n[256];
     unsigned k;
     for (k = 0; k < sizeof(noms) / sizeof(noms[0]); k++) {
         VERIFIER(url_fichier(noms[k].nom, &u) == URL_OK && u.schema == SCHEMA_FICHIER && !u.hote[0]);
@@ -1784,13 +1784,13 @@ static void essais_fichiers(void)
     url_lire(&u, "file:///Work:a");
     url_lire(&v, "http://a.b/");
     VERIFIER(url_referent(&u, &v, t, sizeof(t)) == 0 && !t[0] && url_referent(&v, &u, t, sizeof(t)) == 0);
-    for (k = 0; k < 700; k++) t[k] = 'a';                /* trop long : refusé, sans déborder */
+    for (k = 0; k < 4300; k++) t[k] = 'a';                /* trop long : refusé, sans déborder */
     memcpy(t, "Work:", 5);
-    t[700] = 0;
+    t[4300] = 0;
     VERIFIER(url_fichier(t, &u) == URL_TROP_LONGUE);
-    for (k = 0; k < 400; k++) t[k] = '\xE9';
+    for (k = 0; k < 1500; k++) t[k] = '\xE9';
     memcpy(t, "Work:", 5);
-    t[400] = 0;
+    t[1500] = 0;
     VERIFIER(url_fichier(t, &u) == URL_TROP_LONGUE);
     VERIFIER(!url_a_chercher("file:///Work:a b.html"));
 }
@@ -1800,7 +1800,7 @@ static void essais_url(void)
     essais_recherche();
     essais_fichiers();
     struct Url u;
-    char t[1024];
+    char t[2600];
     VERIFIER(url_lire(&u, "  http://Exemple.ORG ") == URL_OK && !strcmp(u.hote, "exemple.org") &&
              !strcmp(u.chemin, "/") && u.schema == SCHEMA_HTTP && u.port == 0);
     VERIFIER(url_lire(&u, "aminet.net/recent") == URL_OK && !strcmp(u.hote, "aminet.net") &&
@@ -3119,7 +3119,7 @@ static void essais_cookies(void)
 /* --- Le Referer des images (RC2, règle « strict-origin-when-cross-origin » des navigateurs ; écrits avant le code) --- */
 static const char *referent(const char *page, const char *cible)
 {
-    static char r[700];
+    static char r[2400];
     struct Url p, c;
     if (url_lire(&p, page) != URL_OK || url_lire(&c, cible) != URL_OK) return "<url>";
     strcpy(r, "<rien>");

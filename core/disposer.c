@@ -923,6 +923,13 @@ static void placer_absolue(struct Disposition *d, struct Boite *b)
         if (g < 0 && dr < 0) b->x += p->s->justifie == A_CENTRE ? lx / 2 : p->s->justifie == A_FIN ? lx : 0;
         if (ha < 0 && ba < 0) b->y += a == A_CENTRE ? ly / 2 : a == A_FIN ? ly : 0;
     }
+    if (b->parent->genre == G_GRILLE) {                  /* sans côté donné : aligné dans toute la grille */
+        const struct Boite *p = b->parent;
+        int i = s->justifie_soi == A_AUTO ? p->s->justifie_items : s->justifie_soi, a = s->aligne_soi == A_AUTO ? p->s->aligne_items : s->aligne_soi;
+        int lx = p->l - cadre_l(p) - l - b->m[1] - b->m[3], ly = p->h - cadre_h(p) - h - b->m[0] - b->m[2];
+        if (g < 0 && dr < 0) b->x += i == A_CENTRE ? lx / 2 : i == A_FIN ? lx : 0;
+        if (ha < 0 && ba < 0) b->y += a == A_CENTRE ? ly / 2 : a == A_FIN ? ly : 0;
+    }
     if (s->transforme) b->x += lg(s->tx, l), b->y += lg(s->ty, h);
     b->x -= px;
     b->y -= py;
@@ -944,8 +951,10 @@ static void etendue(struct Disposition *d, const struct Boite *b, int x, int y, 
         return;
     }
     if (b->s->rogne || b->s->nul) return;
-    if (b->s->deborde_x) limite_d = min2(limite_d, x + b->l);
-    if (b->s->deborde_y) limite_b = min2(limite_b, y + b->h);
+    if (!(b->n && b->n->balise == B_BODY)) {             /* celle de <body> est celle de la fenêtre, comme dans affiche.c */
+        if (b->s->deborde_x) limite_d = min2(limite_d, x + b->l);
+        if (b->s->deborde_y) limite_b = min2(limite_b, y + b->h);
+    }
     y += b->dy_contenu;
     if (b->genre == G_LIGNES) {
         const struct Item *i;

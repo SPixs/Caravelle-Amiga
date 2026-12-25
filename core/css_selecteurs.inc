@@ -19,6 +19,12 @@ struct Selecteur {
     unsigned char nb_c, pseudo, nb_f, jamais;            /* pseudo : 1 ::before, 2 ::after, 3 un autre */
 };
 
+static void nommer(struct Cascade *c, unsigned e, int attribut)
+{
+    e = (e ^ e >> 11 ^ e >> 22) + (attribut ? 977U : 0U);
+    c->noms[e >> 5 & 63] |= 1U << (e & 31);
+}
+
 static struct Selecteur *lire_selecteurs(struct Cascade *c, const char *t, int n, int indulgent);
 
 /* Un nom, échappements défaits, dans b ; rend la place après lui. */
@@ -185,6 +191,7 @@ static struct Selecteur *lire_selecteur(struct Cascade *c, const char *t, int n)
                 i = nom_echappe(t, n, i + 1, b, (int)sizeof(b), &k);
                 if (!k) return 0;
                 x->nom = empreinte(b, k);
+                if (x->genre == T_CLASSE) nommer(c, x->nom, 0);
             } else if (t[i] == '[') {
                 x->genre = T_ATTR;
                 poids += 1 << 10;
@@ -193,6 +200,7 @@ static struct Selecteur *lire_selecteur(struct Cascade *c, const char *t, int n)
                 i = nom_echappe(t, n, i, b, (int)sizeof(b), &k);
                 if (!k) return 0;
                 x->nom = empreinte_min(b, k);
+                nommer(c, x->nom, 1);
                 while (i < n && blanc((unsigned char)t[i])) i++;
                 if (i < n && t[i] != ']') {
                     x->op = '=';
@@ -397,7 +405,7 @@ static int test_va(const struct Test *x, const struct Noeud *n)
         return 0;
     case T_ATTR: return attribut_va(x, n);
     case T_NIEME: return nieme_va(x, n);
-    case T_RACINE: return n->balise == B_HTML;
+    case T_RACINE: return n->balise == B_HTML || (n->cadre && n->parent && n->parent->cadre != n->cadre);
     case T_VIDE: return !n->premier;
     case T_NON: return !un_va(x->liste, n);
     case T_EST: return un_va(x->liste, n);
