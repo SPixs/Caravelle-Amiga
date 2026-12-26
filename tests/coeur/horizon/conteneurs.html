@@ -1,0 +1,31 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Conteneurs</title><style>
+body{margin:8px;font:16px/20px Arial;width:1000px}div,ul,li,a,section{box-sizing:border-box}ul{margin:0;padding:0;list-style:none}
+/* container-type : ses unités, ses requêtes */
+.c{container-type:inline-size;width:400px;padding:0 10px}.c>i{display:block;width:50cqi;height:10cqw;font-size:max(10px,min(5cqi,18px))}
+.t{container-type:size;width:300px;height:200px}.t>i{display:block;width:10cqw;height:25cqh}.t>b{display:block;width:10cqmin;height:10cqmax}
+.r{height:10px}@container (min-width:350px){.r{height:30px}}@container (max-width:349px){.r{height:20px}}
+@container large (min-width:350px){.n{width:77px}}@container large (width<350px){.n{width:55px}}.n{height:10px}
+.g{container:large / inline-size}@container (300px <= width < 500px) and (not (width > 390px)){.z{height:44px}}.z{height:11px}
+.x{--mode:grille}@container style(--mode:grille){.m{width:123px}}@container style(--mode:liste){.m{width:321px}}.m{height:10px}
+@container (height > 150px){.h{height:33px}}.h{height:12px}@container (orientation:landscape){.o{width:66px}}.o{height:9px;width:22px}
+.v::before{content:"";display:block;width:20cqw;height:7px}
+/* sa taille ne dépend pas de son contenu */
+.s{float:left;container-type:inline-size;min-width:30px}.a{container-type:size;min-height:15px}.f{display:flex;width:500px}.f>div{container-type:inline-size;flex:1 1 auto}.f>p{margin:0;width:120px}
+/* une hauteur en pour-cent traverse les boîtes sans élément et les <span> */
+.p{height:120px;width:300px}.p li{height:100%;display:inline-block;width:100px;vertical-align:top}.p span>div{height:100%}.p a{display:inherit;height:50%;container-type:size}
+</style></head><body>
+<div class="c" id="c1"><i id="c2"></i><div class="r" id="c3"></div><div class="n" id="c4"></div></div>
+<div class="c" style="width:320px" id="d1"><i id="d2"></i><div class="r" id="d3"></div></div>
+<div class="t" id="t1"><i id="t2"></i><b id="t3"></b><div class="h" id="t4"></div><div class="o" id="t5"></div></div>
+<div class="g" style="width:380px" id="g1"><div class="c" style="width:200px" id="g2"><div class="n" id="g3"></div><div class="r" id="g4"></div></div><div class="z" id="g5"></div></div>
+<div class="g" style="width:240px" id="g6"><div class="n" id="g7"></div><i style="display:block;width:50cqi;height:calc(5px + 5cqi)" id="g8"></i></div>
+<div class="x" id="x1"><div class="m" id="x2"></div></div><div style="--mode:liste"><div class="m" id="x3"></div></div>
+<div class="c v" id="v1"><div style="width:30cqw;height:5px" id="v2"></div></div>
+<div id="s0" style="height:40px"><div class="s" id="s1">un texte qui ne compte pas</div></div><div class="a" id="a1">deux<br>lignes</div>
+<div class="f" id="f1"><div id="f2">un texte assez long pour prendre sa place</div><p id="f3">x</p></div>
+<ul class="p" id="p1"><li id="p2"><span><div id="p3"><div id="p4" style="height:100%"><a href="#" id="p5"><i style="display:block;height:50cqh;width:50cqw" id="p6"></i></a></div></div></span></li></ul>
+<div style="height:90px" id="q1"><span>x<div style="height:50%" id="q2"></div>y</span></div>
+<ul class="p" id="r1"><li style="float:left" id="r2"><span><div id="r3">x</div></span></li><li style="float:left;height:25%" id="r4"></li><div style="clear:both;height:10%" id="r5"></div>texte <b style="display:inline-block;height:20%;width:9px" id="r6"></b></ul>
+<div class="f" style="flex-direction:column;width:400px" id="w0"><section style="container-type:size;aspect-ratio:2/1" id="w1"><i style="display:block;width:50cqw;height:50cqh" id="w2"></i></section><section style="aspect-ratio:4/1" id="w3">x</section><section style="aspect-ratio:40/1" id="w4">plus haut que ses proportions</section></div>
+<div style="width:50cqw;height:5cqh" id="z1"></div>
+</body></html>

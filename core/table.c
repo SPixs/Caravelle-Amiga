@@ -414,7 +414,7 @@ void disposer_table(struct Disposition *d, struct Boite *b, const struct Espace 
         for (k = cases(r); k; k = k->suivante) {
             int n = min2(k->rangs, nr - i), m, h = (n - 1) * ey, hn = naturelle(k), va = k->s->valign, dy = 0;
             for (m = 0; m < n; m++) h += hr[i + m];
-            k->x = c[k->colonne].x - c[0].x;
+            k->x = s->de_droite ? r->l - (c[k->colonne].x - c[0].x) - k->l : c[k->colonne].x - c[0].x;
             k->y = 0;
             k->h = h;
             if (va == VA_MILIEU) dy = (h - hn) / 2;

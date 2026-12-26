@@ -7,7 +7,7 @@
 #define TOLERANCE 2
 #include "geometrie.h"
 #include "scripts.h"
-static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", "ecarts", 0};
+static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", "ecarts", "conteneurs", "droite", 0};
 
 static struct Moteur moteur_essai;
 static struct Page page_essai;
@@ -410,7 +410,7 @@ static void essais_horizon_robustesse(void)
 static void essais_horizon_lettres(void)
 {
     int s, a, b;
-    lisse_web_oublier(&lisse_essai);
+    lisse_web_oublier(&lisse_essai, 1);
     s = lisse_sorte_fine(&lisse_essai, 972, LISSE_SERIF, 0);     /* 15,2 pixels, tronqués comme FreeType */
     VERIFIER((lisse_largeur_fine(&lisse_essai, s, 0, 0, "AVATAR", 6) + 63) >> LISSE_FIN == 3614);
     a = lisse_signe(&lisse_essai, 0x2191);
@@ -419,9 +419,77 @@ static void essais_horizon_lettres(void)
     VERIFIER(lisse_glyphe(&lisse_essai, s, 0, (unsigned char)b, 0) != NULL && lisse_glyphe(&lisse_essai, s, 1, (unsigned char)a, 2) != NULL);
     for (a = 0; a < 80; a++) lisse_signe(&lisse_essai, 0x400 + (unsigned)a);
     VERIFIER(!lisse_signe(&lisse_essai, 0x44F) && lisse_signe(&lisse_essai, 0x0418) == b);      /* plus de place : le reste est transcrit */
-    lisse_web_oublier(&lisse_essai);
+    lisse_web_oublier(&lisse_essai, 1);
     VERIFIER(!lisse_essai.nb_signes && lisse_signe(&lisse_essai, 0x44F) > 1);
-    lisse_web_oublier(&lisse_essai);
+    lisse_web_oublier(&lisse_essai, 1);
+}
+
+/* Les règles gardées feuille par feuille (moteur.h, ReglesGardees) : quatre-vingts pages de suite, où des <style> arrivent, partent, changent de rang ou se
+   répètent, donnent les mêmes places que relues de zéro. */
+static struct ReglesGardees regles_suivies, regles_neuves;
+static char places_essai[2][60000];
+static int places_n;
+static void places_noter(void *ctx, const char *t, int n)
+{
+    char *d = (char *)ctx;
+    int k;
+    for (k = 0; k < n && places_n < 59999; k++) d[places_n++] = t[k];
+    d[places_n] = 0;
+}
+static void places_de(const char *page, struct ReglesGardees *g, char *d)
+{
+    static int table[5 * 41];
+    memset(&page_essai, 0, sizeof(page_essai));
+    moteur_ouvrir(&moteur_essai, &page_essai, g == &regles_suivies && g->pretes ? 0 : &lisse_essai, 800, 600, allouer, liberer, NULL, 64UL << 20);
+    moteur_essai.d.lisse = &lisse_essai;
+    moteur_essai.gardees = g;
+    moteur_lire(&moteur_essai, (const unsigned char *)page, strlen(page));
+    moteur_terminer(&moteur_essai);
+    places_n = 0;
+    d[0] = 0;
+    if (moteur_disposer(&moteur_essai)) geometrie_ecrire(&moteur_essai.d, 40, table, places_noter, d);
+    moteur_fermer(&moteur_essai);
+}
+static void essais_horizon_feuilles(void)
+{
+    static const char *const feuilles[] = {
+        "p{width:100px}.a{height:20px}", ".a{height:30px}p.b{width:200px}", "@media (min-width:700px){.b{margin-left:9px}}@media (min-width:900px){.b{margin-left:90px}}",
+        "div .a{padding-left:3px}#c{width:77px!important}", "@keyframes k{to{width:5px}}.a{animation:k 1s forwards}", "@keyframes k{to{width:60px}}",
+        "@property --x{syntax:'*';inherits:false;initial-value:11px}.b{padding-top:var(--x)}", "@property --x{syntax:'*';inherits:false;initial-value:22px}",
+        "@layer un{p{width:300px}}@layer deux{p{height:44px}}", "[title]{height:55px}*{line-height:20px}", "p{width:100px}.a{height:20px}", "@layer deux{.a{padding-top:4px}}p + p{margin-top:8px}"};
+    const int nb = (int)(sizeof(feuilles) / sizeof(feuilles[0]));
+    unsigned long graine = 2026;
+    int choix[24], n = 0, tour, k, faux = 0, vides = 0;
+    memset(&regles_suivies, 0, sizeof(regles_suivies));
+    reserve_ouvrir(&regles_suivies.r, allouer, liberer, NULL, 64UL << 20);
+    for (tour = 0; tour < 80; tour++) {
+        static char page[8000];
+        int gestes = 1 + (int)((graine = graine * 1103515245UL + 12345UL) >> 16 & 1), ou;
+        while (gestes--) {
+            graine = graine * 1103515245UL + 12345UL;
+            ou = n ? (int)((graine >> 16) % (unsigned)n) : 0;
+            if (n > 14 || (n && (graine >> 8) % 3 == 0)) {
+                for (n--, k = ou; k < n; k++) choix[k] = choix[k + 1];
+            } else {
+                for (k = n++; k > ou; k--) choix[k] = choix[k - 1];
+                choix[ou] = (int)((graine >> 20) % (unsigned)nb);
+            }
+        }
+        strcpy(page, "<!DOCTYPE html><head>");
+        for (k = 0; k < n; k++) sprintf(page + strlen(page), "<style>%s</style>", feuilles[choix[k]]);
+        strcat(page, "<body data-cvl=1><p data-cvl=2 class=a>Un<p data-cvl=3 class='a b' title=t>Deux<div data-cvl=4><p data-cvl=5 class=a id=c>Trois<p data-cvl=6 class=b>Quatre</div>");
+        places_de(page, &regles_suivies, places_essai[0]);
+        memset(&regles_neuves, 0, sizeof(regles_neuves));
+        reserve_ouvrir(&regles_neuves.r, allouer, liberer, NULL, 64UL << 20);
+        places_de(page, &regles_neuves, places_essai[1]);
+        reserve_vider(&regles_neuves.r);
+        vides += !places_essai[1][0];
+        if (strcmp(places_essai[0], places_essai[1])) {
+            if (!faux++) fprintf(stderr, "feuilles, tour %d :\n%s\n--- et non\n%s\n%s\n", tour, places_essai[0], places_essai[1], page);
+        }
+    }
+    VERIFIER(!faux && !vides);
+    reserve_vider(&regles_suivies.r);
 }
 
 static void essais_horizon_titre(void)                   /* celui de la fenêtre : ses signes ramenés au Latin-1 */
@@ -465,6 +533,17 @@ static void essais_scripts(void)
     {
         static const char t[] = "<title>Non</title><style>a{b:c}</style><p class='x'>Un <b>deux</b> \xC3\xA9t\xC3\xA9<script>var a = '</p>';</script><svg><text>rien</text></svg><br/>fin <style";
         VERIFIER(scripts_texte(t, sizeof(t) - 1) == 12 && !scripts_texte("", 0) && !scripts_texte("<script>abc", 11) && scripts_texte("<svg/>ab", 8) == 2);
+        {
+            static const char u[] = "a<svg/><STYLE >b</styles></ style></style x>c<title>d<</title>e<script src='x'/>f<template><p>g</p></template>h";
+            unsigned long n = sizeof(t) - 1, d;
+            for (d = 1; d < 20; d++) {                   /* la page venant par morceaux, coupée n'importe où */
+                struct TexteCompte c = {0}, e = {0};
+                unsigned long k;
+                for (k = 0; k < n; k += d) scripts_texte_suite(&c, t + k, n - k < d ? n - k : d);
+                for (k = 0; k < sizeof(u) - 1; k += d) scripts_texte_suite(&e, u + k, sizeof(u) - 1 - k < d ? sizeof(u) - 1 - k : d);
+                VERIFIER(c.nb == 12 && e.nb == 5);
+            }
+        }
     }
     VERIFIER(!scripts_acceptable(20, 0, 9000, 0) && scripts_acceptable(0, 0, 9000, 0) && scripts_acceptable(68, 500, 9000, 0) && !scripts_acceptable(390, 190, 9000, 0));
 
@@ -595,6 +674,7 @@ static void essais_scripts(void)
 static void essais_horizon(void)
 {
     essais_scripts();
+    essais_horizon_feuilles();
     essais_horizon_titre();
     essais_horizon_lettres();
     essais_horizon_places();

@@ -511,9 +511,10 @@ static int attribut_utile(struct LecteurHtml *l)
     if (l->css->nb_noms_attrs && css_attribut_regarde(l->css, css_empreinte(l->attr, l->n_attr)))
         return 1;                                        /* un sélecteur [attr] le regarde (RF1) */
     switch (attribut_lu(l)) {
-    case A_TYPE: case A_MAXLENGTH: case A_PLACEHOLDER: return b == B_INPUT;   /* S38, RF46 */
-    case A_NAME: return b == B_INPUT || b == B_SELECT;                                  /* S38, RF47 */
-    case A_VALUE: return b == B_INPUT || b == B_OPTION;                                 /* S38, RF47 */
+    case A_TYPE: return b == B_INPUT || b == B_BUTTON;
+    case A_MAXLENGTH: case A_PLACEHOLDER: return b == B_INPUT;                          /* S38, RF46 */
+    case A_NAME: return b == B_INPUT || b == B_SELECT || b == B_BUTTON;                 /* S38, RF47 */
+    case A_VALUE: return b == B_INPUT || b == B_OPTION || b == B_BUTTON;                                 /* S38, RF47 */
     case A_SIZE: return b == B_INPUT || b == B_FONT;                                    /* S38, S44 */
     case A_ACTION: case A_METHOD: return b == B_FORM;
     case A_VALIGN: return b == B_TD || b == B_TH || b == B_TR;                          /* S54 */
@@ -615,7 +616,8 @@ static int type_lu(const char *v, int n)
         if (valeur_est(v, n, textes[k])) return TYPE_TEXTE;
     if (valeur_est(v, n, "password")) return TYPE_MOTDEPASSE;
     if (valeur_est(v, n, "hidden")) return TYPE_CACHE;
-    if (valeur_est(v, n, "submit") || valeur_est(v, n, "button") || valeur_est(v, n, "reset")) return TYPE_BOUTON;
+    if (valeur_est(v, n, "submit")) return TYPE_BOUTON;
+    if (valeur_est(v, n, "button") || valeur_est(v, n, "reset")) return TYPE_INERTE;
     return TYPE_AUTRE;
 }
 
@@ -682,10 +684,10 @@ static void fin_attribut(struct LecteurHtml *l)
         if (valeur_est(l->valeur, l->n_valeur, "navigation")) l->navigation = 1;   /* RF83 */
         break;
     case A_TYPE:
-        if (b == B_INPUT) l->type_champ = type_lu(l->valeur, l->n_valeur);   /* les champs (S38) */
+        if (b == B_INPUT || b == B_BUTTON) l->type_champ = type_lu(l->valeur, l->n_valeur);   /* les champs (S38) */
         break;
     case A_NAME:
-        if (b == B_INPUT || b == B_SELECT) {             /* RF47 : et un menu déroulant */
+        if (b == B_INPUT || b == B_SELECT || b == B_BUTTON) {   /* RF47 : et un menu déroulant */
             copier(l->nom_champ, sizeof(l->nom_champ), 0, l->valeur, l->n_valeur);
             l->a_nom = 1;
         }
@@ -709,7 +711,7 @@ static void fin_attribut(struct LecteurHtml *l)
         }
         break;
     case A_VALUE:
-        if (b == B_INPUT || b == B_OPTION) {             /* RF47 : et une option */
+        if (b == B_INPUT || b == B_OPTION || b == B_BUTTON) {   /* RF47 : et une option */
             copier(l->valeur_champ, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
             l->a_valeur = 1;
         }

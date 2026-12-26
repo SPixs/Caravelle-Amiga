@@ -18,9 +18,10 @@
 /* Les mesures du cadre : le bord gauche, le haut de la rangée d'outils, sa hauteur, celle de la bande d'état, la largeur d'une barre ; le premier outil, son
    côté et l'écart d'un outil au suivant ; le globe et le champ d'adresse, et sa hauteur. */
 struct Mesures { short x, titre, rangee, bande, rail, outil_x, outil, pas, globe, champ, champ_h, droite; };
-static const struct Mesures sur_horizon = {0, UI_H_TITLE, 64, 40, UI_H_RAIL, 14, 42, 48, 219, 254, 44, 16};
-static const struct Mesures sur_workbench = {0, 0, 46, 28, 18, 8, 36, 40, 174, 206, 34, 8};
+static const struct Mesures sur_horizon = {0, UI_H_TITLE, 64, 40, UI_H_RAIL, 14, 42, 48, 219, 254, 44, 66};
+static const struct Mesures sur_workbench = {0, 0, 46, 28, 18, 8, 36, 40, 174, 206, 34, 48};
 static struct Mesures m;
+static short onglets;                                    /* la hauteur de la rangée d'onglets, sous les outils ; 0 sans */
 static char bande_texte[160];                            /* ce que la bande d'état montre, une fois peinte dans une fenêtre d'Intuition */
 static int bande_peinte, bande_https;
 
@@ -41,6 +42,7 @@ struct Window *horizon_ouvrir(ULONG idcmp, int largeur, int hauteur)
     if (!ui_horizon_open(&client, UI_H_CARAVELLE, largeur, hauteur, 704, 424, idcmp)) return NULL;
     client.api->surface(client.handle, &surface);
     m = sur_horizon;
+    onglets = 0;
     return client.win;
 }
 
@@ -52,6 +54,7 @@ int horizon_dans(struct Window *f)
     client.win = f;
     client.api->surface(client.handle, &surface);
     m = sur_workbench;
+    onglets = 0;
     bande_peinte = 0;
     m.x = f->BorderLeft;
     m.titre = f->BorderTop;
@@ -100,8 +103,8 @@ const UiHorizonSurface *horizon_pixels(void)
 /* La zone utile de Rivage UI (sur Horizon, colonne 1 à l'avant-dernière : le filet de la fenêtre, trouvé en S78), moins les deux barres. */
 UiScrollLayout horizon_disposition(void)
 {
-    if (m.rail == UI_H_RAIL) return ui_horizon_layout(ui_horizon_content(&surface, m.rangee, m.bande));
-    Rect r = {m.x, (short)(m.titre + m.rangee), (short)(surface.width - m.x), (short)(surface.height - m.titre - m.rangee - m.bande)};
+    if (m.rail == UI_H_RAIL) return ui_horizon_layout(ui_horizon_content(&surface, m.rangee + onglets, m.bande));
+    Rect r = {m.x, (short)(m.titre + m.rangee + onglets), (short)(surface.width - m.x), (short)(surface.height - m.titre - m.rangee - onglets - m.bande)};
     UiScrollLayout l = {.page = r};
     if (r.w <= 4 * m.rail || r.h <= 4 * m.rail) return l;
     l.page.w = (short)(r.w - m.rail);
@@ -111,6 +114,8 @@ UiScrollLayout horizon_disposition(void)
     l.corner = (Rect){l.vertical.x, l.horizontal.y, m.rail, m.rail};
     return l;
 }
+
+void horizon_onglets(int hauteur) { onglets = (short)hauteur; }
 
 int horizon_bande(void) { return m.bande; }
 
@@ -139,8 +144,12 @@ void horizon_titre(const char *titre)
     client.api->present(client.handle, r);
 }
 
+enum { MENU = 4 };                                       /* son rang ; à droite du champ */
+static int menu_presse;
+
 Rect horizon_outil(int rang)
 {
+    if (rang == MENU) return (Rect){(short)(surface.width - m.droite + 8), (short)(m.titre + (m.rangee - m.outil) / 2), m.outil, m.outil};
     Rect r = {(short)(m.outil_x + m.pas * rang), (short)(m.titre + (m.rangee - m.outil) / 2), m.outil, m.outil};
     return r;
 }
@@ -149,6 +158,14 @@ Rect horizon_champ(void)
 {
     Rect r = {m.champ, (short)(m.titre + (m.rangee - m.champ_h) / 2), (short)(surface.width - m.champ - m.droite), m.champ_h};
     return r;
+}
+
+/* Trois traits : Rivage UI n'a pas ce pictogramme. */
+static void menu_dessiner(void)
+{
+    Rect r = horizon_outil(MENU), trait = {(short)(r.x + (r.w - 18) / 2), (short)(r.y + r.h / 2 - 7), 18, 2};
+    client.api->card(client.handle, r, menu_presse ? surface.selected : 0xffffffUL);
+    for (; trait.y < r.y + r.h / 2 + 6; trait.y = (short)(trait.y + 6)) client.api->fill(client.handle, trait, surface.title);
 }
 
 void horizon_outils(int presse, int peut_reculer, int peut_avancer, int en_cours)
@@ -165,6 +182,11 @@ void horizon_outils(int presse, int peut_reculer, int peut_avancer, int en_cours
     }
     client.api->icon(client.handle, UI_H_GLOBE, m.globe, m.titre + (m.rangee - 24) / 2);
     client.api->present(client.handle, rangee);
+    if (menu_presse != (presse == MENU + 1)) {
+        menu_presse = !menu_presse;
+        menu_dessiner();
+        client.api->present(client.handle, horizon_outil(MENU));
+    }
 }
 
 void horizon_champ_dessiner(UiEdit *edition, char *texte, int actif)
@@ -172,6 +194,7 @@ void horizon_champ_dessiner(UiEdit *edition, char *texte, int actif)
     Rect fond = {(short)(m.champ - 4), m.titre, (short)(surface.width - m.champ + 4), m.rangee};
     client.api->fill(client.handle, fond, surface.paper);
     client.api->field(client.handle, horizon_champ(), edition, texte, longueur(texte), actif);
+    menu_dessiner();
     client.api->present(client.handle, fond);
 }
 
@@ -232,6 +255,11 @@ void horizon_barre(UiScroll *s, int force)
 void horizon_remplir(Rect r, ULONG rvb)
 {
     client.api->fill(client.handle, r, rvb);
+}
+
+void horizon_lettre(const char *t, int x, int milieu, int limite, ULONG rvb)
+{
+    client.api->label(client.handle, UI_H_SMALL, t, x, milieu, limite, rvb);
 }
 
 void horizon_police(struct PoliceDessin *d, const struct TextFont *f)

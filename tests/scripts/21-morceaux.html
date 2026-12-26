@@ -1,0 +1,31 @@
+<!DOCTYPE html><html><head><meta charset=utf-8><title>Ce qui change la taille ou la place d'un autre élément</title><style>body{margin:8px;font:16px/20px Arial;width:1000px}.menu{display:none;padding:4px;border:1px solid #888}.ouvert + .menu{display:block}.ouvert ~ .loin{display:block}.loin{display:none;height:33px}.panneau{height:20px}.haut ~ .panneau{height:70px}
+.ferme .corps{display:none}.vol{position:absolute;top:40px;left:300px;display:none;width:200px}.li:hover .vol,.survol .vol{display:block}ul{margin:0;padding:0;list-style:none}.rangee{display:flex;gap:10px}.rangee>div{flex:1}h2{margin:18px 0;font-size:20px;line-height:24px}.boite{margin:12px 0}.etroit{width:300px}.x{display:none}.cache{visibility:hidden}</style></head><body>
+<h2 id=t>Titre</h2><div id=m1><button id=b1 style="width:80px;height:24px">Menu</button><div class=menu id=n1>Premier menu<br>deux lignes</div><div class=loin id=l1>x</div></div>
+<div id=m2><div id=q class=q style="height:10px"></div><div class=panneau id=pa>panneau</div><div class=panneau id=pb>panneau</div></div>
+<div id=f class="ferme boite"><p id=fp>Une phrase</p><div class=corps id=fc><p>Un</p><p id=fd>Deux</p><ul><li>a</li><li id=fl>b</li></ul></div></div>
+<ul id=u><li class=li>Un<div class=vol>Volet un<br>x</div></li><li class=li id=u2>Deux<div class=vol id=v2>Volet deux<br>x<br>y</div></li></ul>
+<div class=rangee id=r><div id=r1>Un</div><div id=r2>Deux</div><div id=r3>Trois</div></div><div id=z class=boite>fin</div><pre id=p></pre><script>
+const $=(i)=>document.getElementById(i),r=[],R=(e)=>{const b=(typeof e==="string"?$(e):e).getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round).join(",")},note=(n,...l)=>r.push(n+" "+l.join(" "));
+note("début",R("m1"),R("z"),R("r2"));
+$("b1").className="ouvert";note("frère suivant",$("n1").offsetHeight,$("l1").offsetHeight,$("m1").offsetHeight,R("z"));
+$("b1").className="";note("refermé",$("n1").offsetHeight,$("l1").offsetHeight,$("m1").offsetHeight,R("z"));
+$("q").className="haut";note("frères",$("pa").offsetHeight,$("pb").offsetHeight,$("m2").offsetHeight);
+$("q").className="";note("frères",$("m2").offsetHeight,$("pb").offsetHeight,$("pa").offsetHeight);
+$("f").classList.remove("ferme");note("déplié",$("f").offsetHeight,$("fc").offsetHeight,$("fd").offsetHeight,$("fl").offsetHeight,R("fl"),R("z"));
+$("fd").textContent="Un texte bien plus long ".repeat(12);note("plus long",$("fd").offsetHeight,$("fc").offsetHeight,$("f").offsetHeight,R("fl"),R("u2"));
+$("f").classList.add("ferme");note("replié",$("fd").offsetHeight,$("fc").offsetHeight,$("f").offsetHeight,R("u2"),getComputedStyle($("fc")).display);
+$("fd").textContent="Caché";note("caché",$("fd").offsetHeight,R("fd"),$("fd").checkVisibility());
+$("u2").classList.add("survol");note("volet",R("v2"),getComputedStyle($("v2")).display,$("u").offsetHeight);
+$("v2").innerHTML+="<br>z";note("volet",R("v2"));$("u2").classList.remove("survol");note("volet",R("v2"),$("v2").offsetWidth);
+$("r2").innerHTML="Deux<br>lignes";note("rangée",$("r").offsetHeight,$("r1").offsetHeight,$("r1").offsetWidth,R("r3"),R("z"));
+$("r2").style.flex="0 0 500px";note("rangée",$("r2").offsetWidth,$("r1").offsetWidth,$("r3").offsetWidth);
+$("r3").remove();note("rangée",$("r1").offsetWidth,$("r2").offsetWidth);
+$("t").style.display="none";note("sans titre",R("m1"),R("z"));$("t").style.display="";note("titre",R("m1"),R("z"));
+for(let k=0;k<30;k++){const d=document.createElement("div");d.className="boite"+(k%3?"":" etroit");d.textContent="Bloc numéro "+k+" ".repeat(k)+"mots ".repeat(k*2);document.body.insertBefore(d,$("z"));note("bloc "+k,d.offsetHeight,d.offsetWidth,d.offsetTop,$("z").offsetTop)}
+{const s=document.createElement("style");s.textContent=".boite{padding-top:7px}.x{display:inline-block;width:44px}";document.head.append(s);note("règles",$("z").offsetHeight,$("f").offsetHeight,$("z").offsetTop)}
+{const s=document.createElement("span");s.className="x";s.textContent="x";$("z").append(s);note("règle neuve",s.offsetWidth,getComputedStyle(s).display)}
+$("z").classList.add("cache");note("visibilité",getComputedStyle($("z")).visibility,$("z").offsetHeight,$("z").checkVisibility());
+document.body.style.width="600px";note("page étroite",$("z").offsetWidth,$("f").offsetWidth,$("z").offsetTop,document.body.offsetHeight,document.documentElement.offsetHeight,document.documentElement.scrollHeight>900);
+$("m1").className="x";note("caché puis montré",$("m1").offsetWidth,$("n1").offsetWidth);$("m1").className="";note("montré",$("m1").offsetWidth,R("b1"));
+$("p").textContent=r.join("\n");
+</script></body></html>

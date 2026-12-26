@@ -244,11 +244,32 @@ void contributions(struct Disposition *d, struct Boite *b, int *mini, int *maxi)
     *maxi += bo;
 }
 
+/* « g640,-,12… » : après la lettre et la largeur, les champs de SOLIDE_*, séparés par des virgules. */
+int solide(const struct Boite *b, int champ)
+{
+    const char *v = noeud_valeur(b->n, AT_BOITE);
+    int x = 0, moins;
+    while (*v && champ >= 0) if (*v++ == ',') champ--;
+    if (!*v) return -1;
+    moins = *v == '-';
+    for (v += moins; *v >= '0' && *v <= '9'; v++) x = x < 100000000 ? x * 10 + *v - '0' : x;
+    return moins ? -x : x;
+}
+
 void intrinseques(struct Disposition *d, struct Boite *b)
 {
     int mini = 0, maxi = 0, a, z, g = 0, dr = 0, bo = cadre_l(b);
     struct Boite *k;
     if (b->maxi >= 0) return;
+    if (b->s->conteneur && b->genre != G_REMPLACE && b->genre != G_TABLE) {   /* sa largeur ne dépend pas de ce qu'il contient */
+        b->mini = b->maxi = bo;
+        return;
+    }
+    if (b->solide) {
+        b->mini = max2(solide(b, SOLIDE_MINI), bo);
+        b->maxi = max2(solide(b, SOLIDE_MAXI), b->mini);
+        return;
+    }
     switch (b->genre) {
     case G_REMPLACE: {
         int l, h;
@@ -392,6 +413,7 @@ static int est_vide(struct Boite *b)                     /* sa hauteur sera null
     if (b->racine_flux || (b->genre != G_BLOC && b->genre != G_LIGNES) || s->bord[0] || s->bord[2] || s->remb[0].px || s->remb[0].pc || s->remb[2].px || s->remb[2].pc) return 0;
     if ((!LG_SPECIALE(s->h) && !s->h.pc && s->h.px > 0) || (!LG_SPECIALE(s->h_min) && s->h_min.px > 0)) return 0;
     if (b->marque || (s->ratio_l > 0 && s->ratio_h > 0)) return 0;
+    if (b->solide) return !solide(b, SOLIDE_H);
     if (b->genre == G_LIGNES) return items_vides(b->u.f.items);
     for (k = b->premiere; k; k = k->suivante) {
         if (k->genre == G_LIGNES && !k->s->flotte) {
@@ -414,6 +436,10 @@ static void marge_haute(const struct Disposition *d, struct Boite *b, int l, int
     struct Boite *k;
     bords(b, l);
     if (!(dur && (b->s->marge_molle & 1))) fondre(pos, neg, b->m[0]);
+    if (b->solide) {
+        fondre(pos, neg, solide(b, SOLIDE_HAUT));
+        return;
+    }
     dur |= molle(d, b);
     if (b->racine_flux || b->genre != G_BLOC || b->b[0] || b->r[0]) return;
     for (k = b->premiere; k; k = k->suivante) {
@@ -431,7 +457,9 @@ static void marge_haute(const struct Disposition *d, struct Boite *b, int l, int
 static int centrage(const struct Boite *k, int cl)
 {
     int libre = cl - k->l - k->m[1] - k->m[3], g = LG_SPECIALE(k->s->marge[3]), dr = LG_SPECIALE(k->s->marge[1]), a = k->parent ? k->parent->s->aligne : 0;
-    if (libre <= 0 || (k->genre == G_LIGNES && !k->n)) return 0;
+    if (k->genre == G_LIGNES && !k->n) return 0;
+    if (k->parent && k->parent->s->de_droite && !dr && (!g || libre < 0) && a != AL_CENTRE_BLOCS && a != AL_GAUCHE) return libre;   /* contre le bord droit, quitte à dépasser à gauche */
+    if (libre <= 0) return 0;
     if (g) return dr ? libre / 2 : libre;
     if (dr) return 0;
     return a == AL_CENTRE_BLOCS ? libre / 2 : a == AL_DROITE_BLOCS ? libre : 0;
@@ -456,6 +484,7 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
             continue;
         }
         marge_haute(d, k, cl, premier && molle(d, b), &kp, &kn);
+        k->haut_pos = kp, k->haut_neg = kn;
         bords(k, cl);
         vide = est_vide(k);
         avant = max2(pos, kp) + min2(neg, kn);
@@ -682,6 +711,14 @@ static int contenu(struct Disposition *d, struct Boite *b, const struct Espace *
     b->base = b->base_fin = -1;
     b->bas_pos = max2(b->m[2], 0);
     b->bas_neg = min2(b->m[2], 0);
+    if (b->solide) {
+        b->base = solide(b, SOLIDE_BASE);
+        b->base_fin = solide(b, SOLIDE_BASE_FIN);
+        b->bas_pos = max2(solide(b, SOLIDE_BAS), 0);
+        b->bas_neg = min2(solide(b, SOLIDE_BAS), 0);
+        b->bas_dur = b->bas_pos;
+        return solide(b, SOLIDE_H);
+    }
     if (b->genre == G_FLEX) {
         disposer_flex(d, b, cl, ch, &h);
         return h;
@@ -697,7 +734,7 @@ static int contenu(struct Disposition *d, struct Boite *b, const struct Espace *
         fx += e->fx + b->m[3] + centrage(b, e->l);
         fy += e->fy;
     }
-    if (b->genre == G_LIGNES) disposer_lignes(d, b, cl, f, fx, fy, &h);
+    if (b->genre == G_LIGNES) disposer_lignes(d, b, cl, b->n && b->hauteur_auto ? -1 : ch, f, fx, fy, &h);
     else if (!((b->s->colonnes_nb > 1 || b->s->colonnes_l) && colonnes(d, b, cl, f, &h)))
         disposer_enfants(d, b, cl, ch, f, fx, fy, &h, !b->racine_flux && !b->b[0] && !b->r[0], !b->racine_flux && !b->b[2] && !b->r[2] && auto_h);
     if (f == &propre) {                                  /* il contient ses flottants */
@@ -768,7 +805,7 @@ void placer_boite(struct Disposition *d, struct Boite *b, const struct Espace *e
     dh = e->fh >= 0 ? e->fh : hauteur_dite(b, s->h, e->h);
     if (dh < 0 && s->ratio_l > 0 && s->ratio_h > 0) dh = (int)((long long)cl * s->ratio_h / s->ratio_l) + cadre_h(b);
     if (dh >= 0 && e->fh < 0) dh = borner_h(b, dh, e->h);
-    ch = dh >= 0 ? dh - cadre_h(b) : -1;
+    ch = dh >= 0 ? dh - cadre_h(b) : !b->n && b->parent && b->parent->genre == G_BLOC ? e->h : -1;   /* une boîte anonyme ne compte pas : les pour-cent viennent d'au-dessus */
     b->hauteur_auto = (unsigned char)(dh < 0 || (e->fh >= 0 && e->incertaine));
     {
         struct Boite *g = legende_de(b);
@@ -782,6 +819,7 @@ void placer_boite(struct Disposition *d, struct Boite *b, const struct Espace *e
         }
     }
     h = contenu(d, b, e, cl, ch);
+    if (s->conteneur == 2 && b->genre != G_REMPLACE) h = 0;   /* ni sa hauteur */
     b->contenu_h = h;
     if (s->ratio_l > 0 && dh >= 0 && e->fh < 0 && LG_SPECIALE(s->h) && !s->deborde_y && LG_SPECIALE(s->h_min)) dh = max2(dh, h + cadre_h(b));
     b->h = dh >= 0 ? dh : borner_h(b, h + cadre_h(b), e->h);

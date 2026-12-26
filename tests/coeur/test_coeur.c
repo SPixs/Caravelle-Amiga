@@ -4,6 +4,8 @@
 #include <string.h>
 #include "caracteres.h"
 #include "cookies.h"
+#include "listes.h"
+#include "telecharge.h"
 #include "fraicheur.h"
 #include "css.h"
 #include "description.h"
@@ -840,6 +842,25 @@ static unsigned char *lire_fichier(const char *chemin, unsigned long *n)
     return d;
 }
 
+static void *allouer_essai(unsigned long n, void *ctx) { (void)ctx; return malloc(n); }
+static void liberer_essai(void *p, unsigned long n, void *ctx) { (void)n; (void)ctx; free(p); }
+/* Un grand morceau d'abord, des petits ensuite : ils ne débordent pas sur lui. */
+static void essais_grand(void)
+{
+    struct Reserve r;
+    char *g, *p;
+    int k;
+    reserve_ouvrir(&r, allouer_essai, liberer_essai, 0, 200000);
+    VERIFIER((g = (char *)reserve_grand(&r, 6000)) != 0);
+    memset(g, 1, 6000);
+    for (k = 0; k < 900; k++) {
+        if (!(p = (char *)reserve_prendre(&r, 100))) break;
+        memset(p, 2, 100);
+    }
+    VERIFIER(k == 900 && g[5999] == 1 && (g = (char *)reserve_grand(&r, 60000)) != 0 && reserve_prendre(&r, 8));
+    reserve_vider(&r);
+}
+
 static void essais_progressif(void)
 {
     unsigned k;
@@ -870,6 +891,23 @@ static void essais_progressif(void)
             if (sp != sb || lp != lb) fprintf(stderr, "progressif %s, échelle %d : %08lX/%d au lieu de %08lX/%d\n",
                                               t->nom, e, sp, lp, sb, lb);
             VERIFIER(sp == sb && lp == lb);
+        }
+        /* ses coefficients rangée par rangée dans une réserve : les mêmes pixels ; réserve trop petite : refusé */
+        for (e = 1; e <= 8; e *= 2) {
+            struct Reserve res;
+            void *w;
+            VERIFIER(decoder_jpeg(p, np, e) == JPEG_OK && jpeg_info(p, np, e, &info) == JPEG_OK && info.coefs && info.coefs < info.travail);
+            sp = somme_jpeg;
+            somme_jpeg = 0;
+            lignes_jpeg = 0;
+            w = malloc(info.travail - info.coefs);
+            reserve_ouvrir(&res, allouer_essai, liberer_essai, 0, info.coefs * 2 + 4 * RESERVE_BLOC);
+            VERIFIER(jpeg_decoder_reserve(p, np, e, w, info.travail - info.coefs, ligne_jpeg, 0, &res) == JPEG_OK && somme_jpeg == sp);
+            reserve_vider(&res);
+            reserve_ouvrir(&res, allouer_essai, liberer_essai, 0, 100);
+            VERIFIER(jpeg_decoder_reserve(p, np, e, w, info.travail - info.coefs, ligne_jpeg, 0, &res) == JPEG_TRAVAIL);
+            reserve_vider(&res);
+            free(w);
         }
         /* le travail d'un progressif garde tous les coefficients : trop petit, refusé */
         VERIFIER(jpeg_info(p, np, 1, &info) == JPEG_OK);
@@ -2954,7 +2992,7 @@ static void essais_journal(void)
 
 static const char *entete(struct Cookies *j, const char *hote, const char *chemin, int https, unsigned long t)
 {
-    static char e[1100];
+    static char e[4096];
     int n = cookies_entete(j, hote, chemin, https, t, e, sizeof(e));
     if (n < 0) return "<erreur>";
     if (n != (int)strlen(e)) return "<longueur>";
@@ -3127,7 +3165,7 @@ static void essais_cookies(void)
         VERIFIER(cookies_entete(&j, "x.org", "/", 0, LE_19_DEC_9H, e, 13) == 0 && !e[0]);   /* le zéro ne tient pas */
     }
     cookies_ouvrir(&j);
-    for (i = 0; i < 70; i++) {
+    for (i = 0; i < COOKIES_MAX + 6; i++) {
         char c[32];
         sprintf(c, "n%d=%d", i, i);
         cookies_recevoir(&j, c, "x.org", "/", 0, LE_19_DEC_9H);
@@ -3135,20 +3173,141 @@ static void essais_cookies(void)
     VERIFIER(cookies_nombre(&j) == COOKIES_MAX);
     {
         const char *e = entete(&j, "x.org", "/", 0, LE_19_DEC_9H);
-        VERIFIER(strstr(e, "n69=69") && !strstr(e, "n5=5;") && strstr(e, "n6=6;"));
+        VERIFIER(strstr(e, "n205=205") && !strstr(e, "n5=5;") && strstr(e, "n6=6;"));
     }
     cookies_ouvrir(&j);
-    for (i = 0; i < 12; i++) {
-        grand[0] = (char)('a' + i);
+    for (i = 0; i < 40; i++) {
+        grand[0] = (char)('A' + i);
         grand[1] = '=';
         grand[900] = 0;
         cookies_recevoir(&j, grand, "x.org", "/", 0, LE_19_DEC_9H);
     }
-    VERIFIER(cookies_nombre(&j) >= 1 && cookies_nombre(&j) <= COOKIES_OCTETS / 900);
+    VERIFIER(cookies_nombre(&j) >= 1 && cookies_nombre(&j) <= (int)COOKIES_OCTETS / 900);
     {
-        char e[1100];   /* un seul tient : le plus ancien des cookies restés, les 12 - nombre premiers oubliés */
+        char e[1100];   /* un seul tient : le plus ancien des cookies restés, les 40 - nombre premiers oubliés */
         VERIFIER(cookies_entete(&j, "x.org", "/", 0, LE_19_DEC_9H, e, sizeof(e)) == 910 &&
-                 e[8] == 'a' + 12 - cookies_nombre(&j) && e[9] == '=');
+                 e[8] == 'A' + 40 - cookies_nombre(&j) && e[9] == '=');
+    }
+    {   /* d'une séance à l'autre : ceux qui durent seulement, avec leur portée ; une ligne abîmée est sautée */
+        static struct Cookies k;
+        static char t[COOKIES_ECRIT];
+        static const char abime[] = "n'importe quoi\nx.org\t/\th\t-\t9\n\t\t\t\t\t\t\nx.org\t/\th\t-\t4000000000\ta\tb\nx.org\t/";
+        int l;
+        cookies_ouvrir(&j);
+        VERIFIER(!j.change);
+        cookies_recevoir(&j, "passe=1", "x.org", "/", 0, LE_19_DEC_9H);
+        VERIFIER(!j.change);
+        cookies_recevoir(&j, "compte=abc; Max-Age=3600; Path=/moi; Secure", "x.org", "/", 1, LE_19_DEC_9H);
+        cookies_recevoir(&j, "partout=\"d e\"; Max-Age=60; Domain=x.org", "www.x.org", "/", 0, LE_19_DEC_9H);
+        VERIFIER(j.change);
+        l = cookies_ecrire(&j, t, sizeof(t), LE_19_DEC_9H);
+        VERIFIER(l > 0 && !j.change);
+        cookies_ouvrir(&k);
+        VERIFIER(cookies_relire(&k, t, l, LE_19_DEC_9H) == 2 && cookies_nombre(&k) == 2 && !k.change);
+        VERIFIER(!strcmp(entete(&k, "x.org", "/moi", 1, LE_19_DEC_9H), "Cookie: compte=abc; partout=\"d e\"\r\n"));
+        VERIFIER(!strcmp(entete(&k, "x.org", "/moi", 0, LE_19_DEC_9H), "Cookie: partout=\"d e\"\r\n"));
+        VERIFIER(!strcmp(entete(&k, "a.x.org", "/moi", 1, LE_19_DEC_9H), "Cookie: partout=\"d e\"\r\n"));
+        cookies_ouvrir(&k);
+        VERIFIER(cookies_relire(&k, t, l, LE_19_DEC_9H + 61) == 1);   /* l'un a expiré entre-temps */
+        cookies_ouvrir(&k);
+        VERIFIER(cookies_relire(&k, abime, sizeof(abime) - 1, LE_19_DEC_9H) <= 1 && cookies_nombre(&k) <= 1);
+        VERIFIER(cookies_relire(&k, t, 0, LE_19_DEC_9H) == 0);
+    }
+}
+
+/* --- Les signets et l'historique --- */
+static const char *rang_de(const struct Liste *l, int rang)
+{
+    static char a[LISTE_ADRESSE + LISTE_TITRE + 2];
+    char t[LISTE_TITRE + 1];
+    int ou = 0;
+    do if (!liste_suivante(l, &ou, a, LISTE_ADRESSE, t, sizeof(t))) return "<rien>";
+    while (rang--);
+    strcat(a, "|");
+    return strcat(a, t);
+}
+
+/* Le nom donné à un fichier, selon l'en-tête et le chemin. */
+static const char *nom_de(const char *disposition, const char *chemin)
+{
+    static char t[FICHIER_NOM];
+    memset(t, 'x', sizeof(t));
+    fichier_nom(t, disposition, chemin, "index.html");
+    return memchr(t, 0, sizeof(t)) ? t : "<trop long>";
+}
+
+static int genre_de(const char *type, const char *disposition, const char *octets, unsigned long n)
+{
+    return contenu_genre(type, disposition, (const unsigned char *)octets, n);
+}
+
+static void essais_telecharge(void)
+{
+    char t[FICHIER_NOM];
+    VERIFIER(genre_de("text/html; charset=utf-8", "", "", 0) == CONTENU_PAGE && genre_de("TEXT/HTML", "inline", "", 0) == CONTENU_PAGE);
+    VERIFIER(genre_de("text/html", "attachment; filename=a.html", "", 0) == CONTENU_FICHIER);
+    VERIFIER(genre_de("", "", "<html>", 6) == CONTENU_PAGE && genre_de("", "", "\0\1-lh5-", 7) == CONTENU_FICHIER);
+    VERIFIER(genre_de("text/plain", "", "Bonjour\r\n\33[1m", 13) == CONTENU_TEXTE && genre_de("text/plain", "", "%\0-lh5-", 7) == CONTENU_FICHIER);
+    VERIFIER(genre_de("text/plain", "", "\xFF\xFE" "a\0", 4) == CONTENU_TEXTE);
+    VERIFIER(genre_de("image/png", "", "", 0) == CONTENU_IMAGE && genre_de("image/tiff", "", "", 0) == CONTENU_FICHIER);
+    VERIFIER(genre_de("application/octet-stream", "", "", 0) == CONTENU_FICHIER && genre_de("application/json", "", "", 0) == CONTENU_TEXTE);
+    VERIFIER(genre_de("text/htmlx", "", "", 0) == CONTENU_TEXTE && genre_de("n'importe quoi", "", "", 0) == CONTENU_PAGE);
+    VERIFIER(chemin_a_garder("/util/arc/lha.run.LHA") && chemin_a_garder("/a.zip?b=/c") && !chemin_a_garder("/a.zip/download"));
+    VERIFIER(!chemin_a_garder("/a?f=b.lha") && !chemin_a_garder("/a.") && !chemin_a_garder("/lha") && !chemin_a_garder("/a.lh") && !chemin_a_garder(""));
+    VERIFIER(chemin_genre("/DH0/a.readme") == CONTENU_TEXTE && chemin_genre("/a.PNG") == CONTENU_IMAGE && chemin_genre("/a.html") == CONTENU_PAGE);
+    VERIFIER(!strcmp(nom_de("", "/util/arc/lha.lha?x=1"), "lha.lha") && !strcmp(nom_de("", "/a%20b.zip"), "a b.zip"));
+    VERIFIER(!strcmp(nom_de("", "/"), "index.html") && !strcmp(nom_de("attachment", "/a/b.adf"), "b.adf"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"un nom.lha\"", "/x"), "un nom.lha") && !strcmp(nom_de("attachment;filename=nu.lha;size=3", "/x"), "nu.lha"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"faux.bin\"; filename*=UTF-8''%C3%A9t%C3%A9.lha", "/x"), "\xE9t\xE9.lha"));
+    VERIFIER(!strcmp(nom_de("attachment; name=\"; filename=piege\"; filename=bon.lha", "/x"), "bon.lha"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"../../S/startup-sequence\"", "/x"), "startup-sequence"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"SYS:S/user-startup\"", "/x"), "user-startup") && !strcmp(nom_de("attachment; filename=\"DH0:\"", "/x"), "index.html"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"C:\\\\a\\\\b.exe\"", "/x"), "b.exe") && !strcmp(nom_de("", "/a%2F..%3Ab%01c"), "b_c"));
+    VERIFIER(!strcmp(nom_de("", "/un-nom-beaucoup-trop-long-pour-le-ffs-1.2.3.tar.gz"), "un-nom-beaucoup-trop-lo.tar.gz"));
+    VERIFIER(!strcmp(nom_de("attachment; filename=\"\xE2\x82\xAC.lha\"", "/x"), "_.lha") && !strcmp(nom_de("attachment; filename=\"\xE9.lha\"", "/x"), "\xE9.lha"));
+    fichier_numerote(t, "nom.lha", 2);
+    VERIFIER(!strcmp(t, "nom_2.lha"));
+    fichier_numerote(t, "un-nom-beaucoup-trop-lo.tar.gz", 12);
+    VERIFIER(!strcmp(t, "un-nom-beaucoup-trop_12.tar.gz") && strlen(t) == FICHIER_NOM - 1);
+    fichier_partiel(t, "un-nom-beaucoup-trop-lo.tar.gz");
+    VERIFIER(strlen(t) == FICHIER_NOM - 1 && !strcmp(t + strlen(t) - 5, ".part"));
+}
+
+static void essais_listes(void)
+{
+    static char tampon[4096], long_[1200];
+    struct Liste l;
+    int i;
+    liste_ouvrir(&l, tampon, sizeof(tampon));
+    VERIFIER(!strcmp(rang_de(&l, 0), "<rien>") && liste_trouver(&l, "http://a/") == -1 && !liste_retirer(&l, 0));
+    VERIFIER(liste_ajouter(&l, "http://a/", " Un\ttitre\n", 0, 3) && l.nb == 1 && l.change);
+    VERIFIER(!strcmp(rang_de(&l, 0), "http://a/|Un titre "));
+    VERIFIER(liste_ajouter(&l, "http://a/b", "", 0, 3) && liste_ajouter(&l, "http://c/", "C", 0, 3));
+    VERIFIER(!liste_ajouter(&l, "http://d/", "D", 0, 3) && l.nb == 3);          /* pleine */
+    VERIFIER(liste_ajouter(&l, "http://a/b", "B", 0, 3) && l.nb == 3 && !strcmp(rang_de(&l, 1), "http://a/b|B"));   /* à sa place */
+    VERIFIER(liste_trouver(&l, "http://a/") == 0 && liste_trouver(&l, "http://a/b") == 1 && liste_trouver(&l, "http://") == -1);
+    VERIFIER(liste_ajouter(&l, "http://d/", "D", 1, 3) && l.nb == 3 && !strcmp(rang_de(&l, 0), "http://d/|D") && liste_trouver(&l, "http://c/") == -1);
+    VERIFIER(liste_ajouter(&l, "http://a/b", "B2", 1, 3) && l.nb == 3 && !strcmp(rang_de(&l, 0), "http://a/b|B2") && !strcmp(rang_de(&l, 2), "http://a/|Un titre "));
+    VERIFIER(liste_retirer(&l, 1) && l.nb == 2 && !strcmp(rang_de(&l, 1), "http://a/|Un titre ") && !strcmp(rang_de(&l, 2), "<rien>"));
+    VERIFIER(!liste_ajouter(&l, "", "t", 0, 9) && !liste_ajouter(&l, "http://a b/", "t", 0, 9));
+    memset(long_, 'x', sizeof(long_) - 1);
+    VERIFIER(!liste_ajouter(&l, long_, "t", 0, 9) && liste_ajouter(&l, "http://e/", long_, 0, 9));
+    VERIFIER(strlen(rang_de(&l, 2)) == 9 + 1 + LISTE_TITRE);
+    liste_vider(&l);
+    VERIFIER(!l.nb && !l.n);
+    for (i = 0; i < 300; i++) {                          /* l'historique plein : les plus anciennes s'en vont, faute de place aussi */
+        char a[40];
+        sprintf(a, "http://site%d.example/", i);
+        VERIFIER(liste_ajouter(&l, a, "Un titre de page", 1, 200) && l.n <= l.taille && l.nb <= 200);
+    }
+    VERIFIER(liste_trouver(&l, "http://site299.example/") == 0 && liste_trouver(&l, "http://site0.example/") == -1 && l.nb > 80);
+    {   /* un fichier : relu tel quel, ou abîmé */
+        static const char f[] = "http://a/\tA\n\tsans adresse\nhttp://b/\nhttp://c d/\tespace\nhttp://e/\t\nhttp://g/\tcoupé";
+        memcpy(tampon, f, sizeof(f) - 1);
+        VERIFIER(liste_relire(&l, sizeof(f) - 1) == 3 && !l.change && !strcmp(rang_de(&l, 0), "http://a/|A") && !strcmp(rang_de(&l, 1), "http://e/|"));
+        VERIFIER(liste_relire(&l, 0) == 0 && liste_relire(&l, -1) == 0);
+        memset(tampon, 'a', sizeof(tampon));
+        VERIFIER(liste_relire(&l, sizeof(tampon)) == 0 && l.n == 0);
     }
 }
 
@@ -4965,6 +5124,7 @@ static void essais_entete(void)
 }
 
 #include "test_pixel.inc"
+#include "test_quotidien.inc"
 
 int main(void)
 {
@@ -4979,6 +5139,7 @@ int main(void)
     essais_titres();
     essais_langues();
     essais_jpeg();
+    essais_grand();
     essais_progressif();
     essais_vp8l();
     essais_webp_perte();
@@ -5043,6 +5204,7 @@ int main(void)
     essais_sans_taille();
     essais_css_moderne();
     essais_entete();
+    essais_quotidien();
     essais_s159();
     essais_alignement_flux();
     essais_valign();
@@ -5050,6 +5212,8 @@ int main(void)
     essais_url();
     essais_fraicheur();
     essais_cookies();
+    essais_listes();
+    essais_telecharge();
     essais_referent();
     essais_refresh();
     essais_sha256();

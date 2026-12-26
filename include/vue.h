@@ -5,6 +5,7 @@
 #ifndef VUE_H
 #define VUE_H
 #include <intuition/intuition.h>
+#include "chercher.h"
 #include "ecran.h"
 #include "page.h"
 #include "trame.h"
@@ -16,7 +17,8 @@
 #define VUE_ID_BARRE_H 4
 
 /* Le cadre au style de Rivage (Rivage UI, 18/12) : les outils de la barre du haut, et le champ d'adresse. */
-enum { VUE_OUTIL_PRECEDENT = 1, VUE_OUTIL_SUIVANT, VUE_OUTIL_RECHARGER, VUE_OUTIL_ACCUEIL, VUE_OUTIL_CHAMP };
+enum { VUE_ONGLETS = 8, VUE_ONGLET_TITRE = 64 };   /* huit onglets au plus */
+enum { VUE_OUTIL_PRECEDENT = 1, VUE_OUTIL_SUIVANT, VUE_OUTIL_RECHARGER, VUE_OUTIL_ACCUEIL, VUE_OUTIL_MENU, VUE_OUTIL_CHAMP };
 /* Ce qu'une touche a fait au champ d'adresse : rien (pas pour lui), gardée, Entrée (aller), sortie (Échap, Tab). */
 enum { VUE_SAISIE_NON, VUE_SAISIE_GARDEE, VUE_SAISIE_ALLER, VUE_SAISIE_FINIE };
 
@@ -26,6 +28,7 @@ struct ImageVue {
     UBYTE etat;                     /* IMAGE_RIEN, IMAGE_DEMANDEE, IMAGE_EN_COURS, IMAGE_PRETE, IMAGE_ECHEC */
     UBYTE a_rendre;                 /* une image abîmée : gardée hors du cache, rendue en quittant la page */
     UBYTE visible;                  /* RC7 : à l'écran (vue_images_visibles) */
+    UBYTE manque;                   /* combien de fois la mémoire a manqué pour elle */
 };
 enum { IMAGE_RIEN, IMAGE_DEMANDEE, IMAGE_EN_COURS, IMAGE_PRETE, IMAGE_ECHEC };
 
@@ -36,6 +39,12 @@ struct Vue {
     void *visuel;
     const struct Gabarit *g;
     unsigned lien_choisi;           /* lien mis en évidence par Tab, 0 sans lien */
+    struct Trouvaille trouve;       /* le mot trouvé dans la page (Ctrl-F) */
+    int choisi;                     /* du texte choisi à la souris, de choisi_a à choisi_b ; ses parts autour de la vue */
+    struct Ancre choisi_a, choisi_b;
+    struct Part *choisies;
+    int nb_choisies;
+    LONG choisies_a;                /* le défilement pour lequel elles ont été cherchées ; -1 : à refaire */
     UBYTE choix_fond, choix_texte;
     struct RastPort *rp;
     WORD gauche, haut;              /* coin de la zone de la page, dans la fenêtre */
@@ -50,6 +59,7 @@ struct Vue {
     UBYTE texte, fond, lien, trait;
     UBYTE champ_fond;               /* le fond des champs de la page (S38) */
     struct Gadget *champ_liste, *champ_gadget;   /* le gadget de saisie d'un champ, ou NULL (S38) */
+    BOOL champ_cache;                  /* un mot de passe : le gadget ne montre que des étoiles */
     unsigned champ_lien;
     UBYTE titre_stylo;              /* la couleur des titres (S17) */
     LONG titre_obtenu;              /* le stylo obtenu par ObtainBestPen, à rendre ; -1 sans */
@@ -83,7 +93,10 @@ struct Vue {
     struct TextFont *texte_police;  /* la police du texte de la page : police, ou celle de l'écran */
     struct TextFont *pre_police;    /* celle du texte préformaté : la police de l'écran (S31) */
     ULONG pre_styles;               /* les styles qu'elle peut produire */
-    char titre[PAGE_TITRE + 16];
+    char titre[PAGE_TITRE + 16], titre_page[PAGE_TITRE + 1];
+    int onglet, nb_onglets;         /* le premier est le 1 ; le titre les dit s'il y en a plusieurs */
+    char onglets[VUE_ONGLETS][VUE_ONGLET_TITRE];   /* leurs titres, dans la rangée sous l'adresse */
+    WORD onglets_haut;              /* la hauteur de cette rangée ; 0 avec un seul onglet */
     /* Les couleurs de la page (S26) : affichées ou non ; la palette où chercher le stylo le plus proche de
        chacune (celle des images) ; les stylos déjà trouvés pour la page affichée (-1 : à chercher). */
     struct TextFont *police;        /* la police ouverte pour la page (S29), à fermer ; NULL : celle de l'écran */
@@ -218,6 +231,12 @@ LONG vue_position_max(const struct Vue *v, const struct Page *p, int id);
 int vue_montrer_lien(struct Vue *v, const struct Page *p, unsigned numero);
 void vue_etat(struct Vue *v, const char *texte);
 void vue_titre(struct Vue *v, const char *titre);
+/* La rangée d'onglets : le titre d'un onglet (le premier est le 0), puis celui qui est montré (le premier est le 1) et leur nombre. vue_onglets rend 1 si la
+   rangée vient de paraître ou de disparaître : la page a changé de hauteur, tout est à redessiner. */
+void vue_onglet_titre(struct Vue *v, int rang, const char *titre);
+int vue_onglets(struct Vue *v, int onglet, int nb);
+/* L'onglet sous ce point de la fenêtre, -1 sans ; *ferme : le point est sur sa croix. */
+int vue_onglet_a(const struct Vue *v, WORD x, WORD y, int *ferme);
 /* Le numéro du lien sous le point (x, y) de la fenêtre, 0 s'il n'y en a pas. */
 unsigned vue_lien_a(const struct Vue *v, const struct Page *p, WORD x, WORD y);
 /* La barre d'adresse : montrer une adresse, la vider et y placer le curseur, lire ce qui a été tapé. */
@@ -229,6 +248,7 @@ const char *vue_texte_adresse(const struct Vue *v);
    dans le champ, qui prend le clavier ; une touche pour le champ, s'il a le clavier (classe IDCMP_RAWKEY ou
    IDCMP_VANILLAKEY) ; le champ rendu (l'adresse de la page y revient) ; le cadenas ; la jauge (total 0 : sans). */
 int vue_outil_a(const struct Vue *v, WORD x, WORD y);
+int vue_outil_x(const struct Vue *v, int id);              /* son bord gauche dans la fenêtre ; sans outils, celui de la page */
 void vue_outil_presser(struct Vue *v, int id);
 void vue_outils(struct Vue *v, int peut_reculer, int peut_avancer, int en_cours);
 void vue_adresse_clic(struct Vue *v, WORD x);
@@ -242,6 +262,18 @@ void vue_cadre(struct Vue *v);                       /* la bande du haut redessi
 void vue_progres(struct Vue *v, LONG fait, LONG total);
 /* Fait défiler pour que la ligne i soit visible ; rend 1 si la zone a été redessinée. */
 int vue_amener(struct Vue *v, const struct Page *p, unsigned long i);
+/* Montre le mot de v->trouve, à l'écran s'il n'y est pas ; redessine la page dans tous les cas. */
+void vue_amener_trouve(struct Vue *v, const struct Page *p);
+/* La place du texte de la page sous ce point de la fenêtre ; 0 hors de la page ou sans texte. */
+int vue_ancre(const struct Vue *v, const struct Page *p, WORD x, WORD y, struct Ancre *a);
+/* Choisit le texte d'une place à l'autre et le montre ; a NULL : plus rien de choisi. */
+void vue_choisir(struct Vue *v, const struct Page *p, const struct Ancre *a, const struct Ancre *b);
+/* Le champ où l'on tape, dans la barre ou dans la page. Ce qui y est choisi, sinon tout son texte : sa longueur, 0 sans
+   champ ou pour un mot de passe ; et ce texte à la place de ce qui est choisi, 0 sans champ. */
+int vue_saisie_copier(const struct Vue *v, const struct Page *p, char *sortie, int taille);
+int vue_saisie_coller(struct Vue *v, const struct Page *p, const char *t);
+int vue_saisie_choisie(const struct Vue *v);
+int vue_saisie_ouverte(const struct Vue *v);
 /* S160 : le même pour un lien d'une page du moteur d'Horizon. */
 int vue_amener_lien(struct Vue *v, const struct Page *p, unsigned lien);
 #endif

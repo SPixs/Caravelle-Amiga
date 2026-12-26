@@ -24,6 +24,7 @@ int horizon_surface(void);
 const UiHorizonSurface *horizon_pixels(void);
 /* La zone de contenu entre la rangée d'outils et la bande d'état, et les deux rails qu'Horizon y réserve. */
 UiScrollLayout horizon_disposition(void);
+void horizon_onglets(int hauteur);              /* la rangée d'onglets, prise sur la zone de contenu ; 0 sans */
 int horizon_bande(void);                        /* la hauteur de la bande d'état */
 void horizon_barre_regler(UiScroll *s, Rect r, int horizontale, int position, int visible, int total, int pas);
 void horizon_presenter(Rect r);
@@ -39,6 +40,7 @@ void horizon_etat(const char *texte, int https, LONG fait, LONG total, int phase
 /* Les barres : le modèle UiScroll de Rivage UI 0.98.3, dessiné par Horizon (force : tout repeindre). */
 void horizon_barre(UiScroll *s, int force);
 void horizon_remplir(Rect r, ULONG rvb);
+void horizon_lettre(const char *t, int x, int milieu, int limite, ULONG rvb);   /* une ligne de texte du cadre, centrée en hauteur sur milieu */
 /* Une police de graphics.library vue par le peintre (core/peinture.h). */
 void horizon_police(struct PoliceDessin *d, const struct TextFont *f);
 #endif

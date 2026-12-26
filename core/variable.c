@@ -48,36 +48,41 @@ static long part(long a, long b, long c)                 /* a × b / c, arrondi 
     return (long)((p + (p < 0 ? -(c / 2) : c / 2)) / c);
 }
 
-/* Les axes : tous à leur défaut, sauf la graisse. Rend 0 si rien ne change. */
-static int regler(struct Var *v, int poids)
+/* Les axes : tous à leur défaut, sauf la graisse, et la taille optique (« opsz ») si corps la dit. Rend 0 si rien ne change. */
+static int regler(struct Var *v, int poids, int corps)
 {
     struct Place p = table(&v->f, "fvar"), a = table(&v->f, "avar");
     unsigned long o;
-    int k, pas, graisse = -1;
+    int k, pas, change = 0;
     if (p.n < 16) return 0;
     v->axes = (int)u16(&v->f, p.o + 8);
     pas = (int)u16(&v->f, p.o + 10);
     if (v->axes < 1 || v->axes > AXES || pas < 20) return 0;
     for (k = 0; k < v->axes; k++) {
         long mini, defaut, maxi, w;
+        int optique;
         o = p.o + u16(&v->f, p.o + 4) + (unsigned long)pas * (unsigned)k;
         v->coord[k] = 0;
-        if (o + 20 > v->f.n || !nom_est(v->f.d + o, "wght")) continue;
+        if (o + 20 > v->f.n) continue;
+        optique = corps > 0 && nom_est(v->f.d + o, "opsz");
+        if (!optique && !nom_est(v->f.d + o, "wght")) continue;
         mini = (long)u16(&v->f, o + 4);
         defaut = (long)u16(&v->f, o + 8);
         maxi = (long)u16(&v->f, o + 12);
-        w = poids < mini ? mini : poids > maxi ? maxi : poids;
+        w = optique ? corps : poids;
+        if (mini > defaut || defaut > maxi) continue;    /* abîmée */
+        w = w < mini ? mini : w > maxi ? maxi : w;
         if (w < defaut) v->coord[k] = -(((defaut - w) * 65536 + (defaut - mini) / 2) / (defaut - mini));
         else if (w > defaut) v->coord[k] = ((w - defaut) * 65536 + (maxi - defaut) / 2) / (maxi - defaut);
-        graisse = k;
+        change |= v->coord[k] != 0;
     }
-    if (graisse < 0 || !v->coord[graisse]) return 0;
+    if (!change) return 0;
     if (a.n > 8 && (int)u16(&v->f, a.o + 6) == v->axes) {   /* avar : la courbe de chaque axe */
         o = a.o + 8;
         for (k = 0; k < v->axes; k++) {
             int nb = (int)u16(&v->f, o), i;
             o += 2;
-            if (k == graisse) {
+            if (v->coord[k]) {
                 long c = v->coord[k];
                 for (i = 1; i < nb; i++) {
                     long x0 = 4L * s16(&v->f, o + 4UL * (unsigned)(i - 1)), y0 = 4L * s16(&v->f, o + 4UL * (unsigned)(i - 1) + 2), x1 = 4L * s16(&v->f, o + 4UL * (unsigned)i), y1 = 4L * s16(&v->f, o + 4UL * (unsigned)i + 2);
@@ -92,7 +97,7 @@ static int regler(struct Var *v, int poids)
     return 1;
 }
 
-static int lire(struct Var *v, const unsigned char *d, unsigned long n, int poids)
+static int lire(struct Var *v, const unsigned char *d, unsigned long n, int poids, int corps)
 {
     v->f.d = d;
     v->f.n = n;
@@ -114,7 +119,7 @@ static int lire(struct Var *v, const unsigned char *d, unsigned long n, int poid
     if ((int)u16(&v->f, v->maxp.o + 28) > v->points) v->points = (int)u16(&v->f, v->maxp.o + 28);
     v->points += 4;
     if (!v->nb || !v->nb_hm || v->nb_hm > v->nb || v->points > 4000 || (int)u16(&v->f, v->gvar.o + 12) != v->nb) return 0;
-    return regler(v, poids) && (int)u16(&v->f, v->gvar.o + 4) == v->axes;
+    return regler(v, poids, corps) && (int)u16(&v->f, v->gvar.o + 4) == v->axes;
 }
 
 static unsigned long glyphe(const struct Var *v, int g, unsigned long *fin)   /* ses octets ; 0 : vide */
@@ -200,13 +205,47 @@ static void suivre(const long *c, long *v, const unsigned char *touche, int d, i
     entre(c, v, avant, premier, d, premier - 1);
 }
 
+/* L'écart numéro dedans du groupe dehors, dans ce magasin (ItemVariationStore), là où l'on fige ; 0 s'il n'y est pas. */
+static int ecart_de(const struct Var *v, unsigned long magasin, unsigned long limite, unsigned dehors, unsigned dedans, long *r)
+{
+    const struct Fichier *f = &v->f;
+    unsigned long regions, d, o;
+    unsigned nb, mots, longs, k;
+    long somme = 0;
+    if (dehors >= u16(f, magasin + 6)) return 0;
+    regions = magasin + u32(f, magasin + 2);
+    d = magasin + u32(f, magasin + 8 + 4UL * dehors);
+    nb = u16(f, d + 4);
+    mots = u16(f, d + 2);
+    longs = mots >> 15;
+    mots &= 0x7FFF;
+    if (dedans >= u16(f, d) || mots > nb || (int)u16(f, regions) != v->axes) return 0;
+    o = d + 6 + 2UL * nb + (unsigned long)dedans * (nb + mots) * (longs ? 2 : 1);
+    if (o >= limite) return 0;
+    for (k = 0; k < nb; k++) {
+        unsigned long z = regions + 4 + 6UL * (unsigned)v->axes * u16(f, d + 6 + 2UL * k);
+        long e, p = 65536;
+        int a;
+        if (longs) e = k < mots ? (long)(int)u32(f, o) : (long)s16(f, o), o += k < mots ? 4 : 2;
+        else e = k < mots ? (long)s16(f, o) : (long)(signed char)u8(f, o), o += k < mots ? 2 : 1;
+        for (a = 0; a < v->axes && p; a++) {
+            long de = 4L * s16(f, z + 6UL * (unsigned)a), pic = 4L * s16(f, z + 6UL * (unsigned)a + 2), fin = 4L * s16(f, z + 6UL * (unsigned)a + 4), c = v->coord[a];
+            if (!pic || c == pic || de > pic || pic > fin || (de < 0 && fin > 0)) continue;
+            if (c <= de || c >= fin) p = 0;
+            else p = c < pic ? part(p, c - de, pic - de) : part(p, fin - c, fin - pic);
+        }
+        somme += e * p;
+    }
+    *r = (somme + 32768) >> 16;
+    return 1;
+}
+
 /* L'écart d'avance du glyphe g selon HVAR, en unités, arrondi comme FreeType ; 0 dans *r sans cette table (ceux de gvar en diffèrent parfois d'une unité). */
 static int avance_hvar(const struct Var *v, int g, long *r)
 {
     const struct Fichier *f = &v->f;
-    unsigned long h = v->hvar.o, m, magasin, regions, d, o;
-    unsigned dehors = 0, dedans = (unsigned)g, nb, mots, k, longs;
-    long somme = 0;
+    unsigned long h = v->hvar.o, m, magasin, o;
+    unsigned dehors = 0, dedans = (unsigned)g, k;
     if (v->hvar.n < 20) return 0;
     magasin = h + u32(f, h + 4);
     if (u32(f, h + 8)) {                                 /* où sont les écarts de chaque glyphe */
@@ -224,32 +263,7 @@ static int avance_hvar(const struct Var *v, int g, long *r)
         dehors = (unsigned)(e >> bits);
         dedans = (unsigned)(e & ((1UL << bits) - 1));
     }
-    if (dehors >= u16(f, magasin + 6)) return 0;
-    regions = magasin + u32(f, magasin + 2);
-    d = magasin + u32(f, magasin + 8 + 4UL * dehors);
-    nb = u16(f, d + 4);
-    mots = u16(f, d + 2);
-    longs = mots >> 15;
-    mots &= 0x7FFF;
-    if (dedans >= u16(f, d) || mots > nb || (int)u16(f, regions) != v->axes) return 0;
-    o = d + 6 + 2UL * nb + (unsigned long)dedans * (nb + mots) * (longs ? 2 : 1);
-    if (o >= h + v->hvar.n) return 0;
-    for (k = 0; k < nb; k++) {
-        unsigned long z = regions + 4 + 6UL * (unsigned)v->axes * u16(f, d + 6 + 2UL * k);
-        long e, p = 65536;
-        int a;
-        if (longs) e = k < mots ? (long)(int)u32(f, o) : (long)s16(f, o), o += k < mots ? 4 : 2;
-        else e = k < mots ? (long)s16(f, o) : (long)(signed char)u8(f, o), o += k < mots ? 2 : 1;
-        for (a = 0; a < v->axes && p; a++) {
-            long de = 4L * s16(f, z + 6UL * (unsigned)a), pic = 4L * s16(f, z + 6UL * (unsigned)a + 2), fin = 4L * s16(f, z + 6UL * (unsigned)a + 4), c = v->coord[a];
-            if (!pic || c == pic || de > pic || pic > fin || (de < 0 && fin > 0)) continue;
-            if (c <= de || c >= fin) p = 0;
-            else p = c < pic ? part(p, c - de, pic - de) : part(p, fin - c, fin - pic);
-        }
-        somme += e * p;
-    }
-    *r = (somme + 32768) >> 16;
-    return 1;
+    return ecart_de(v, magasin, h + v->hvar.n, dehors, dedans, r);
 }
 
 /* La part d'une variation ici, en 65 536es. */
@@ -339,16 +353,31 @@ static const char *const reprises[] = {"GPOS", "OS/2", "cmap", "glyf", "head", "
 unsigned long variable_travail(const unsigned char *d, unsigned long n)
 {
     struct Var v;
-    if (!lire(&v, d, n, 1000) && !lire(&v, d, n, 1)) return 0;
+    if (!lire(&v, d, n, 1000, 1000) && !lire(&v, d, n, 1, 1)) return 0;
     return (unsigned long)v.points * (6 * sizeof(long) + 2 + 2 * sizeof(short)) + 64;
 }
 
-unsigned long variable_taille(const unsigned char *d, unsigned long n, int poids)
+int variable_optique(const unsigned char *d, unsigned long n)
+{
+    struct Fichier f;
+    struct Place p;
+    int k;
+    f.d = d, f.n = n;
+    if (n < 12) return 0;
+    p = table(&f, "fvar");
+    for (k = 0; p.n >= 16 && k < (int)u16(&f, p.o + 8); k++) {
+        unsigned long o = p.o + u16(&f, p.o + 4) + (unsigned long)u16(&f, p.o + 10) * (unsigned)k;
+        if (o + 20 <= n && nom_est(d + o, "opsz")) return 1;
+    }
+    return 0;
+}
+
+unsigned long variable_taille(const unsigned char *d, unsigned long n, int poids, int corps)
 {
     struct Var v;
     unsigned long t = 12 + 16 * 10;
     int k, g;
-    if (!lire(&v, d, n, poids)) return 0;
+    if (!lire(&v, d, n, poids, corps)) return 0;
     for (k = 0; reprises[k]; k++) t += table(&v.f, reprises[k]).n + 4;
     t += 4UL * (unsigned)v.nb + 4 + 4UL * (unsigned)v.nb;   /* loca et hmtx, longues */
     for (g = 0; g < v.nb; g++) {
@@ -423,7 +452,60 @@ static void boite(unsigned char *glyf, const unsigned char *loca, int nb, int g,
     }
 }
 
-unsigned long variable_figer(const unsigned char *d, unsigned long n, int poids, unsigned char *s, unsigned long taille, void *travail)
+/* Les avances des paires de GPOS (crénage), à la place où l'on fige : dans s, sa copie. Une valeur que deux listes partagent n'est reprise qu'une fois : son
+   renvoi vers ses écarts, effacé dans la copie, le dit. */
+static unsigned mots_de(unsigned format) { unsigned n = 0; for (format &= 255; format; format >>= 1) n += format & 1; return n; }
+static void varier_valeur(const struct Var *v, unsigned char *s, unsigned long gpos, unsigned long magasin, unsigned long limite, unsigned long parent, unsigned long valeur, unsigned format)
+{
+    const unsigned long avance = valeur + 2UL * mots_de(format & 3), renvoi = valeur + 2UL * mots_de(format & 0x3F);
+    const unsigned d = u16(&v->f, renvoi);
+    long e;
+    if ((format & 0x44) != 0x44 || !d || renvoi + 2 > v->f.n || !(s[renvoi - gpos] | s[renvoi - gpos + 1]) || u16(&v->f, parent + d + 4) != 0x8000) return;
+    s[renvoi - gpos] = s[renvoi - gpos + 1] = 0;
+    if (ecart_de(v, magasin, limite, u16(&v->f, parent + d), u16(&v->f, parent + d + 2), &e)) e16(s + (avance - gpos), s16(&v->f, avance) + e);
+}
+static void varier_paires(const struct Var *v, unsigned char *s, struct Place g)
+{
+    const struct Fichier *f = &v->f;
+    const struct Place gdef = table(f, "GDEF");
+    unsigned long listes = g.o + u16(f, g.o + 8), magasin, fin = g.o + g.n;
+    unsigned i, k, a, b;
+    unsigned long pas_faits = 0;                         /* pas plus que n'en demande la table : une police abîmée en annonce bien plus */
+    if (g.n < 10 || gdef.n < 18 || u16(f, gdef.o + 2) < 3 || !(magasin = u32(f, gdef.o + 14)) || magasin >= gdef.n) return;
+    magasin += gdef.o;
+    for (i = 0; i < u16(f, listes) && pas_faits < g.n; i++) {
+        const unsigned long l = listes + u16(f, listes + 2 + 2UL * i);
+        const unsigned genre = u16(f, l);
+        for (k = 0; k < u16(f, l + 4) && l < fin && ++pas_faits < g.n; k++) {
+            unsigned long o = l + u16(f, l + 6 + 2UL * k), q;
+            unsigned f1, f2, pas;
+            if (genre > 2 && !(genre == 9 && u16(f, o + 2) <= 2)) break;
+            if (genre == 1 || (genre == 9 && u16(f, o + 2) == 1)) {   /* des glyphes seuls */
+                if (genre == 9) o += u32(f, o + 4);
+                f1 = u16(f, o + 4), pas = 2 * mots_de(f1);
+                if (u16(f, o) == 1) varier_valeur(v, s, g.o, magasin, gdef.o + gdef.n, o, o + 6, f1);
+                else for (a = 0; a < u16(f, o + 6) && o + 8 + (unsigned long)pas * (a + 1) <= fin && ++pas_faits < g.n; a++) varier_valeur(v, s, g.o, magasin, gdef.o + gdef.n, o, o + 8 + (unsigned long)pas * a, f1);
+                continue;
+            }
+            if (genre == 9) o += u32(f, o + 4);
+            f1 = u16(f, o + 4), f2 = u16(f, o + 6), pas = 2 * (mots_de(f1) + mots_de(f2));
+            if (u16(f, o) == 1) {
+                for (a = 0; a < u16(f, o + 8) && ++pas_faits < g.n; a++)
+                    for (q = o + u16(f, o + 10 + 2UL * a), b = 0; b < u16(f, q) && ++pas_faits < g.n; b++) {
+                        const unsigned long z = q + 4 + (unsigned long)(pas + 2) * b;
+                        if (z + pas > fin) break;
+                        varier_valeur(v, s, g.o, magasin, gdef.o + gdef.n, q, z, f1);
+                    }
+            } else if (u16(f, o) == 2) {
+                const unsigned long nb = (unsigned long)u16(f, o + 12) * u16(f, o + 14);
+                unsigned long n;
+                for (n = 0; n < nb && o + 16 + (n + 1) * pas <= fin && ++pas_faits < g.n; n++) varier_valeur(v, s, g.o, magasin, gdef.o + gdef.n, o, o + 16 + n * pas, f1);
+            }
+        }
+    }
+}
+
+unsigned long variable_figer(const unsigned char *d, unsigned long n, int poids, int corps, unsigned char *s, unsigned long taille, void *travail)
 {
     struct Var v;
     struct Points z;
@@ -432,7 +514,7 @@ unsigned long variable_figer(const unsigned char *d, unsigned long n, int poids,
     int k, g, nt = 0, passe;
     struct Place t[10];
     unsigned long ou[10];
-    if (!lire(&v, d, n, poids) || taille < variable_taille(d, n, poids)) return 0;
+    if (!lire(&v, d, n, poids, corps) || taille < variable_taille(d, n, poids, corps)) return 0;
     w = (unsigned long)v.points;
     z.x = (long *)q; z.y = z.x + w; z.vx = z.y + w; z.vy = z.vx + w; z.tx = z.vy + w; z.ty = z.tx + w;
     z.fins = (unsigned short *)(z.ty + w); z.numeros = z.fins + w;
@@ -452,6 +534,7 @@ unsigned long variable_figer(const unsigned char *d, unsigned long n, int poids,
         if (!t[k].n || k == 3) continue;
         ou[k] = place;
         if (k != 6 && k != 8) for (i = 0; i < t[k].n; i++) s[place + i] = v.f.d[t[k].o + i];
+        if (k == 0) varier_paires(&v, s + place, t[k]);
         place += (t[k].n + 3) & ~3UL;
     }
     ou[3] = place;

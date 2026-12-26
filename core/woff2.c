@@ -3,9 +3,9 @@
 #include "brotli.h"
 
 #define TABLES 40
-enum { T_CMAP, T_HEAD, T_HHEA, T_HMTX, T_MAXP, T_OS2 = 6, T_GLYF = 10, T_LOCA, T_KERN = 19, T_GPOS = 27, T_GSUB, T_AVAR = 39, T_FVAR = 47, T_GVAR, T_NOMMEE = 63, T_HVAR };
+enum { T_CMAP, T_HEAD, T_HHEA, T_HMTX, T_MAXP, T_OS2 = 6, T_GLYF = 10, T_LOCA, T_KERN = 19, T_GDEF = 26, T_GPOS, T_GSUB, T_AVAR = 39, T_FVAR = 47, T_GVAR, T_NOMMEE = 63, T_HVAR };
 static const struct { unsigned char table; char nom[5]; } gardees[] = {   /* dans l'ordre d'un répertoire TrueType */
-    {T_GPOS, "GPOS"}, {T_GSUB, "GSUB"}, {T_HVAR, "HVAR"}, {T_OS2, "OS/2"}, {T_AVAR, "avar"}, {T_CMAP, "cmap"}, {T_FVAR, "fvar"}, {T_GLYF, "glyf"}, {T_GVAR, "gvar"}, {T_HEAD, "head"}, {T_HHEA, "hhea"},
+    {T_GDEF, "GDEF"}, {T_GPOS, "GPOS"}, {T_GSUB, "GSUB"}, {T_HVAR, "HVAR"}, {T_OS2, "OS/2"}, {T_AVAR, "avar"}, {T_CMAP, "cmap"}, {T_FVAR, "fvar"}, {T_GLYF, "glyf"}, {T_GVAR, "gvar"}, {T_HEAD, "head"}, {T_HHEA, "hhea"},
     {T_HMTX, "hmtx"}, {T_KERN, "kern"}, {T_LOCA, "loca"}, {T_MAXP, "maxp"}
 };
 #define GARDEES ((int)(sizeof(gardees) / sizeof(gardees[0])))

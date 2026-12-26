@@ -42,11 +42,13 @@ struct Telecharge {
     UBYTE compile, gardable;         /* un script : octets, c'est lui compilé ; son site permet de le garder */
     UBYTE a_deposer, depose;         /* S178 : à écrire sur le disque ; un chargeur l'écrit */
     UBYTE perime;                    /* « recharger » l'a écarté, alors qu'on le lisait encore */
+    UBYTE manque;                    /* combien de fois la mémoire a manqué pour lui */
     UBYTE prete;                     /* le programme des scripts lit ce texte-là, sans copie (S177) */
     int visite;                      /* celle où il est venu */
     ULONG jusque;                    /* heure Unix où il faudra le redemander (S178) ; 0 : le site n'en dit rien */
     WORD statut;
-    char type[64];
+    char type[128];
+    struct Envoi *envoi;             /* des données : ce que le script envoie avec, jusqu'au départ ; NULL sans */
     char *finale;                    /* son adresse après une redirection (AllocVec), NULL sans */
 };
 enum { TEXTE_FEUILLE = 1, TEXTE_SCRIPT, TEXTE_DONNEES };
@@ -77,8 +79,9 @@ struct Ressources {
     const struct Url *page;
     int prete;                       /* elle a une adresse */
     struct Telecharge *fichiers;
-    ULONG octets, plafond, horloge;
+    ULONG octets, plafond, horloge, manques;
     ULONG large_images, large_fichiers;   /* serré : les quotas d'avant, 0 sinon */
+    UBYTE juste;                     /* serré au plus juste : 1, seulement ce qui se voit ; 2, rien, tant que les scripts tournent */
     int recharger;                   /* écrit par l'appelant : la prochaine page redemande tout */
     struct Renvoi *renvois[256];
     struct Reserve reserve;          /* les renvois */
@@ -118,7 +121,7 @@ void res_besoin_lacher(struct Ressources *r);
 /* Un script que la page va lire (son adresse telle qu'écrite, l lettres) : après ce qui est à l'écran, avant le reste. */
 void res_prevoir(struct Ressources *r, const char *src, int l);
 /* Les scripts d'une page manquent de mémoire : fichiers et images décodées réduits, jusqu'à la page suivante ; ce que cela peut rendre. */
-void res_serrer(struct Ressources *r);
+void res_serrer(struct Ressources *r, int fort);
 ULONG res_serrable(const struct Ressources *r);
 void res_alleger(struct Ressources *r, ULONG octets);   /* ne garder que ces octets de fichiers, au plus ; les plus anciens s'en vont */
 /* Un message du port : RES_PAS_A_MOI, ou ce qu'il apporte ; *numero : l'image prête ; *c : le chargeur, pour ses cookies. */
@@ -137,6 +140,7 @@ int res_tailles_attendues(const struct Ressources *r, LONG y1);   /* au-dessus d
 int res_ecran_attend(const struct Ressources *r);
 /* La taille d'une image, pour le moteur (ctx : le Ressources). */
 int res_taille(void *ctx, const char *src, int *l, int *h);
+int site_parent(const char *a, const char *b);          /* deux hôtes du même site */
 void res_arreter(struct Ressources *r);              /* Échap : ce qui est en route est abandonné */
 void res_fermer(struct Ressources *r);               /* attend les chargeurs, rend tout */
 #endif

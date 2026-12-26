@@ -141,7 +141,8 @@ enum { VALIGNE_ABSENT, VALIGNE_HAUT, VALIGNE_MILIEU, VALIGNE_BAS };
 enum { ALIGNE_ABSENT, ALIGNE_GAUCHE, ALIGNE_CENTRE, ALIGNE_DROITE };
 
 /* Les genres de <input type> (S38). */
-enum { TYPE_ABSENT, TYPE_TEXTE, TYPE_MOTDEPASSE, TYPE_CACHE, TYPE_AUTRE, TYPE_BOUTON,   /* RF46 : submit, button, reset */
+enum { TYPE_ABSENT, TYPE_TEXTE, TYPE_MOTDEPASSE, TYPE_CACHE, TYPE_AUTRE, TYPE_BOUTON,   /* RF46 : submit */
+       TYPE_INERTE,                                                     /* button, reset : montrés seulement */
        TYPE_CHOIX };                                                    /* RF47 : un menu déroulant, fait par la page */
 
 typedef void (*RecepteurJeton)(void *ctx, const struct Jeton *jeton);

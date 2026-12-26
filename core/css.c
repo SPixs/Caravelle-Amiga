@@ -1811,6 +1811,8 @@ static long longueur(const char *t, int n)
 }
 
 /* Une condition entre parenthèses (sans elles). */
+static int condition(const char *t, int n, int largeur);
+int css_condition(const char *t, int n, int largeur) { return condition(t, n, largeur); }
 static int condition(const char *t, int n, int largeur)
 {
     const char *v;
@@ -1822,6 +1824,12 @@ static int condition(const char *t, int n, int largeur)
             const char *a = t, *b;
             int na = i, nb, egal = i + 1 < n && t[i + 1] == '=';
             char op = t[i];
+            int k;
+            for (k = i + 1 + egal; k < n && t[k] != op; k++) {}
+            if (k < n) {                                 /* 300px <= width < 500px : deux fois une */
+                int s = i + 1 + egal;
+                return condition(t, k, largeur) && condition(t + s, n - s, largeur);
+            }
             b = t + i + 1 + egal;
             nb = n - i - 1 - egal;
             rogner(&a, &na);

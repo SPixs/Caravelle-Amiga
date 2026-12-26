@@ -8,9 +8,10 @@
 #include <exec/ports.h>
 #include <exec/tasks.h>
 
-#define LIAISON_VERSION 7            /* un programme d'une autre version ne répond pas : rendu -2 */
+#define LIAISON_VERSION 9            /* un programme d'une autre version ne répond pas : rendu -2 */
 #define LIAISON_ADRESSE 4300
-enum { ORDRE_PAGE = 1, ORDRE_CLIC, ORDRE_VALEUR, ORDRE_ENTREE, ORDRE_TAILLE, ORDRE_OUBLIER, ORDRE_FIN };
+struct MorceauJs { struct MorceauJs *suivant; ULONG n; UBYTE t[4]; };   /* n octets */
+enum { ORDRE_PAGE = 1, ORDRE_CLIC, ORDRE_VALEUR, ORDRE_ENTREE, ORDRE_TAILLE, ORDRE_DEFILER, ORDRE_OUBLIER, ORDRE_FIN };
 struct OrdreJs {
     struct Message msg;
     UWORD genre;
@@ -23,12 +24,12 @@ struct OrdreJs {
     WORD largeur, hauteur;
     ULONG memoire, patience, total;  /* en octets ; en ms de calcul, d'un seul tenant et pour l'ordre */
     WORD mesures;
-    /* les autres ; ORDRE_TAILLE : largeur << 16 | hauteur */
+    /* les autres ; ORDRE_TAILLE : largeur << 16 | hauteur ; ORDRE_DEFILER : le haut de la fenêtre dans la page */
     LONG numero;
     char valeur[256];
     /* le retour : 1 la page change (sortie : la page, en UTF-8), 0 non, -1 arrêté ou sans mémoire, -2 pas de programme */
     LONG rendu;
-    UBYTE *sortie;
+    struct MorceauJs *sortie;       /* par morceaux ; chacun à rendre par FreeVec */
     ULONG sortie_n;
     ULONG lettres;                   /* celles que la nouvelle page montre */
     ULONG texte;                     /* et celles qu'elle contient, cachées ou non */
@@ -43,13 +44,18 @@ struct BesoinJs {
     UWORD genre;
     const char *adresse;             /* absolue ; BESOIN_TAILLE : telle qu'écrite dans la page ; BESOIN_PREVOIR : une par ligne */
     LONG statut;                     /* le code HTTP, 0 si rien n'est venu */
-    char type[96];
+    char type[128];
     char finale[LIAISON_ADRESSE];    /* après une redirection */
     UBYTE *octets;
     ULONG n;
     /* BESOIN_SCRIPT : compile, à la demande, veut dire « compilé, si tu l'as » ; au retour, il l'est. BESOIN_COMPILE : octets, un script de cette
        adresse une fois compilé, passe à Caravelle ; NULL : celui qu'elle a rendu ne vaut rien. */
     WORD compile;
+    /* BESOIN_DONNEES : ce qu'un script envoie avec sa demande, copié par Caravelle avant d'attendre. poste : par POST. */
+    WORD poste;
+    const UBYTE *corps;
+    ULONG corps_n;
+    const char *champs;              /* des lignes « Nom: valeur\r\n » ; NULL sans */
     WORD prete;                      /* octets reste à Caravelle, bon jusqu'à ORDRE_OUBLIER */
     int l, h, r;                     /* BESOIN_TAILLE : res_taille */
 };

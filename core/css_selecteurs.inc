@@ -11,11 +11,12 @@ struct Test {
     const struct Selecteur *liste;
 };
 struct Compose { unsigned char debut, nb; char combi; }; /* combi : avec celui de gauche */
+#define SELECTEUR_FILTRES 4
 struct Selecteur {
     const struct Selecteur *suivant;
     const struct Test *t;
     const struct Compose *c;
-    unsigned poids, filtres[4];
+    unsigned poids, filtres[SELECTEUR_FILTRES];
     unsigned char nb_c, pseudo, nb_f, jamais;            /* pseudo : 1 ::before, 2 ::after, 3 un autre */
 };
 
@@ -23,6 +24,35 @@ static void nommer(struct Cascade *c, unsigned e, int attribut)
 {
     e = (e ^ e >> 11 ^ e >> 22) + (attribut ? 977U : 0U);
     c->noms[e >> 5 & 63] |= 1U << (e & 31);
+}
+
+/* Une règle dont un élément change l'effet sur d'autres que lui et ce qu'il contient : cet élément est le k-ième du sélecteur s ; x, ce que doit porter
+   celui de ses ancêtres dont le style change alors (« x:has(s) »), NULL pour ses frères (« .a .t + .b »). */
+struct Engage { const struct Engage *suivant; const struct Selecteur *s; const struct Test *x; unsigned char k, nb_x, op; };
+static void nommer_autres(struct Cascade *c, const struct Test *x, int nb, int partout)   /* d'abord un filtre ; d'un attribut comparé, le mot qu'il lui faut contenir */
+{
+    const struct Selecteur *s;
+    int k;
+    for (k = 0; k < nb; k++) {
+        if (x[k].genre == T_ATTR && x[k].op && x[k].n > 0 && c->nb_mots < CASCADE_MOTS) {
+            struct MotAttribut *m = &c->mots[c->nb_mots++];
+            m->nom = x[k].nom, m->partout = partout, m->t = x[k].val, m->n = x[k].n;
+        } else if (x[k].genre == T_CLASSE || x[k].genre == T_ATTR || x[k].genre == T_ID) {
+            unsigned e = x[k].nom;
+            e = (e ^ e >> 11 ^ e >> 22) + (x[k].genre == T_ATTR ? 977U : x[k].genre == T_ID ? 1961U : 0U);
+            c->autres[partout][e >> 5 & 63] |= 1U << (e & 31);
+        }
+        for (s = x[k].genre == T_NON || x[k].genre == T_EST ? x[k].liste : 0; s; s = s->suivant) nommer_autres(c, s->t, s->c[s->nb_c - 1].debut + s->c[s->nb_c - 1].nb, partout);
+    }
+}
+static void engager(struct Cascade *c, const struct Selecteur *s, int k, const struct Test *x, int nb_x, int op)
+{
+    struct Engage *e = (struct Engage *)prendre(c, sizeof(*e));
+    if (!e) return;
+    nommer_autres(c, s->t + s->c[k].debut, s->c[k].nb, x != 0);
+    e->s = s, e->k = (unsigned char)k, e->x = x, e->nb_x = (unsigned char)nb_x, e->op = (unsigned char)op;
+    e->suivant = c->engages;
+    c->engages = e;
 }
 
 static struct Selecteur *lire_selecteurs(struct Cascade *c, const char *t, int n, int indulgent);
@@ -149,8 +179,30 @@ static int pseudo_classe(struct Cascade *c, const char *t, int n, int *i, struct
     return k > 0;
 }
 
+/* « :is(…) » ou « :where(…) » d'un seul sélecteur : lui. */
+static const struct Selecteur *seule(const struct Test *x) { return x->genre == T_EST && x->liste && !x->liste->suivant ? x->liste : 0; }
+static void filtre_noter(struct Selecteur *s, unsigned nom)
+{
+    int k;
+    for (k = 0; k < s->nb_f && s->filtres[k] != nom; k++) {}
+    if (k == s->nb_f && k < SELECTEUR_FILTRES) s->filtres[s->nb_f++] = nom;
+}
+static void filtre_compose(struct Selecteur *s, const struct Test *x, int nb)   /* un ancêtre doit passer ces tests */
+{
+    const struct Selecteur *q;
+    int k;
+    for (; nb-- > 0; x++) {
+        if (x->genre == T_CLASSE || x->genre == T_ID || x->genre == T_BALISE) filtre_noter(s, x->nom);
+        else if ((q = seule(x)) != 0) {
+            filtre_compose(s, q->t + q->c[q->nb_c - 1].debut, q->c[q->nb_c - 1].nb);
+            for (k = 0; k < q->nb_f; k++) filtre_noter(s, q->filtres[k]);
+        }
+    }
+}
+
 static struct Selecteur *lire_selecteur(struct Cascade *c, const char *t, int n)
 {
+    const struct Selecteur *q;
     struct Test tests[48];
     struct Compose comp[20];
     int nt = 0, nc = 0, i = 0, k;
@@ -263,12 +315,19 @@ static struct Selecteur *lire_selecteur(struct Cascade *c, const char *t, int n)
     s->pseudo = pseudo;
     s->nb_f = s->jamais = 0;
     for (k = 0; k < nt; k++) if (tests[k].genre == T_JAMAIS) s->jamais = 1;
+    for (k = 0; k < comp[nc - 1].nb; k++) if ((q = seule(&tests[comp[nc - 1].debut + k])) != 0) for (i = 0; i < q->nb_f; i++) filtre_noter(s, q->filtres[i]);
+    for (i = 0; i < nc; i++)                             /* « x:has(a b) » : x change si l'un de ceux que nomme la liste change */
+        for (k = pc[i].debut; k < pc[i].debut + pc[i].nb; k++)
+            for (q = pt[k].genre == T_A ? pt[k].liste : 0; q; q = q->suivant) {
+                int j;
+                for (j = 0; j < q->nb_c; j++) engager(c, q, j, pt + pc[i].debut, pc[i].nb, pt[k].op);
+            }
     for (i = nc - 1; i > 0; i--) {                       /* ce qu'un ancêtre doit porter */
-        if (comp[i].combi == '+' || comp[i].combi == '~') continue;
-        for (k = 0; k < comp[i - 1].nb && s->nb_f < 4; k++) {
-            const struct Test *x = &tests[comp[i - 1].debut + k];
-            if (x->genre == T_CLASSE || x->genre == T_ID || x->genre == T_BALISE) s->filtres[s->nb_f++] = x->nom;
+        if (comp[i].combi == '+' || comp[i].combi == '~') {
+            engager(c, s, i - 1, 0, 0, comp[i].combi);
+            continue;
         }
+        filtre_compose(s, &tests[comp[i - 1].debut], comp[i - 1].nb);
     }
     return s;
 }

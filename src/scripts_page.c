@@ -142,7 +142,11 @@ void scripts_ordre(struct ScriptsPage *s, int genre, LONG numero, const char *va
 static void vider(struct ScriptsPage *s)                 /* ce que l'ordre fini tenait */
 {
     struct OrdreJs *o = &s->js.ordre;
-    if (o->sortie) FreeVec(o->sortie);
+    while (o->sortie) {
+        struct MorceauJs *m = o->sortie;
+        o->sortie = m->suivant;
+        FreeVec(m);
+    }
     if (o->aller) FreeVec(o->aller);
     if (s->tenue && s->js.ordre.html) FreeVec(s->tenue);   /* Caravelle.js l'a rendu, sinon (lu, js/amiga.c) */
     o->sortie = NULL;

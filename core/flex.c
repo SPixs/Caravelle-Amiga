@@ -119,7 +119,7 @@ static struct Enfant *ranger(struct Disposition *d, struct Boite *b, int *nb)
 void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *hauteur)
 {
     const struct Style *s = b->s;
-    int colonne = s->sens >= 2, inverse = s->sens & 1, nb, i, j, x0 = b->b[3] + b->r[3], y0 = b->b[0] + b->r[0];
+    int colonne = s->sens >= 2, inverse = (s->sens & 1) ^ (s->sens < 2 && s->de_droite), nb, i, j, x0 = b->b[3] + b->r[3], y0 = b->b[0] + b->r[0];
     int place = colonne ? ch : cl, ecart = colonne ? lg(s->ecart_r, ch > 0 ? ch : 0) : lg(s->ecart_c, cl), ecart_l = colonne ? lg(s->ecart_c, cl) : lg(s->ecart_r, ch > 0 ? ch : 0);
     int nl = 0, debut[256], fins[256], haut_l[256], total = 0, plus_long = 0, base_ligne[256];
     int ph = b->hauteur_auto ? -1 : ch;                  /* la base des pour-cent */
@@ -190,7 +190,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                 espace(&e, cl, ph, large, -1);
                 placer_boite(d, k, &e);
                 naturel = k->genre == G_REMPLACE || k->genre == G_TABLE ? k->h : k->contenu_h + cadre_h(k);
-                if (v < 0) v = k->genre == G_REMPLACE || k->genre == G_TABLE ? k->h : naturel;
+                if (v < 0) v = k->genre == G_REMPLACE || k->genre == G_TABLE ? k->h : q->ratio_l > 0 && q->ratio_h > 0 ? (int)((long long)(large - cadre_l(k)) * q->ratio_h / q->ratio_l) + cadre_h(k) : naturel;
                 if (f->mini < 0 && !q->deborde_y) {
                     f->mini = spec >= 0 ? min2(naturel, spec) : naturel;
                     if (f->maxi >= 0) f->mini = min2(f->mini, f->maxi);
@@ -271,8 +271,8 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                 int large = haut_l[j], dec, avant = 0, apres = 0, c0 = colonne ? 3 : 0, c1 = colonne ? 1 : 2, etire;
                 k = g->b;
                 if (autos && libre2 > 0) {
-                    if (auto_marge(k, colonne ? 0 : 3)) avant = libre2 / autos;
-                    if (auto_marge(k, colonne ? 2 : 1)) apres = libre2 / autos;
+                    if (auto_marge(k, colonne ? inverse ? 2 : 0 : inverse ? 1 : 3)) avant = libre2 / autos;
+                    if (auto_marge(k, colonne ? inverse ? 0 : 2 : inverse ? 3 : 1)) apres = libre2 / autos;
                 }
                 p += avant;
                 etire = g->aligne == A_ETIRE && !auto_marge(k, c0) && !auto_marge(k, c1);
@@ -297,7 +297,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                     int m = inverse ? place - p - g->taille - g->mm : p;
                     if (colonne) {
                         k->y = y0 + m + k->m[0];
-                        k->x = x0 + pos + dec + k->m[3];
+                        k->x = x0 + (s->de_droite ? cl - pos - (auto_marge(k, 1) || auto_marge(k, 3) ? large - dec : dec + g->croise + g->mc) : pos + dec) + k->m[3];
                     } else {
                         k->x = x0 + m + k->m[3];
                         k->y = y0 + pos + dec + k->m[0];

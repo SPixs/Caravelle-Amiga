@@ -9,7 +9,7 @@ const ici = dirname(fileURLToPath(import.meta.url)), attendre = (ms) => new Prom
 const profil = mkdtempSync(join(tmpdir(), "horizon-")), env = { ...process.env };
 delete env.DISPLAY;
 delete env.WAYLAND_DISPLAY;
-const chrome = spawn("google-chrome", ["--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--remote-debugging-port=0", `--user-data-dir=${profil}`, "about:blank"], { env, stdio: "ignore" });
+const chrome = spawn("google-chrome", ["--headless=new", "--disable-gpu", "--no-first-run", "--password-store=basic", "--hide-scrollbars", "--remote-debugging-port=0", `--user-data-dir=${profil}`, "about:blank"], { env, stdio: "ignore" });
 for (let i = 0; i < 100 && !existsSync(join(profil, "DevToolsActivePort")); i++) await attendre(100);
 const port = readFileSync(join(profil, "DevToolsActivePort"), "utf8").split("\n")[0];
 const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page"), ws = new WebSocket(page.webSocketDebuggerUrl);

@@ -310,6 +310,7 @@ long css_couleur(const char *t, int n);                 /* une couleur seule (RF
 const struct CssPolice *css_police(const struct Css *c, unsigned long famille, int grasse);
 /* Une requête @media (sans « @media ») vaut-elle pour une fenêtre de largeur pixels ? */
 int css_media(const char *texte, int n, int largeur);
+int css_condition(const char *texte, int n, int largeur);   /* une seule, sans ses parenthèses : « min-width: 400px », « 300px <= width < 500px » */
 /* L'empreinte d'un identifiant ou d'une classe (jamais 0). */
 unsigned long css_empreinte(const char *t, int n);
 /* RF1 : un attribut de ce nom (empreinte du nom en minuscules) est-il regardé par une règle ? */

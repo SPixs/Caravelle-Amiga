@@ -8,6 +8,13 @@
 #ifndef NOM
 #define NOM(n) __##n
 #endif
+/* Sur 68020, les additions et les produits ordinaires ont un chemin en assembleur (à la fin) ; le C garde les cas à part, sous un autre nom. */
+#if defined(__mc68020__) && !defined(SANS_ASSEMBLEUR)
+#define ASSEMBLEUR
+#define LENT(n) lent_##n
+#else
+#define LENT(n) NOM(n)
+#endif
 typedef union { double d; uint64_t u; } Mot;
 #define HAUT(v) ((uint32_t)((v) >> 32))
 #define BAS(v) ((uint32_t)(v))
@@ -17,9 +24,9 @@ typedef union { double d; uint64_t u; } Mot;
 #define PAS_UN 0x7FF80000UL
 #define CACHE 0x00100000UL
 
-double NOM(adddf3)(double a, double b);
-double NOM(subdf3)(double a, double b);
-double NOM(muldf3)(double a, double b);
+double LENT(adddf3)(double a, double b);
+double LENT(subdf3)(double a, double b);
+double LENT(muldf3)(double a, double b);
 double NOM(divdf3)(double a, double b);
 
 static inline double rendre(uint32_t h, uint32_t l)
@@ -148,7 +155,7 @@ static double sommer(uint32_t ha, uint32_t la, uint32_t hb, uint32_t lb)
     return assembler(s, ea, ma, la);
 }
 
-double NOM(adddf3)(double a, double b)
+double LENT(adddf3)(double a, double b)
 {
     Mot x, y;
     x.d = a;
@@ -156,7 +163,7 @@ double NOM(adddf3)(double a, double b)
     return sommer(HAUT(x.u), BAS(x.u), HAUT(y.u), BAS(y.u));
 }
 
-double NOM(subdf3)(double a, double b)
+double LENT(subdf3)(double a, double b)
 {
     Mot x, y;
     x.d = a;
@@ -194,7 +201,7 @@ static int cas(uint32_t ha, uint32_t la, uint32_t hb, uint32_t lb, int quotient,
     return 1;
 }
 
-double NOM(muldf3)(double a, double b)
+double LENT(muldf3)(double a, double b)
 {
     Mot x, y;
     uint32_t ha, la, hb, lb, s;
@@ -387,4 +394,54 @@ double log2(double x)                                    /* juste pour les puiss
     double m = frexp(x, &e);
     return m == 0.5 ? (double)(e - 1) : log(x) * 1.4426950408889633870;
 }
+#endif
+
+/* --- l'ordinaire, en assembleur --- */
+
+#ifdef ASSEMBLEUR
+/* a en d0:d1, b en d2:d3, les exposants en 4 à 14 de d4 et d5 (un quart de mot de marge) ; la mantisse calée à gauche, bit de tête en 31, laisse onze bits
+ * de reste, le dernier disant s'il reste encore quelque chose. a0 : le signe du résultat. Zéro, minuscule, infini, NaN, ou un résultat hors des bornes :
+ * les arguments n'ont pas bougé, le C recommence. */
+__asm__(
+".text\n.even\n"
+".macro EXPOSANT de, a, sinon\n move.l \\de,\\a\n swap \\a\n and.w #0x7ff0,\\a\n jbeq \\sinon\n cmp.w #0x7ff0,\\a\n jbeq \\sinon\n.endm\n"
+".macro MANTISSE haut, bas, t\n move.l \\bas,\\t\n swap \\t\n lsr.w #5,\\t\n lsl.l #8,\\haut\n lsl.l #3,\\haut\n or.w \\t,\\haut\n bset #31,\\haut\n lsl.l #8,\\bas\n lsl.l #3,\\bas\n.endm\n"
+/* d0:d1 la mantisse, d4 l'exposant, a0 le signe : au plus près, le pair en cas d'égalité */
+".macro ARRONDIR sinon\n move.w %d1,%d7\n and.w #0x7ff,%d7\n jbeq 8f\n add.l #0x400,%d1\n jbcc 9f\n addq.l #1,%d0\n jbcc 9f\n add.w #16,%d4\n"
+"9: cmp.w #0x400,%d7\n jbne 8f\n and.w #0xf7ff,%d1\n"
+"8: tst.w %d4\n jble \\sinon\n cmp.w #0x7ff0,%d4\n jbcc \\sinon\n moveq #11,%d7\n lsr.l %d7,%d1\n ror.l %d7,%d0\n move.l %d0,%d2\n and.l #0xffe00000,%d2\n"
+" or.l %d2,%d1\n and.l #0x000fffff,%d0\n swap %d4\n clr.w %d4\n or.l %d4,%d0\n move.l %a0,%d2\n jbpl 7f\n bset #31,%d0\n7: movem.l (%sp)+,%d2-%d7\n rts\n.endm\n"
+
+".macro SOMME nom, lent, soustraire\n.even\n.globl \\nom\n\\nom:\n movem.l %d2-%d7,-(%sp)\n movem.l 28(%sp),%d0-%d3\n .if \\soustraire\n bchg #31,%d2\n .endif\n"
+" move.l %d0,%a0\n move.l %d0,%d6\n eor.l %d2,%d6\n EXPOSANT %d0,%d4,99f\n EXPOSANT %d2,%d5,99f\n MANTISSE %d0,%d1,%d7\n MANTISSE %d2,%d3,%d7\n"
+" move.w %d4,%d7\n sub.w %d5,%d7\n jbeq 4f\n jbcc 1f\n"
+/* b est le plus grand : il passe devant, et son signe avec lui */
+" exg %d0,%d2\n exg %d1,%d3\n move.w %d5,%d4\n neg.w %d7\n move.l %a0,%d5\n eor.l %d6,%d5\n move.l %d5,%a0\n"
+"1: lsr.w #4,%d7\n moveq #32,%d5\n cmp.w %d5,%d7\n jbcc 2f\n"
+/* l'autre à droite de 1 à 31 ; ce qui tombe marque le dernier bit */
+" move.l %d6,%a1\n sub.w %d7,%d5\n move.l %d3,%d6\n lsl.l %d5,%d6\n jbeq 3f\n bset %d7,%d3\n3: lsr.l %d7,%d3\n move.l %d2,%d6\n lsl.l %d5,%d6\n or.l %d6,%d3\n"
+" lsr.l %d7,%d2\n move.l %a1,%d6\n jbra 4f\n"
+"2: sub.w %d5,%d7\n cmp.w %d5,%d7\n jbcs 3f\n moveq #0,%d2\n moveq #1,%d3\n jbra 4f\n"   /* plus de 63 : il n'en reste qu'une trace */
+"3: move.l %d6,%a1\n sub.w %d7,%d5\n move.l %d2,%d6\n lsl.l %d5,%d6\n or.l %d3,%d6\n jbeq 3f\n bset %d7,%d2\n3: lsr.l %d7,%d2\n move.l %d2,%d3\n moveq #0,%d2\n move.l %a1,%d6\n"
+"4: tst.l %d6\n jbmi 5f\n add.l %d3,%d1\n addx.l %d2,%d0\n jbcc 6f\n roxr.l #1,%d0\n roxr.l #1,%d1\n jbcc 3f\n or.w #1,%d1\n3: add.w #16,%d4\n jbra 6f\n"
+"5: sub.l %d3,%d1\n subx.l %d2,%d0\n jbcc 3f\n neg.l %d1\n negx.l %d0\n move.l %a0,%d7\n bchg #31,%d7\n move.l %d7,%a0\n"
+"3: tst.l %d0\n jbmi 6f\n jbne 3f\n move.l %d1,%d0\n jbeq 98f\n moveq #0,%d1\n sub.w #512,%d4\n"
+"3: bfffo %d0{#0:#32},%d7\n lsl.l %d7,%d0\n moveq #32,%d5\n sub.w %d7,%d5\n move.l %d1,%d2\n lsr.l %d5,%d2\n or.l %d2,%d0\n lsl.l %d7,%d1\n lsl.w #4,%d7\n sub.w %d7,%d4\n"
+"6: ARRONDIR 99f\n"
+"98: movem.l (%sp)+,%d2-%d7\n rts\n"                    /* zéro : d0 et d1 le sont */
+"99: movem.l (%sp)+,%d2-%d7\n jbra \\lent\n.endm\n"
+
+" SOMME ___adddf3, _lent_adddf3, 0\n"
+" SOMME ___subdf3, _lent_subdf3, 1\n"
+
+".even\n.globl ___muldf3\n___muldf3:\n movem.l %d2-%d7,-(%sp)\n movem.l 28(%sp),%d0-%d3\n move.l %d0,%d6\n eor.l %d2,%d6\n move.l %d6,%a0\n"
+" EXPOSANT %d0,%d4,99f\n EXPOSANT %d2,%d5,99f\n lsr.w #4,%d4\n lsr.w #4,%d5\n add.w %d5,%d4\n sub.w #1022,%d4\n jble 99f\n cmp.w #2047,%d4\n jbcc 99f\n lsl.w #4,%d4\n move.l %d4,%a1\n"
+" MANTISSE %d0,%d1,%d7\n MANTISSE %d2,%d3,%d7\n"
+/* quatre produits ; le résultat en d2:d0:d4:d5 */
+" move.l %d1,%d5\n mulu.l %d3,%d4:%d5\n move.l %d0,%d7\n mulu.l %d3,%d6:%d7\n mulu.l %d2,%d3:%d1\n mulu.l %d2,%d2:%d0\n"
+" add.l %d7,%d4\n moveq #0,%d7\n addx.l %d7,%d6\n add.l %d1,%d4\n addx.l %d7,%d3\n add.l %d6,%d0\n addx.l %d7,%d2\n add.l %d3,%d0\n addx.l %d7,%d2\n"
+" move.l %a1,%d6\n tst.l %d2\n jbmi 1f\n add.l %d4,%d4\n addx.l %d0,%d0\n addx.l %d2,%d2\n sub.w #16,%d6\n"
+"1: or.l %d5,%d4\n jbeq 1f\n or.w #1,%d0\n1: move.l %d0,%d1\n move.l %d2,%d0\n move.w %d6,%d4\n"
+" ARRONDIR 99f\n"
+"99: movem.l (%sp)+,%d2-%d7\n jbra _lent_muldf3\n");
 #endif

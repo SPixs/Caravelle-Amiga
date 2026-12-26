@@ -34,6 +34,7 @@ static void parcourir(const struct Disposition *d, struct Releve *r, const struc
     if (prof > 400) return;
     x += b->x;
     y += b->y;
+    if (b->n && !b->n->boite && b->genre != G_RANGEE && b->remplace != R_ICONE) b->n->boite = (struct Boite *)b;   /* celle dont geometrie_ecrire dira les marges */
     if (b->n) joindre(r, b->n, x, y, x + b->l, y + b->h);
     if (b->n && !b->hors_flux && !b->s->flotte) {        /* un bloc dans un élément en ligne compte pour lui aussi */
         const struct Noeud *p = b->n->parent;
@@ -71,12 +72,12 @@ static void parcourir(const struct Disposition *d, struct Releve *r, const struc
     for (k = b->premiere; k; k = k->suivante) parcourir(d, r, k, x, y, prof + 1);
 }
 
-struct Ligne { char t[320]; int n; };
+struct Ligne { char t[520]; int n; };
 static void entier(struct Ligne *l, long v)
 {
     char c[12];
     int k = 0;
-    if (l->n > 300) return;
+    if (l->n > (int)sizeof(l->t) - 20) return;
     l->t[l->n++] = ' ';
     if (v < 0) l->t[l->n++] = '-', v = -v;
     do c[k++] = (char)('0' + v % 10); while ((v /= 10) != 0 && k < 11);
@@ -85,7 +86,7 @@ static void entier(struct Ligne *l, long v)
 static void longueur(struct Ligne *l, int v)             /* des 64es de pixel, au centième */
 {
     int s = v < 0, c = (int)(((long long)(s ? -v : v) * 100 + 32) / 64);
-    if (l->n > 296) return;
+    if (l->n > (int)sizeof(l->t) - 24) return;
     entier(l, s ? -(c / 100) : c / 100);
     if (s && c < 100 && c) l->t[l->n - 1] = '-', l->t[l->n++] = '0';
     if (c % 100) l->t[l->n++] = '.', l->t[l->n++] = (char)('0' + c % 100 / 10), l->t[l->n++] = (char)('0' + c % 10);
@@ -95,6 +96,32 @@ static void quatre(struct Ligne *l, const struct Lg *v, int base) { int k; for (
 static void maximum(struct Ligne *l, struct Lg v)        /* max-width, max-height : des pixels ; -1 : none ; en deçà de -1, des pour-cent */
 {
     longueur(l, LG_SPECIALE(v) ? -PX : v.pc ? -PX - (int)((long long)v.pc * 100 * PX / LG_UN) : v.px);
+}
+
+/* 1 : sa largeur vient de ce qu'elle contient. Hors du flux : 2, sa place en largeur est celle qu'elle aurait dans le flux ; 4, en hauteur ; 8, sa place
+   en hauteur dépend de celle de sa boîte de référence. */
+static int ajustee(const struct Boite *b)
+{
+    const struct Style *s = b->s;
+    const int dite = !LG_SPECIALE(s->l);
+    if (b->hors_flux) {
+        const int haut = !LG_SPECIALE(s->cote[0]), bas = !LG_SPECIALE(s->cote[2]);
+        return (LG_SPECIALE(s->cote[1]) && LG_SPECIALE(s->cote[3]) ? 2 : 0) + (!haut && !bas ? 4 : haut && !s->cote[0].pc && !bas ? 0 : 8);
+    }
+    if (b->parent && b->parent->genre == G_RANGEE) return 1;
+    if (b->parent && b->parent->genre == G_FLEX) return !dite && LG_SPECIALE(s->base) && b->parent->s->sens < 2;
+    if (s->flotte || b->niveau_ligne) return !dite;
+    return !dite && s->l.px != LG_AUTO;
+}
+
+/* Ce qu'il faut pour la remplacer par une boîte solide (disposer.h), en 64es ; rien d'un élément remplacé. */
+static void boite_ecrire(struct Ligne *l, const struct Boite *b)
+{
+    const int fin = b->base_fin >= 0 ? 4 : b->base >= 0 ? 3 : b->maxi >= 0 ? 2 : 0, dy = b->dy_contenu, haut = b->parent && b->parent->genre == G_BLOC && !b->hors_flux ? b->haut_pos + b->haut_neg : b->m[0];
+    int k;
+    entier(l, ajustee(b));
+    entier(l, b->contenu_h), entier(l, haut), entier(l, b->bas_pos + b->bas_neg);
+    for (k = 0; k < fin; k++) entier(l, k == 0 ? b->mini : k == 1 ? b->maxi : k == 2 ? (b->base < 0 ? -1 : b->base - dy) : b->base_fin - dy);
 }
 
 int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (*sortie)(void *ctx, const char *t, int n), void *ctx)
@@ -135,6 +162,7 @@ int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (
             quatre(&l, s->remb, base);
             longueur(&l, s->genre_interligne == IL_NORMAL ? -PX : s->genre_interligne == IL_FACTEUR ? (int)((long long)s->corps * s->interligne / 1000000) : s->interligne);   /* S182 : line-height, -1 : normal */
             maximum(&l, s->l_max), maximum(&l, s->h_max);
+            if (n->boite && n->boite->n == n && n->boite->genre != G_REMPLACE && n->boite->genre != G_RANGEE) boite_ecrire(&l, n->boite);
             sortie(ctx, l.t, l.n);
             nb++;
         }

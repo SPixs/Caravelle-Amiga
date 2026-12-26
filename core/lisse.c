@@ -27,17 +27,18 @@ unsigned long lisse_point(unsigned char c)
 }
 
 /* La face à employer pour celle-ci, chargée au besoin. */
+#define GLYPHES_LUS 2048             /* au-delà, un glyphe passe pour n'avoir pas de crénage */
 static void face_lire(struct Lisse *l, int f, const unsigned char *d, unsigned long n)
 {
-    unsigned char a_droite[512];                         /* nos polices, réduites, ont moins de glyphes */
+    static unsigned char a_droite[GLYPHES_LUS];
     int c, k;
     l->etat[f] = d && tt_ouvrir(&l->tt[f], d, n) ? 1 : 2;
     l->tt[f].pas = 64;                                   /* S160 : des tailles en 64es de pixel */
     for (k = 0; k < 32; k++) l->crene[f][k] = 0;
-    if (l->etat[f] == 1) tt_crenes(&l->tt[f], a_droite, 512);
+    if (l->etat[f] == 1) tt_crenes(&l->tt[f], a_droite, GLYPHES_LUS);
     for (c = 0; l->etat[f] == 1 && c < 256; c++) {       /* « A », « T », l'espace… : ceux qui ont une paire à leur droite */
         l->numeros[f][c] = (unsigned short)tt_glyphe(&l->tt[f], lisse_point((unsigned char)c));
-        if (c && l->numeros[f][c] < 512 && a_droite[l->numeros[f][c]]) l->crene[f][c >> 3] |= (unsigned char)(1 << (c & 7));
+        if (c && l->numeros[f][c] < GLYPHES_LUS && a_droite[l->numeros[f][c]]) l->crene[f][c >> 3] |= (unsigned char)(1 << (c & 7));
     }
 }
 
@@ -107,16 +108,16 @@ static void figee_rendre(struct Lisse *l, int k)
     l->figees[k] = 0;
 }
 
-int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids)
+int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids, int corps)
 {
     int f = (LISSE_WEB + rang) * 4 + (style & 3), k = f - LISSE_WEB * 4;
-    unsigned long t = variable_taille(d, n, poids);
+    unsigned long t = variable_taille(d, n, poids, corps);
     figee_rendre(l, k);
     if (t && (l->figees[k] = (unsigned char *)l->allouer(t, l->ctx)) != 0) {
         unsigned long nt = variable_travail(d, n), m;
         void *travail = l->allouer(nt, l->ctx);
         l->figees_n[k] = t;
-        m = travail ? variable_figer(d, n, poids, l->figees[k], t, travail) : 0;
+        m = travail ? variable_figer(d, n, poids, corps, l->figees[k], t, travail) : 0;
         if (travail) l->liberer(travail, nt, l->ctx);
         if (m) d = l->figees[k], n = m;
         else figee_rendre(l, k);
@@ -134,13 +135,13 @@ int lisse_zero(const struct Lisse *l, int rang, int style)
     return (int)(tt_avance_fine(&l->tt[f], g, 100 * l->tt[f].pas) * 25 / 1024);                 /* × 10 000 / (100 px × 4 096), sans débordement */
 }
 
-void lisse_web_oublier(struct Lisse *l)
+void lisse_web_oublier(struct Lisse *l, int signes)
 {
     int f;
-    if (!l->webs && !l->nb_signes) return;
+    if (!l->webs && (!signes || !l->nb_signes)) return;
     lisse_vider(l);
-    for (f = 0; f < 256; f++) l->signes[f] = 0;
-    l->nb_signes = 0;
+    for (f = 0; signes && f < 256; f++) l->signes[f] = 0;
+    if (signes) l->nb_signes = 0;
     for (f = LISSE_WEB * 4; f < LISSE_FACES; f++) l->etat[f] = 2, figee_rendre(l, f - LISSE_WEB * 4);
     l->webs = 0;
 }
@@ -213,7 +214,7 @@ static long crenage(struct Lisse *l, int f, unsigned char avant, unsigned char c
     r = l->rangs[f][avant];
     if (!r) {
         if (!(r = l->rangs[f][avant] = (short *)prendre(l, n))) return 0;
-        tt_crenages(t, l->numeros[f][avant], r);
+        tt_crenages(t, l->numeros[f][avant], l->numeros[f], r);
     }
     v = r[l->numeros[f][c]];
     return !v ? 0 : fin ? tt_echelle_fine(t, v, px64) : tt_echelle(t, v, px64);

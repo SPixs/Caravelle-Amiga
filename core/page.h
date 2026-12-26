@@ -23,11 +23,12 @@
 #define PAGE_IMAGES_PAQUETS 32   /* 2 048 images au plus */
 #define PAGE_SANS_TAILLE 256     /* les images sans taille notées (S47 ; RC7 : 187 sur canalplus.com) */
 #define PAGE_COULEURS 32         /* couleurs de la page, indices 1 à 31 ; au-delà, la couleur par défaut (S26) */
-#define PAGE_FORMULAIRES 16      /* formulaires et champs gardés (S38) ; au-delà, ignorés */
-#define PAGE_CHAMPS 48
+#define PAGE_FORMULAIRES 32      /* formulaires et champs gardés (S38) ; au-delà, ignorés */
+#define PAGE_CHAMPS 128
 #define PAGE_MENU "caravelle:menu"   /* RF83 : l'adresse d'un bouton de menu ; l'appelant relit la page avec page_menus */
 #define PAGE_NAVS 8              /* RF83 : menus dont le premier lien est connu, pour ne pas en montrer deux fois un */
-#define CHAMP_MAX 200            /* octets d'une valeur de champ, au plus */
+#define CHAMP_MAX 200            /* octets tapés dans un champ d'une ligne, au plus ; un champ caché garde toute sa valeur */
+#define ZONE_MAX 4000            /* dans une zone de texte */
 
 /* Un formulaire (S38) : son adresse d'envoi telle qu'écrite (vide : la page), sa méthode. */
 struct Formulaire {
@@ -37,7 +38,9 @@ struct Formulaire {
 
 /* Un champ (S38). Un champ de texte ou de mot de passe est un lien sans adresse (lien), posé comme un mot
    insécable de taille « _ » ; un champ caché n'est pas montré (lien 0) mais part avec son formulaire. */
-enum { CHAMP_TEXTE, CHAMP_MOTDEPASSE, CHAMP_CACHE, CHAMP_CHOIX };   /* RF47 : un menu déroulant, non modifiable */
+enum { CHAMP_TEXTE, CHAMP_MOTDEPASSE, CHAMP_CACHE, CHAMP_CHOIX,
+/* un menu déroulant : son option, choisie dans une liste ; une zone de texte de plusieurs lignes (moteur en arbre) ; une case, un bouton rond */
+       CHAMP_ZONE, CHAMP_CASE, CHAMP_RADIO };
 struct Champ {
     char *nom;
     char *valeur;                /* max + 1 octets, Latin-1, terminée par zéro */
@@ -45,7 +48,11 @@ struct Champ {
     unsigned char fond, encre;   /* RF46 : ses couleurs de la page (CSS background, color), 0 sans */
     unsigned short lien;
     unsigned char formulaire;    /* indice dans la table, 255 hors formulaire */
-    unsigned char genre, taille, max;
+    unsigned char genre, taille;
+    unsigned char coche, coche_page;   /* une case ou un bouton rond : cochés ; comme la page les a écrits */
+    unsigned char fixe;          /* il se voit, mais ne se change pas (disabled, readonly) */
+    unsigned short max;
+    short choix;                 /* le rang de l'option d'un menu déroulant */
     unsigned char haut;          /* RF59 : la hauteur de sa boîte CSS en pixels, 0 : celle d'une ligne */
     short largeur;               /* RF59 : sa largeur en pixels, 0 : celle de son texte de « _ » */
 };
@@ -398,5 +405,14 @@ int page_formulaire_adresse(const struct Page *p, int k, char *sortie, int max);
    le rang plus un, puis ce texte. */
 #define PAGE_ENVOI 1
 int page_formulaire_envoyer(const struct Page *p, int formulaire, const char *bouton, char *sortie, int max);
+/* Le corps d'un envoi par POST : les mêmes nom=valeur, sans adresse. Sa longueur, ou -1. L'adresse est alors l'action, entière. */
+int page_formulaire_corps(const struct Page *p, int formulaire, const char *bouton, char *sortie, int max);
+/* La place que ce corps ou cette adresse peut prendre, zéro final compris. */
+unsigned long page_formulaire_taille(const struct Page *p, int formulaire, const char *bouton);
+/* Un clic sur une case (elle change) ou un bouton rond (il est pris, les autres du même nom sont rendus). 1 si quelque chose a changé. */
+int page_cocher(struct Page *p, int k);
+/* L'étiquette d'un champ (<label>) se choisit comme lui : PAGE_ETIQUETTE, puis le rang du champ en chiffres. */
+#define PAGE_ETIQUETTE 3
+int page_etiquette(const char *adresse);                 /* ce rang, -1 pour une autre adresse */
 const struct Formulaire *page_formulaire(const struct Page *p, int f);
 #endif

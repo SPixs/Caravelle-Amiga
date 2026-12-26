@@ -8,14 +8,14 @@ Caravelle est un navigateur web pour l'Amiga. Il ouvre des pages en HTTP et en H
 - AmigaOS 3.0 ou plus récent.
 - 4 Mio de mémoire Fast. Une page peut prendre jusqu'à 1 Mio, ses feuilles de styles et ses images 768 Kio chacune.
 - Une pile TCP/IP qui fournit `bsdsocket.library` version 4 : Roadshow, AmiTCP, Miami…
-- `rivagehttp.library` version 2 dans `LIBS:`. Elle est livrée avec Caravelle, et déjà installée sur les disques de Rivage.
+- `rivagehttp.library` : rien à installer. Caravelle apporte la version 2.6 dans son tiroir `Libs`, et s'en sert si celle du système manque ou est plus ancienne.
+  Sans ce tiroir, une version 2 plus ancienne suffit pour lire, mais pas pour se connecter à un compte ni envoyer un message.
 - **Une horloge à l'heure.** HTTPS vérifie des dates : si l'Amiga se croit en 1978, tous les sites sécurisés sont refusés.
 
 ## Installer
 
-1. Copiez `Libs/rivagehttp.library` dans `LIBS:`.
-2. Copiez le tiroir `Caravelle` où vous voulez, avec tout son contenu : le programme y cherche ses polices (`Fonts`), ses textes français (`Catalogs`) et la liste des
-   autorités de confiance (`Caravelle.ancres`).
+Copiez le tiroir `Caravelle` où vous voulez, avec tout son contenu : le programme y cherche ses polices (`Fonts`), ses textes français (`Catalogs`), sa bibliothèque réseau
+(`Libs`) et la liste des autorités de confiance (`Caravelle.ancres`). Par-dessus une version plus ancienne, faites de même : vos signets et vos réglages restent.
 
 Sur Rivage, Caravelle s'installe comme les autres applications et apparaît dans le menu Applications.
 
@@ -54,7 +54,7 @@ vitesse. Une photo de cette page suffit pour décrire une machine ; Caravelle n'
 Tapez des mots dans la barre d'adresse (« amiga 1200 ») ou dans le champ de la page d'accueil : Caravelle les cherche avec DuckDuckGo, qui répond sans JavaScript. Ce qui
 ressemble à une adresse (« aminet.net », « localhost:8000 ») s'ouvre ; un « ? » devant (« ?aminet.net ») force la recherche.
 
-Pour un autre moteur, donnez son adresse dans un Shell, avec `%s` à la place des mots. La seconde ligne garde ce choix après un redémarrage :
+Le moteur se choisit dans les réglages (`about:reglages`) : DuckDuckGo, FrogFind ou Wiby. Pour un autre encore, donnez son adresse dans un Shell, avec `%s` à la place des mots. La seconde ligne garde ce choix après un redémarrage :
 
     SetEnv CaravelleRecherche "http://frogfind.com/?q=%s"
     Copy ENV:CaravelleRecherche ENVARC:
@@ -73,6 +73,19 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | Flèches gauche et droite | sur le côté, quand la page est plus large que la fenêtre |
 | Clic sur un lien, ou Tab jusqu'à lui puis Entrée | l'ouvrir |
 | Clic dans un champ, ou Tab jusqu'à lui puis Entrée | y écrire ; Entrée envoie le formulaire |
+| Tab dans un champ | passer au champ suivant |
+| F10, ou le bouton ☰ | le menu : tout ce que Caravelle sait faire, avec ses touches |
+| Ctrl-D ; Ctrl-B | ajouter la page aux signets, ou l'en retirer ; les montrer |
+| Ctrl-T ; Ctrl-W | ouvrir un onglet ; le fermer |
+| Clic sur un onglet ; sur sa croix | le montrer ; le fermer |
+| Ctrl-N ; Maj + Ctrl-N | onglet suivant ; précédent |
+| Ctrl-F ; Ctrl-G | chercher un mot dans la page ; passer au suivant |
+| Ctrl-S | enregistrer la page sur un disque |
+| Glisser sur du texte ; double-clic ; Ctrl-A | choisir un passage ; un mot ; toute la page |
+| Ctrl-C ; Ctrl-X ; Ctrl-V | copier ; couper ; coller |
+| Ctrl + clic sur un lien, ou clic du milieu | l'ouvrir dans un onglet |
+| Alt + clic sur un lien | enregistrer ce qu'il désigne |
+| Maj + clic sur un lien | copier son adresse |
 | Alt + flèche gauche, ou touche d'effacement | page précédente |
 | Alt + flèche droite | page suivante |
 | I | charger les grandes images de la page |
@@ -81,7 +94,51 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 
 Un bouton à plat, sans relief, n'a rien à faire pour l'instant : « précédent » au début, par exemple.
 
+## Signets et historique
+
+Ctrl-D ajoute la page que vous lisez aux signets ; Ctrl-B les montre. L'historique (menu, ou `about:historique`) montre les pages vues, la dernière d'abord, même après un
+redémarrage. Dans les deux listes, « Retirer » enlève une ligne.
+
+## Les onglets
+
+Dès le deuxième, une rangée de titres paraît sous l'adresse. Un clic sur un titre montre son onglet, un clic sur sa croix le ferme, montré ou non ; le bouton du milieu, sur
+l'onglet, le ferme aussi. La rangée disparaît quand il n'en reste qu'un.
+
+Caravelle en garde huit au plus. Chacun a son adresse, son histoire et sa place dans la page. Pour ménager la mémoire, seul l'onglet montré est chargé : les autres sont relus quand
+vous y revenez. Un texte commencé dans un formulaire est donc perdu si vous changez d'onglet avant de l'envoyer.
+
+## Télécharger
+
+Un lien vers une archive, une image disque ou tout fichier que Caravelle ne sait pas montrer ouvre une fenêtre : choisissez où l'enregistrer. La barre d'état suit la progression, et
+vous pouvez continuer à lire. Alt + clic enregistre un lien que Caravelle saurait montrer.
+
+- **Un fichier incomplet ne passe pas pour un fichier entier** : il s'appelle `nom.part` jusqu'à la fin, et disparaît si le téléchargement est arrêté ou coupé.
+- **Rien n'est écrasé sans votre accord.**
+- **Un seul à la fois**, et sans reprise : un téléchargement coupé recommence du début.
+- **Toujours dans le même tiroir**, sans demander : `SetEnv CaravelleTiroir "Work:Recus"`, puis `Copy ENV:CaravelleTiroir ENVARC:`.
+
+## Se connecter à un compte
+
+Remplissez le nom et le mot de passe comme ailleurs ; le mot de passe s'affiche en étoiles. Caravelle reste connectée d'un lancement à l'autre si le site le permet (case « Rester
+connecté »). Elle n'enregistre jamais vos mots de passe.
+
+Le site doit savoir répondre sans JavaScript, sauf sur une machine assez rapide pour les scripts. Ceux qui demandent une épreuve contre les robots ne marchent pas.
+
+## Les réglages
+
+Menu, puis « Réglages », ou `about:reglages` : le moteur de recherche, les scripts, les cookies, l'historique et la place prise sur le disque. Ils sont gardés dans `ENVARC:`.
+
 ## Ce que Caravelle garde sur le disque
+
+Trois petits fichiers de texte, à côté du programme :
+
+| Fichier | Contenu | Pour ne pas le garder |
+|---|---|---|
+| `Caravelle.signets` | vos signets, un par ligne, qu'un éditeur de texte peut changer | |
+| `Caravelle.historique` | les pages vues | `about:reglages`, ou « Effacer l'historique » |
+| `Caravelle.cookies` | ce qui vous garde connecté aux sites | `about:reglages`, ou « Effacer tous les cookies » |
+
+**`Caravelle.cookies` ouvre vos comptes à qui le copie.** Ne donnez pas ce fichier avec le programme ; effacez les cookies avant de prêter le disque.
 
 Sur l'écran d'une carte graphique, Caravelle garde les images, les styles, les polices et les scripts des pages, dans le tiroir `Cache` à côté du programme. Une page déjà vue se rouvre
 sans les redemander, même après un redémarrage. Chaque site dit combien de temps ses fichiers sont bons ; ceux qui interdisent de les garder ne le sont pas, et les pages elles-mêmes sont
@@ -135,16 +192,20 @@ Sur cet écran, et si la machine est assez rapide (PiStorm, émulateur avec JIT)
 Si le résultat montrait nettement moins de texte, Caravelle garde la première version. La publicité et la mesure d'audience ne sont jamais chargées. Un script trop long est arrêté ;
 la touche Échap l'arrête aussi. Pour les éteindre : `SetEnv CaravelleScripts 0`, puis relancez Caravelle. À `1`, elle les exécute même sur une machine lente.
 
-Ce qui ne marche pas : les animations continues, les vidéos, les jeux, la connexion à un compte.
+Les scripts d'un grand site prennent beaucoup de mémoire. Avec 64 Mio, la plupart passent : au besoin, Caravelle rend les images qui ne sont pas à l'écran, puis les reprend. Les plus gros
+(la fiche d'un produit chez un grand marchand, par exemple) en demandent 128 ; à moins, la page reste dans sa première version, sans ses scripts.
+
+Ce qui ne marche pas : les animations continues, les vidéos, les jeux, et la connexion aux comptes qui passe par un contrôle contre les robots.
 
 ## Les limites
 
 - **JavaScript sans carte graphique**, ou sur une machine lente : les menus qui s'ouvrent, les contenus chargés après coup et les carrousels manquent. Un site construit entièrement ainsi reste vide.
 - **Certains scripts**, même sur une machine rapide : animations, vidéos, jeux, et les sites les plus lourds. Voir « Les scripts des pages ».
-- **Formulaires** : envoyés en GET seulement. Un formulaire en POST, une connexion à un forum par exemple, ne part pas, et la barre d'état le dit. Les cases à cocher et les menus
-  déroulants sont dessinés, mais ne changent pas.
+- **Formulaires** : les cases à cocher, les listes déroulantes et les textes de plusieurs lignes se remplissent sur l'écran d'une carte graphique seulement. Ailleurs, un formulaire
+  part avec ses champs d'une ligne et ses boutons ; une case déjà cochée par le site n'est pas envoyée. Envoyer un fichier n'est pas possible.
+- **Choisir du texte** : le geste ne peut pas commencer sur un lien, car cliquer l'ouvre.
 - **Images** : JPEG, PNG, GIF (la première image d'une animation) et WebP, jusqu'à 1 Mio par fichier, 4 Mio sur une carte graphique. Pas d'AVIF.
-- **Cookies** : gardés en mémoire jusqu'à la fermeture du programme, jamais écrits sur le disque.
+- **Cookies** : 200 au plus. Ceux que le site ne date pas sont oubliés en quittant.
 - **Redirections** : cinq de suite au plus.
 - **Page très grosse** : au-delà de 1 Mio de mémoire, la page est coupée, et la barre d'état l'indique.
 - **Contrôles contre les robots** : ceux qui demandent du JavaScript ou une épreuve en images bloquent la page. Caravelle ne cherche pas à les contourner.
@@ -155,7 +216,7 @@ Le message dit que la connexion a été refusée, sans préciser encore pourquoi
 
 1. **l'horloge** de l'Amiga (commande `Date`) ;
 2. que `Caravelle.ancres` est à côté du programme ;
-3. que `rivagehttp.library` est bien celle livrée avec Caravelle (`Version rivagehttp.library`).
+3. que le tiroir `Libs`, à côté du programme, contient bien `rivagehttp.library`.
 
 L'heure de l'Amiga est prise pour l'heure universelle : un certificat émis depuis moins d'une ou deux heures peut être refusé en Europe.
 

@@ -89,6 +89,17 @@ static int zero(const struct Contexte *x)                /* « ch » : la largeu
     return k ? k : connus[x->s ? x->s->famille & 3 : 0];
 }
 
+/* S184 : la largeur (haut : la hauteur) du plus proche conteneur, en 64es de pixel ; celle de la fenêtre sans lui, ou tant qu'il n'est pas disposé. */
+static int conteneur_de(struct Cascade *c, int haut)
+{
+    const struct Conteneur *q;
+    int v;
+    for (q = c->ici; q && q->genre <= haut; q = q->parent) {}
+    if (q) c->conteneurs_lus = 1;
+    v = !q ? -1 : haut ? q->h : q->l;
+    return v >= 0 ? v : (haut ? c->vue_h : c->vue_l) * PX;
+}
+
 /* v millionièmes de cette unité, en 64es de pixel ; 1 si elle est connue. */
 static int unite(const struct Contexte *x, const char *t, int n, long long v, struct Lg *r)
 {
@@ -115,12 +126,23 @@ static int unite(const struct Contexte *x, const char *t, int n, long long v, st
     else if (est(t, n, "ex")) base = x->corps * 53 / 100;
     else if (est(t, n, "ch")) base = x->corps * (long long)zero(x) / 10000;
     else if (est(t, n, "lh")) base = x->corps * 115 / 100;
-    else if (est(t, n, "vw") || est(t, n, "vi") || est(t, n, "svw") || est(t, n, "dvw") || est(t, n, "lvw") || est(t, n, "cqw") || est(t, n, "cqi"))
-        base = x->c->vue_l * FIN / 100;
-    else if (est(t, n, "vh") || est(t, n, "vb") || est(t, n, "svh") || est(t, n, "dvh") || est(t, n, "lvh") || est(t, n, "cqh")) base = x->c->vue_h * FIN / 100;
-    else if (est(t, n, "vmin")) base = (x->c->vue_l < x->c->vue_h ? x->c->vue_l : x->c->vue_h) * FIN / 100;
-    else if (est(t, n, "vmax")) base = (x->c->vue_l > x->c->vue_h ? x->c->vue_l : x->c->vue_h) * FIN / 100;
-    else return 0;
+    else {                                               /* un centième de la fenêtre ou du conteneur, exact */
+        int l, h;
+        if (est(t, n, "vw") || est(t, n, "vi") || est(t, n, "svw") || est(t, n, "dvw") || est(t, n, "lvw")) l = x->c->vue_l * PX;
+        else if (est(t, n, "vh") || est(t, n, "vb") || est(t, n, "svh") || est(t, n, "dvh") || est(t, n, "lvh")) l = x->c->vue_h * PX;
+        else if (est(t, n, "vmin") || est(t, n, "vmax")) l = (est(t, n, "vmin") == (x->c->vue_l < x->c->vue_h) ? x->c->vue_l : x->c->vue_h) * PX;
+        else if (est(t, n, "cqw") || est(t, n, "cqi")) l = conteneur_de(x->c, 0);
+        else if (est(t, n, "cqh") || est(t, n, "cqb")) l = conteneur_de(x->c, 1);
+        else if (est(t, n, "cqmin") || est(t, n, "cqmax")) {
+            l = conteneur_de(x->c, 0);
+            h = conteneur_de(x->c, 1);
+            if (est(t, n, "cqmin") != (l < h)) l = h;
+        } else return 0;
+        if (v > 2000000000000LL) v = 2000000000000LL;
+        if (v < -2000000000000LL) v = -2000000000000LL;
+        r->px = (int)(v * l / 100000000);
+        return 1;
+    }
     v = v / 100 * base;                                  /* dix-millièmes : sans débordement */
     r->px = (int)(v / (10000 * FIN / PX));               /* tronqué, comme Chrome */
     return 1;
@@ -522,7 +544,7 @@ static const struct { unsigned char prop; const char *mot; signed char v; } mots
     {P_ROW_GAP, "normal", 0}, {P_BORDER_COLLAPSE, "separate", 0}, {P_BORDER_COLLAPSE, "collapse", 1}, {P_TABLE_LAYOUT, "auto", 0}, {P_TABLE_LAYOUT, "fixed", 1},
     {P_OBJECT_FIT, "fill", AJ_REMPLIT}, {P_OBJECT_FIT, "contain", AJ_CONTIENT}, {P_OBJECT_FIT, "cover", AJ_COUVRE}, {P_OBJECT_FIT, "none", AJ_AUCUN},
     {P_OBJECT_FIT, "scale-down", AJ_REDUIT}, {P_APPEARANCE, "none", 1}, {P_APPEARANCE, "auto", 0}, {P_APPEARANCE, "button", 0}, {P_APPEARANCE, "textfield", 0}, {P_APPEARANCE, "menulist", 0},
-    {P_APPEARANCE, "menulist-button", 0}, {P_BREAK_INSIDE, "auto", 0}, {P_BREAK_INSIDE, "avoid", 1}, {P_BREAK_INSIDE, "avoid-column", 1}, {P_FILL, "none", 2}, {P_CAPTION_SIDE, "top", 0}, {P_CAPTION_SIDE, "bottom", 1}, {P_TEXT_OVERFLOW, "clip", 0}, {P_TEXT_OVERFLOW, "ellipsis", 1},
+    {P_APPEARANCE, "menulist-button", 0}, {P_DIRECTION, "ltr", 0}, {P_DIRECTION, "rtl", 1}, {P_CONTAINER_TYPE, "normal", 0}, {P_CONTAINER_TYPE, "inline-size", 1}, {P_CONTAINER_TYPE, "size", 2}, {P_BREAK_INSIDE, "auto", 0}, {P_BREAK_INSIDE, "avoid", 1}, {P_BREAK_INSIDE, "avoid-column", 1}, {P_FILL, "none", 2}, {P_CAPTION_SIDE, "top", 0}, {P_CAPTION_SIDE, "bottom", 1}, {P_TEXT_OVERFLOW, "clip", 0}, {P_TEXT_OVERFLOW, "ellipsis", 1},
     {P_OVERFLOW_WRAP, "normal", 0}, {P_OVERFLOW_WRAP, "break-word", 1}, {P_OVERFLOW_WRAP, "anywhere", 1}, {P_OVERFLOW_WRAP, "break-all", 2}, {P_OVERFLOW_WRAP, "keep-all", 0}
 };
 #define NB_MOTS ((int)(sizeof(mots) / sizeof(mots[0])))
@@ -640,7 +662,7 @@ static int lire_longueur(struct Lecture *l, int p, const char *t, int n)
     }
     for (i = 0; i + 1 < n; i++) {                        /* un calcul qui en contient : à l'application */
         int a = minus(t[i]), b = minus(t[i + 1]);
-        if (i && (chiffre(t[i - 1]) || t[i - 1] == '.') && ((a == 'e' && (b == 'm' || b == 'x')) || (a == 'r' && b == 'e') || (a == 'c' && b == 'h'))) break;
+        if (i && (chiffre(t[i - 1]) || t[i - 1] == '.') && ((a == 'e' && (b == 'm' || b == 'x')) || (a == 'r' && b == 'e') || (a == 'c' && (b == 'h' || b == 'q')))) break;
     }
     if (i + 1 < n) {
         sans.c = l->c;
@@ -1008,6 +1030,15 @@ static void lire_decl(struct Lecture *l, int p, const char *t, int n)
     case P_OPACITY:
         if ((k = nombre(t, n, &x)) != 0 && k < n && t[k] == '%') rendre(l, p, V_NB, (int)(x / 100000), 0, 0);
         return;
+    case P_CONTAINER_NAME: case S_CONTAINER: {           /* « nom nom / genre » */
+        unsigned noms[2] = {0, 0};
+        for (i = 0, v = 0; (k = morceau(t, n, &i, &d)) > 0 && t[d] != '/';)
+            if (v < 2 && !est(t + d, k, "none")) noms[v++] = empreinte(t + d, k);
+        rendre(l, P_CONTAINER_NAME, V_NB, (int)noms[0], (int)noms[1], 0);
+        if (p == S_CONTAINER && k > 0) lire_decl(l, P_CONTAINER_TYPE, t + i, n - i);
+        else if (p == S_CONTAINER) rendre(l, P_CONTAINER_TYPE, V_MOT, 0, 0, 0);
+        return;
+    }
     case P_ANIMATION_NAME: case S_ANIMATION: {           /* la première animation de la liste ; sans ses durées, seul son dernier état compte */
         static const char *const autres[] = {"none", "linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end", "infinite", "normal",
                                              "reverse", "alternate", "alternate-reverse", "running", "paused"};

@@ -14,6 +14,7 @@
 #include "image.h"
 #include "mesure.h"
 #include "piege.h"
+#include "reserve.h"
 #include "rivagehttp.h"
 
 /* Les champs envoyés avec chaque demande. Wikipédia refuse une demande sans User-Agent. */
@@ -122,23 +123,27 @@ static void icone_rendre(struct Chargement *c)
     }
 }
 
+static void *prendre(unsigned long n, void *ctx) { (void)ctx; return AllocMem(n, MEMF_ANY); }
+static void rendre(void *p, unsigned long n, void *ctx) { (void)ctx; FreeMem(p, n); }
 /* S160 : décode les octets donnés (une image, ou une icône de la police donnée) à la taille affichée. */
 static void decoder(struct Chargement *c)
 {
     ULONG rangee = IMAGE_RANGEE_RVB(c->img_largeur), octets = rangee * c->img_hauteur, t;
+    unsigned long part = 0;
+    struct Reserve reserve;
     int erreur = 0, transparente;
     UBYTE *pixels, *blanc = NULL;
     void *travail;
     c->pixels = NULL;
     c->img_code = CHARGEUR_IMAGE_MEMOIRE;
     if (c->icone.point) t = icone_travail(c->img_largeur, c->img_hauteur), transparente = 2;
-    else t = image_travail_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, &erreur), transparente = image_transparente(c->donne, c->donne_n);
+    else t = image_travail_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, &erreur, &part), transparente = image_transparente(c->donne, c->donne_n);
     if (!t) {
         c->img_code = erreur ? erreur : JPEG_ABIME;
         return;
     }
     {
-        int deux = c->opacite && transparente == 2, tour;
+        int deux = c->opacite && transparente, tour;
         ULONG opacites = deux ? (ULONG)c->img_largeur * c->img_hauteur : 0;
         travail = AllocVec(t, MEMF_ANY);
         pixels = AllocVec(octets + IMAGE_CLE + opacites, MEMF_ANY | MEMF_CLEAR);
@@ -150,7 +155,12 @@ static void decoder(struct Chargement *c)
                 const unsigned char *fond = !deux ? c->img_fond : tour ? blancs : noir;
                 UBYTE *d = tour ? blanc : pixels;
                 if (c->icone.point) c->img_code = icone_dessiner(c->donne, c->donne_n, &c->icone, c->img_largeur, c->img_hauteur, fond, travail, d, (long)rangee) ? 0 : JPEG_ABIME;
-                else c->img_code = image_preparer_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, travail, t, d, (long)rangee, fond);
+                else {
+                    reserve_ouvrir(&reserve, prendre, rendre, NULL, part + part / 2 + 4 * RESERVE_BLOC);
+                    c->img_code = image_preparer_fin(c->donne, c->donne_n, c->img_largeur, c->img_hauteur, &c->img_cadre, travail, t, d, (long)rangee, fond, part ? &reserve : NULL);
+                    reserve_vider(&reserve);
+                    if (c->img_code == JPEG_TRAVAIL) c->img_code = CHARGEUR_IMAGE_MEMOIRE;
+                }
             }
             if (deux) {
                 image_opacite(pixels, blanc, (long)c->img_largeur * c->img_hauteur, pixels + octets + IMAGE_CLE);
@@ -243,6 +253,16 @@ static LONG ouvrir(struct Library *lib, struct Chargement *c, struct RHSession *
     return statut;
 }
 
+/* RH_Post, de rivagehttp.library 2.6 (base en A6 ; A0 session, A1 chemin, A2 champs, A3 corps, D0 sa longueur) : les appels du kit ne l'ont pas encore. */
+long rh_poster(struct Library *lib, struct RHSession *session, const char *chemin, const char *champs, const void *corps, unsigned long n);
+__asm__(".text\n.globl _rh_poster\n_rh_poster:\n movem.l %a2-%a3/%a6,-(%sp)\n move.l 16(%sp),%a6\n move.l 20(%sp),%a0\n move.l 24(%sp),%a1\n move.l 28(%sp),%a2\n"
+        " move.l 32(%sp),%a3\n move.l 36(%sp),%d0\n jsr -72(%a6)\n movem.l (%sp)+,%a2-%a3/%a6\n rts\n");
+static LONG poster(struct Library *lib, struct RHSession *session, const struct Chargement *c)
+{
+    if (lib->lib_Version == 2 && lib->lib_Revision < 6) return RH_ARGUMENT;
+    return rh_poster(lib, session, c->chemin, c->champs, c->envoi->corps, c->envoi->corps_n);
+}
+
 /* Une demande sur une session ouverte : les champs de la réponse, puis le corps (image entière, ou paquets envoyés
    à l'interface). Rend le code HTTP, ou une erreur RH_. Les paquets sont tous revenus quand elle rend la main. */
 static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPort *port)
@@ -251,8 +271,10 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
     struct RHSession *session = q->session;
     LONG statut;
     ULONG libres = 3;                            /* bit i : le paquet i est chez nous */
-    statut = q->disque ? 200 : RH_Request(lib, session, c->chemin, c->champs);
+    statut = q->disque ? 200 : c->envoi && c->envoi->poste ? poster(lib, session, c) : RH_Request(lib, session, c->chemin, c->champs);
+    c->code = statut;
     if (statut > 0 && !q->disque) {
+        if (RH_Header(lib, session, "content-disposition", c->disposition, sizeof(c->disposition)) < 0) c->disposition[0] = 0;
         if (RH_Header(lib, session, "content-type", c->type, sizeof(c->type)) < 0) c->type[0] = 0;
         /* Les cookies et le refresh de toute réponse, redirections comprises (RC1) : trop longs, ignorés. */
         if (RH_Header(lib, session, "set-cookie", c->set_cookie, sizeof(c->set_cookie)) < 0)
@@ -278,7 +300,7 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
     }
     int i = 0;
     if (c->brut) {                       /* S160 */
-        if (statut == 200) lire_brut(q, c);
+        if (statut == 200 || (c->accepte == 3 && statut > 200 && statut < 207 && statut != 204)) lire_brut(q, c);
         else if (statut > 0) {           /* le corps d'un refus ou d'une redirection : la connexion resservira */
             char jete[256];
             int reste = 64;
@@ -558,6 +580,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
     if (!c->deposer) c->type[0] = 0;
     c->longueur = 0;
     c->location[0] = 0;
+    c->disposition[0] = 0;
     c->set_cookie[0] = 0;
     c->date[0] = 0;
     c->refresh[0] = 0;
@@ -572,7 +595,14 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
             n++;
         }
         c->champs[n] = 0;
-        if (c->jar && u->schema != SCHEMA_FICHIER) n += cookies_entete(c->jar, u->hote, u->chemin, u->schema == SCHEMA_HTTPS, heure_unix(),
+        if (c->envoi && c->envoi->champs) {              /* ceux du script d'abord : le reste, s'il tient */
+            const char *q = c->envoi->champs;
+            int k = 0;
+            while (q[k]) k++;
+            if (n + k < CHARGEUR_CHAMPS) while (*q) c->champs[n++] = *q++;
+            c->champs[n] = 0;
+        }
+        if (c->jar && u->schema != SCHEMA_FICHIER && !(c->envoi && c->envoi->etranger)) n += cookies_entete(c->jar, u->hote, u->chemin, u->schema == SCHEMA_HTTPS, heure_unix(),
                                         c->champs + n, CHARGEUR_CHAMPS - n);
         /* Le Referer (RC2 : des sites ne servent leurs images qu'avec lui), après les cookies et seulement s'il tient
            en entier. */

@@ -12,13 +12,16 @@
 
 /* AT_CADRE : data-cadre="numéro largeur hauteur" sur un <iframe> dont le programme des scripts a écrit la page à l'intérieur (S176) : ses balises <x-html> et
    <x-body> y tiennent lieu de <html> et <body>, et les feuilles qu'elle contient ne valent que pour elle.
-   AT_CVL : data-cvl, le numéro que le programme des scripts donne aux éléments qu'il veut mesurer ou voir cliqués (S173). */
+   AT_CVL : data-cvl, le numéro que le programme des scripts donne aux éléments qu'il veut mesurer ou voir cliqués (S173).
+   AT_BOITE : data-cvl-boite, dans le morceau de page qu'il mesure seul : « c640 », un ancêtre du morceau, qui n'est plus qu'un bloc de cette largeur (en 64es) ;
+   « g,480,0,16… », un élément qui n'a pas changé, vidé de ce qu'il contient, et de quoi le disposer comme avant (disposer.h, SOLIDE_*) ; « t640,480… », un tableau,
+   et sa largeur ; « n » : il était caché, et le reste si les règles n'en disent pas autre chose (S184). */
 /* Les attributs que le moteur lit ; les autres (AT_AUTRE) ne servent qu'aux sélecteurs, par l'empreinte de leur nom. */
 enum Attribut {
     AT_AUTRE, AT_ACTION, AT_ALIGN, AT_ALT, AT_ARIA_LABEL, AT_BACKGROUND, AT_BGCOLOR, AT_BORDER, AT_BORDERCOLOR, AT_CELLPADDING, AT_CELLSPACING, AT_CHARSET,
-    AT_CHECKED, AT_CLASS, AT_CLEAR, AT_COLOR, AT_COLS, AT_COLSPAN, AT_CONTENT, AT_CADRE, AT_CVL, AT_DISABLED, AT_FACE, AT_HEIGHT, AT_HIDDEN, AT_HREF,
+    AT_CHECKED, AT_CLASS, AT_CLEAR, AT_COLOR, AT_COLS, AT_COLSPAN, AT_CONTENT, AT_CADRE, AT_CVL, AT_BOITE, AT_DISABLED, AT_FACE, AT_FOR, AT_FORM, AT_HEIGHT, AT_HIDDEN, AT_HREF,
     AT_HSPACE, AT_HTTP_EQUIV, AT_ID, AT_LANG, AT_LEFTMARGIN, AT_LINK, AT_LOADING, AT_MARGINHEIGHT, AT_MARGINWIDTH, AT_MAXLENGTH, AT_MEDIA, AT_METHOD,
-    AT_NAME, AT_NOSHADE, AT_NOWRAP, AT_OPEN, AT_PLACEHOLDER, AT_REL, AT_ROLE, AT_ROWS, AT_ROWSPAN, AT_SELECTED, AT_SIZE, AT_SPAN, AT_SRC, AT_START,
+    AT_NAME, AT_NOSHADE, AT_NOWRAP, AT_OPEN, AT_PLACEHOLDER, AT_READONLY, AT_REL, AT_ROLE, AT_ROWS, AT_ROWSPAN, AT_SELECTED, AT_SIZE, AT_SPAN, AT_SRC, AT_START,
     AT_STYLE, AT_TEXT, AT_TOPMARGIN, AT_TYPE, AT_VALIGN, AT_VALUE, AT_VSPACE, AT_WIDTH,
     AT_NOMBRE
 };
@@ -40,7 +43,7 @@ struct Boite;
 struct Noeud {
     struct Noeud *parent, *premier, *dernier, *suivant, *precedent;
     const struct Style *style;       /* cascade.h ; NULL : pas encore */
-    struct Boite *boite;             /* disposer.h : sa boîte principale, NULL sans */
+    struct Boite *boite;             /* disposer.h : la boîte d'un conteneur CSS, NULL sans */
     unsigned char genre, balise;     /* enum Balise ; B_AUTRE : son nom seul le dit */
     unsigned char nb_classes, etat;  /* etat : pour cascade.c */
     unsigned short rang;             /* parmi les éléments de son parent, 1 pour le premier (cascade_styler) */

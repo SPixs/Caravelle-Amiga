@@ -18,8 +18,8 @@ static int meme(const char *t, int n, const char *mot)
 
 static const char *const noms_attrs[AT_NOMBRE] = {
     "", "action", "align", "alt", "aria-label", "background", "bgcolor", "border", "bordercolor", "cellpadding", "cellspacing", "charset", "checked",
-    "class", "clear", "color", "cols", "colspan", "content", "data-cadre", "data-cvl", "disabled", "face", "height", "hidden", "href", "hspace", "http-equiv", "id", "lang",
-    "leftmargin", "link", "loading", "marginheight", "marginwidth", "maxlength", "media", "method", "name", "noshade", "nowrap", "open", "placeholder", "rel",
+    "class", "clear", "color", "cols", "colspan", "content", "data-cadre", "data-cvl", "data-cvl-boite", "disabled", "face", "for", "form", "height", "hidden", "href", "hspace", "http-equiv", "id", "lang",
+    "leftmargin", "link", "loading", "marginheight", "marginwidth", "maxlength", "media", "method", "name", "noshade", "nowrap", "open", "placeholder", "readonly", "rel",
     "role", "rows", "rowspan", "selected", "size", "span", "src", "start", "style", "text", "topmargin", "type", "valign", "value", "vspace", "width"
 };
 static const char *const noms_plus[X_FIN - X_AREA] = {
@@ -361,12 +361,19 @@ static int entite(const char *t, int n, unsigned long *p, int attribut)
 static int convertir(struct Arbre *a, const unsigned char *o, int n, char *d, int entites, int attribut)   /* attribut : 1 oui, 0 non, -1 du texte à montrer */
 {
     struct Decodeur dec;
-    int i = 0, k = 0;
+    int i = 0, k = 0, separes = 0;
     decodeur_ouvrir(&dec, a->codage);
     while (i < n) {
         unsigned long p;
         char s[4];
         int m, q;
+        if (!separes && (o[i] >= ' ' || blanc(o[i])) && o[i] < 0x80 && o[i] != '&') {   /* le plus courant : ces octets-là sont leur propre code, dans tous les codages */
+            while (i < n && k < n && (o[i] >= ' ' || blanc(o[i])) && o[i] < 0x80 && o[i] != '&') d[k++] = (char)o[i++];
+            a->inconnu = 0;
+            dec.restants = 0;
+            if (k == n) break;
+            continue;
+        }
         if (entites && o[i] == '&' && (m = entite((const char *)o + i, n - i, &p, attribut > 0)) != 0) {
             i += m;
         } else {
@@ -375,6 +382,21 @@ static int convertir(struct Arbre *a, const unsigned char *o, int n, char *d, in
             p = (unsigned long)c;
         }
         m = coder(a, p, s, attribut < 0);
+        if (attribut < 0 && p == 0x200B) {               /* les fins de ligne qui touchent une espace sans largeur ne comptent pas */
+            for (q = k; q && blanc((unsigned char)d[q - 1]) && d[q - 1] != '\n'; q--) {}
+            if (q && d[q - 1] == '\n') while (k && blanc((unsigned char)d[k - 1])) k--;
+            for (q = i; q < n && blanc(o[q]) && o[q] != '\n'; q++) {}
+            if (q < n && o[q] == '\n') while (i < n && blanc(o[i])) i++;
+        }
+        if (attribut < 0 && !m && k && blanc((unsigned char)d[k - 1])) {
+            separes = 1;                                 /* un signe sans largeur entre deux blancs : ils ne se réduisent pas à un seul */
+        } else if (m && separes) {
+            if (blanc((unsigned char)s[0])) {
+                for (; k > 1 && blanc((unsigned char)d[k - 2]); k--) {}
+                d[k - 1] = (char)0xA0;
+            }
+            separes = 0;
+        }
         for (q = 0; q < m && k < n; q++) d[k++] = s[q];
     }
     return k;
@@ -426,6 +448,11 @@ static int convertir_adresse(const struct Arbre *a, const unsigned char *o, int 
         unsigned long p;
         unsigned char u[4];
         int m, q;
+        if (o[i] < 0x80 && o[i] != '&') {
+            d[k++] = (char)o[i++];
+            dec.restants = 0;
+            continue;
+        }
         if (o[i] == '&' && (m = entite((const char *)o + i, n - i, &p, 1)) != 0) {
             i += m;
         } else {
@@ -488,12 +515,14 @@ static struct Attr *attributs(struct Arbre *a, const unsigned char *o, const str
         char nom[48];
         int n = b[i].n_nom, id, m = b[i].n_valeur;
         const char *v;
+        unsigned e_nom;
         if (n <= 0 || n >= (int)sizeof(nom)) continue;
         for (k = 0; k < n; k++) nom[k] = (char)minus(o[b[i].nom + k]);
         if (nom[0] == 'o' && nom[1] == 'n' && n > 3) continue;   /* onclick… */
         id = attribut_nomme(nom, n);
         if (id == AT_AUTRE && m > 200) continue;         /* srcset, données… : aucun sélecteur ne les lit */
-        for (x = premier; x && x->nom != (unsigned)css_empreinte(nom, n); x = x->suivant) {}
+        e_nom = (unsigned)css_empreinte(nom, n);
+        for (x = premier; x && x->nom != e_nom; x = x->suivant) {}
         if (x) continue;                                 /* le premier l'emporte */
         if (!(at = (struct Attr *)prendre(a, sizeof(struct Attr)))) break;
         if (m < (int)sizeof(zone)) {
@@ -510,7 +539,7 @@ static struct Attr *attributs(struct Arbre *a, const unsigned char *o, const str
         at->suivant = 0;
         at->valeur = v;
         at->n = k;
-        at->nom = (unsigned)css_empreinte(nom, n);
+        at->nom = e_nom;
         at->id = (unsigned char)id;
         *fin = at;
         fin = &at->suivant;

@@ -53,6 +53,7 @@ FMT(atom_u16)
 FMT(atom_label_u8)
 FMT(atom_label_u16)
 FMT(label_u16)
+FMT(u16_i16)
 #undef FMT
 #endif /* FMT */
 
@@ -365,6 +366,10 @@ DEF(   is_undefined, 1, 1, 1, none)
 DEF(        is_null, 1, 1, 1, none)
 DEF(typeof_is_undefined, 1, 1, 1, none)
 DEF( typeof_is_function, 1, 1, 1, none)
+/* Caravelle: a variable, and at once one of its fields, or its element whose index is a constant. The u16 says which
+   variable: its number, plus FUSED_ARG or FUSED_REF. */
+DEF(    get_x_field, 7, 0, 1, atom_u16)
+DEF(    get_x_index, 5, 0, 1, u16_i16)
 #endif
 
 #undef DEF

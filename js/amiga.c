@@ -30,18 +30,16 @@ static UBYTE *lettres[2][LISSE_WEB * 4];
 static ULONG lettres_n[2][LISSE_WEB * 4];
 
 static ULONG tenue, tenue_max, tenue_gardes;
-static int serre;                                        /* Caravelle a déjà réduit ses caches pour cette page */
+static int serre;                                        /* Caravelle a déjà réduit ses caches pour cette page ; 2 : au plus juste ; 3 : rien ne reste */
 static void serrer(void);
 static void *allouer(unsigned long n, void *ctx)
 {
+    static const ULONG seuils[3] = {12UL << 20, 6UL << 20, 0};   /* tout rendre : seulement quand la place manque pour de bon */
     static UWORD compte;
     void *p;
     (void)ctx;
-    if (!(++compte & 63) && !serre && AvailMem(MEMF_FAST) < 12UL << 20) serrer();
-    if (!(p = AllocMem(n, MEMF_ANY)) && !serre) {
-        serrer();
-        p = AllocMem(n, MEMF_ANY);
-    }
+    if (!(++compte & 63) && serre < 3 && AvailMem(MEMF_FAST) < seuils[serre]) serrer();
+    while (!(p = AllocMem(n, MEMF_ANY)) && serre < 3) serrer();
     if (p && (tenue += n) > tenue_max) tenue_max = tenue;
     return p;
 }
@@ -82,14 +80,21 @@ static void demander(int genre, const char *adresse)
 
 /* --- hote.h --- */
 
-static int lire(void *ctx, const char *adresse, const char *methode, const char *corps, const char *genre, struct ReponseJs *r)
+static int lire(void *ctx, const struct DemandeJs *d, struct ReponseJs *r)
 {
     struct BesoinJs *b = &lien->besoin;
-    (void)ctx, (void)corps;
-    if (lien->arret || strcmp(methode, "GET")) return 0;
-    compile = !strcmp(genre, "script");
-    demander(compile || !strcmp(genre, "module") ? BESOIN_SCRIPT : BESOIN_DONNEES, adresse);
+    int poste = !strcmp(d->methode, "POST");
+    (void)ctx;
+    if (lien->arret || (!poste && strcmp(d->methode, "GET"))) return 0;
+    compile = !strcmp(d->genre, "script");
+    b->poste = (WORD)poste;
+    b->corps = (const UBYTE *)d->corps;
+    b->corps_n = poste ? d->corps_n : 0;
+    b->champs = d->champs[0] ? d->champs : NULL;
+    demander(compile || !strcmp(d->genre, "module") ? BESOIN_SCRIPT : BESOIN_DONNEES, d->adresse);
     compile = 0;
+    b->poste = 0;
+    b->champs = NULL;
     if (b->statut <= 0) return 0;
     r->etat = (int)b->statut;
     r->type = b->type;
@@ -102,10 +107,10 @@ static void serrer(void)                                 /* au milieu d'autre ch
 {
     static struct BesoinJs avant;
     struct Message m;
+    serre++;
     if (!lien || lien->arret) return;
-    serre = 1;
     avant = lien->besoin;
-    demander(BESOIN_MEMOIRE, "");
+    demander(BESOIN_MEMOIRE, serre == 1 ? "" : serre == 2 ? "2" : "3");
     m = lien->besoin.msg;
     lien->besoin = avant;
     lien->besoin.msg = m;
@@ -212,6 +217,9 @@ static const char *mesure_finie(void *ctx, int nombre, unsigned long *m)
 
 static int nomme(void *ctx, const char *adresse, const char *nom) { (void)ctx; return !mesure || mesure_nomme(mesure, adresse, nom); }
 
+static int vise(void *ctx, int prof, const struct Passant *p) { (void)ctx; return mesure ? mesure_vise(mesure, prof, p) : 0; }
+static int porte(void *ctx, const char *nom, const struct Passant *e, int nb, unsigned char *qui) { (void)ctx; return mesure ? mesure_porte(mesure, nom, e, nb, qui) : -1; }
+
 static void compiler(void *ctx, const char *adresse, const unsigned char *octets, unsigned long n)
 {
     struct BesoinJs *b = &lien->besoin;
@@ -317,6 +325,8 @@ static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'
     h.prevoir = prevoir;
     if (mesure) h.mesure_debut = mesure_commence, h.mesure_suite = mesure_morceau, h.mesure_fin = mesure_finie;
     h.nomme = nomme;
+    h.vise = vise;
+    h.porte = porte;
     h.compile = compiler;
     h.journal = journal;
     h.heure = heure;
@@ -340,7 +350,24 @@ static int ouvrir(struct OrdreJs *o)                     /* rend 0 si la page n'
     return bon;
 }
 
-static void *vecteur(unsigned long n) { return AllocVec(n, MEMF_ANY); }
+/* La page rendue : une liste de morceaux, à Caravelle. */
+struct Rendue { struct OrdreJs *o; struct MorceauJs *dernier; struct TexteCompte texte; };
+static int morceau_recu(void *ctx, const char *t, unsigned long n)
+{
+    struct Rendue *r = (struct Rendue *)ctx;
+    struct MorceauJs *m;
+    while (!(m = (struct MorceauJs *)AllocVec(sizeof(*m) + n, MEMF_ANY)) && serre < 3) serrer();
+    if (!m) return 0;
+    m->suivant = NULL;
+    m->n = n;
+    memcpy(m->t, t, n);
+    scripts_texte_suite(&r->texte, t, n);
+    if (r->dernier) r->dernier->suivant = m;
+    else r->o->sortie = m;
+    r->dernier = m;
+    r->o->sortie_n += n;
+    return 1;
+}
 static void executer(struct OrdreJs *o)
 {
     ULONG debut = heure(NULL);
@@ -360,21 +387,23 @@ static void executer(struct OrdreJs *o)
         if (!ouvrir(o)) r = -1;
     } else {
         if (mesure && o->genre == ORDRE_TAILLE) mesure_taille(mesure, (int)(o->numero >> 16), (int)(o->numero & 0xFFFF));
-        r = page ? js_evenement(page, o->genre == ORDRE_CLIC ? "clic" : o->genre == ORDRE_VALEUR ? "valeur" : o->genre == ORDRE_TAILLE ? "taille" : "entree", (int)o->numero, o->valeur) : -1;
+        r = page ? js_evenement(page, o->genre == ORDRE_CLIC ? "clic" : o->genre == ORDRE_VALEUR ? "valeur" : o->genre == ORDRE_TAILLE ? "taille" : o->genre == ORDRE_DEFILER ? "defile" : "entree", (int)o->numero, o->valeur) : -1;
     }
     if (page && !lien->arret && (t = js_aller(page)) != NULL) {
         if ((o->aller = (char *)AllocVec(strlen(t) + 1, MEMF_ANY))) strcpy(o->aller, t);
         js_liberer(page, t);
     }
     if (r > 0 && !lien->arret) {
-        unsigned long n;
-        t = js_html_dans(page, &n, vecteur);
+        struct Rendue v = {o, NULL, {0}};
+        const struct MorceauJs *m;
         r = -1;
-        if (t) {
-            o->sortie = (UBYTE *)t;
-            o->sortie_n = n;
-            o->lettres = mesure ? mesure_lettres(mesure, t, n) : 0;
-            o->texte = scripts_texte(t, n);
+        if (js_html_morceaux(page, morceau_recu, &v)) {
+            if (mesure) {
+                mesure_lettres_debut(mesure);
+                for (m = o->sortie; m; m = m->suivant) mesure_suite(mesure, (const char *)m->t, m->n);
+                o->lettres = mesure_lettres_fin(mesure);
+            }
+            o->texte = v.texte.nb;
             if (!o->lettres) o->lettres = o->texte;   /* pas la place de la mettre en page */
             r = 1;
         }

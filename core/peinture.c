@@ -357,6 +357,7 @@ static void peindre_champ(const struct Peintre *pt, const struct PoliceDessin *f
     int n = 0, debut = 0;
     while (t[n]) n++;
     if (c->genre == CHAMP_MOTDEPASSE) {
+        if (n > CHAMP_MAX) n = CHAMP_MAX;                /* la valeur donnée par la page peut être plus longue */
         for (i = 0; i < (unsigned)n; i++) etoiles[i] = '*';
         t = etoiles;
     }
@@ -514,6 +515,7 @@ static void contenu_ligne(const struct Peintre *pt, const struct Page *p, const 
             peindre_image(pt, p, l, m, y, h);
             continue;
         }
+        const struct Part *q;
         int choisi = m->lien && m->lien == pt->lien_choisi;
         int champ = m->lien ? page_champ_de_lien(p, m->lien) : -1;
         if (champ >= 0) {
@@ -541,6 +543,10 @@ static void contenu_ligne(const struct Peintre *pt, const struct Page *p, const 
                     peindre_symboles(pt, x_page(pt) + m->x, y, h, m, 0, c);
                     break;
                 }
+            for (int i = 0; (q = trouve_part(pt->marques, pt->nb_marques, m->texte, m->n, i)); i++) {   /* le mot trouvé, par-dessus */
+                rectangle(pt, x_page(pt) + q->x, y, x_page(pt) + q->x + q->l - 1, y + h - 1, pt->choix_fond);
+                peindre_lisse(pt, m->police, x_page(pt) + q->x, y + base_l, q->t, q->n, (styles & ~STYLE_GRAS) | (m->style & STYLE_GRAS), pt->choix_texte);
+            }
             continue;
         }
         peindre_texte(pt, f, x_page(pt) + m->x, y + base, m->texte, m->n, styles, c);
@@ -550,6 +556,10 @@ static void contenu_ligne(const struct Peintre *pt, const struct Page *p, const 
                                  MEP_TABLE_T(m->style, taille), c);
                 break;
             }
+        for (int i = 0; (q = trouve_part(pt->marques, pt->nb_marques, m->texte, m->n, i)); i++) {
+            rectangle(pt, x_page(pt) + q->x, y, x_page(pt) + q->x + q->l - 1, y + h - 1, pt->choix_fond);
+            peindre_texte(pt, f, x_page(pt) + q->x, y + base, q->t, q->n, styles, pt->choix_texte);
+        }
     }
 }
 

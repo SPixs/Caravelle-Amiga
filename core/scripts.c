@@ -118,22 +118,41 @@ static int debut_de(const char *t, unsigned long n, const char *mot)
     return i < n && !((t[i] | 32) >= 'a' && (t[i] | 32) <= 'z');
 }
 
-unsigned long scripts_texte(const char *t, unsigned long n)
+void scripts_texte_suite(struct TexteCompte *c, const char *t, unsigned long n)
 {
     static const char *const muets[] = {"style", "script", "svg", "noscript", "template", "title", 0};
-    unsigned long i = 0, nb = 0;
+    unsigned long i;
     int k;
-    while (i < n) {
-        if (t[i] != '<') {
-            nb += (unsigned char)t[i] > ' ' && ((unsigned char)t[i] & 0xC0) != 0x80;
-            i++;
+    for (i = 0; i < n; i++) {
+        const char o = t[i];
+        if (c->etat == 0) {                              /* du texte */
+            if (o == '<') c->etat = 1, c->n = 0, c->avant = 0;
+            else c->nb += (unsigned char)o > ' ' && ((unsigned char)o & 0xC0) != 0x80;
             continue;
         }
-        for (k = 0; muets[k] && !debut_de(t + i + 1, n - i - 1, muets[k]); k++) {}
-        while (i < n && t[i] != '>') i++;
-        if (i < n) i++;
-        if (!muets[k] || (i > 1 && t[i - 2] == '/')) continue;
-        while (i < n && !(i + 2 < n && t[i] == '<' && t[i + 1] == '/' && debut_de(t + i + 2, n - i - 2, muets[k]))) i++;   /* jusqu'à sa fermante */
+        if (c->etat == 1) {                              /* une balise, jusqu'à « > » ; son nom d'abord */
+            if (c->n < sizeof(c->nom)) c->nom[c->n++] = o;
+            if (o != '>') {
+                c->avant = o;
+                continue;
+            }
+            for (k = 0; muets[k] && !debut_de(c->nom, c->n, muets[k]); k++) {}
+            c->muet = (unsigned char)k;
+            c->etat = muets[k] && c->avant != '/' ? 2 : 0;
+            c->n = 0;
+            continue;
+        }
+        if (o == '<') c->n = 1;                          /* le contenu d'un muet, jusqu'à sa fermante : « < » compte pour le premier signe gardé */
+        else if (c->n && c->n <= sizeof(c->nom)) {
+            c->nom[c->n++ - 1] = o;
+            if (c->nom[0] == '/' && debut_de(c->nom + 1, c->n - 2UL, muets[c->muet])) c->etat = o == '>' ? 0 : 1, c->avant = 0, c->n = sizeof(c->nom), c->nom[0] = '/';
+        }
     }
-    return nb;
+}
+
+unsigned long scripts_texte(const char *t, unsigned long n)
+{
+    struct TexteCompte c = {0};
+    scripts_texte_suite(&c, t, n);
+    return c.nb;
 }

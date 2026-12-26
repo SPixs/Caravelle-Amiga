@@ -7,6 +7,7 @@
 #define CASCADE_H
 #include <stddef.h>
 #include "arbre.h"
+#include "passant.h"
 
 struct Lg { int px, pc; };                               /* px + base × pc / 2^20 ; px spécial : LG_* */
 #define LG_AUTO 0x7FFFFFF0
@@ -53,7 +54,7 @@ struct Zones { struct Zones *suivante; const char *texte; int nb, colonnes, rang
 struct Place { short n, etendue; unsigned nom; };        /* n : ligne (0 : auto) ; etendue : span */
 
 struct Var { struct Var *suivante; unsigned nom; const char *t; int n; unsigned char etat; };
-struct Declaree { struct Declaree *suivante; unsigned nom; const char *t; int n, herite; };   /* @property : sa valeur de départ (NULL sans), et si elle s'hérite */
+struct Declaree { struct Declaree *suivante; unsigned nom, ordre; const char *t; int n, herite; };   /* @property : sa valeur de départ (NULL sans), et si elle s'hérite */
 struct Vars { const struct Vars *parent; struct Var *liste; struct Var **alveoles; int nb; };
 
 /* Une image de fond, ou un masque : son adresse, absolue ou relative à la page, ou un dégradé ; ses carreaux. */
@@ -77,7 +78,7 @@ struct Style {
     unsigned police;                                     /* l'empreinte de la première famille nommée (@font-face), 0 sans */
     unsigned char couleur_a, genre_interligne, famille, mono_seul, gras, italique, casse, blancs, aligne, marque, marque_dedans, cache,
         poids,                                           /* S171 : font-weight / 10 */
-        fusion, coupe, taille_cle, deco, legende_bas;
+        fusion, coupe, taille_cle, deco, legende_bas, de_droite;   /* de_droite : direction: rtl */
     unsigned couleur_deco, remplit;                      /* remplit : fill, pour les <svg> */
     unsigned char corps_absolu;                          /* font-size en pixels, ici ou plus haut : « monospace » ne la réduit pas */
     unsigned char remplit_dit;                           /* 0 : pas dit ; 1 : une couleur ; 2 : none */
@@ -114,10 +115,12 @@ struct Style {
     int ratio_l, ratio_h, colonnes_l;
     unsigned char anime_garde;                           /* animation-fill-mode: forwards ou both : l'élément garde le dernier état de son animation */
     unsigned anime;                                      /* animation-name : son empreinte, 0 sans */
+    unsigned char conteneur;                             /* container-type : 1 inline-size, 2 size */
     unsigned char ratio_auto;                            /* « auto » : les proportions naturelles d'une image, une fois connues, l'emportent */
     const struct Pistes *colonnes, *rangees, *colonnes_auto, *rangees_auto;
     const struct Zones *zones;
     struct Place place[4];                               /* colonne début et fin, rangée début et fin */
+    unsigned conteneur_noms[2];                          /* container-name : deux empreintes au plus */
     const char *contenu;                                 /* ::before et ::after : le texte, NULL sans */
     const struct Comptes *remet, *compte;                /* counter-reset, counter-increment */
     const struct Style *avant, *apres;
@@ -132,13 +135,29 @@ struct Comptes { struct Comptes *suivant; const char *texte; int nb; struct { un
 struct PoliceWeb { unsigned famille; const char *src; unsigned char gras, italique, poids, poids_max, icones; };   /* poids : de font-weight, / 10 ; icones : sans les lettres ordinaires, seulement des signes à usage privé (unicode-range) */
 
 /* Des @font-face de suite pour une même famille : lus quand la page la demande. Un hébergeur en déclare quinze mille pour en employer trois (S177). */
-struct FacesVues { struct FacesVues *suivantes; const char *t, *adresse; int n; unsigned famille; };
+struct FacesVues { struct FacesVues *suivantes; const char *t, *adresse; int n; unsigned famille, ordre; };
 struct Decl { unsigned char prop, genre, important; int a, b; const char *t; };
 struct Bloc { struct Decl *d; int nb; };
-struct Animation { struct Animation *suivant; unsigned nom; struct Bloc *fin; };   /* @keyframes : son dernier état */
+struct Animation { struct Animation *suivant; unsigned nom, ordre; struct Bloc *fin; };   /* @keyframes : son dernier état */
 struct Entree;
 struct Partage;
+struct Engage;
+/* S184 : les conteneurs CSS. Leur taille n'est connue qu'une fois la page disposée : le moteur la note alors, et refait les styles qui l'ont
+   demandée (cq*, @container) si elle a changé. */
+struct Conteneur {
+    struct Conteneur *suivant;                           /* même alvéole */
+    const struct Conteneur *parent;
+    const struct Noeud *n;
+    int l, h;                                            /* son contenu, 64es ; -1 : pas encore disposé */
+    unsigned noms[2], cle;                               /* cle : elle, ses noms et ses tailles, et ceux de ses parents */
+    unsigned char genre;                                 /* Style.conteneur */
+};
+struct Condition { const char *t; int n; unsigned nom; unsigned char dans; };   /* @container ; dans : celle qui la contient, 0 sans */
+#define CASCADE_CONDITIONS 256
+#define CASCADE_MOTS 64
+struct MotAttribut { unsigned nom; int partout; const char *t; int n; };
 #define CASCADE_ALVEOLES 512
+#define CASCADE_ATTRIBUTS 128
 #define CASCADE_COUCHES 64
 #define CASCADE_MEDIAS 128           /* @media différents retenus ; au-delà, une autre largeur relit les feuilles */
 #define CASCADE_FACES 64
@@ -149,11 +168,15 @@ struct Cascade {
     struct Reserve *reserve;
     int vue_l, vue_h;                                    /* la fenêtre, en pixels */
     int racine;                                          /* font-size de <html>, 64es */
-    struct Entree *par_id[CASCADE_ALVEOLES], *par_classe[CASCADE_ALVEOLES], *par_balise[CASCADE_ALVEOLES], *toutes;
+    struct Entree *par_id[CASCADE_ALVEOLES], *par_classe[CASCADE_ALVEOLES], *par_balise[CASCADE_ALVEOLES], *par_attribut[CASCADE_ATTRIBUTS], *toutes;
     unsigned ordre;
     int origine;                                         /* 0 : la feuille du navigateur ; 1 : la page */
     int cadre;                                           /* celui dont la feuille se lit (arbre.h, AT_CADRE), 0 : la page */
     unsigned noms[64];                                   /* un bit par classe et par attribut qu'un sélecteur nomme (cascade_nomme) */
+    unsigned autres[2][64];                              /* et par ceux dont dépend un autre élément (cascade_engage) : un frère (« .a + .b ») ; n'importe lequel (:has) */
+    struct MotAttribut mots[CASCADE_MOTS];               /* « [x*=mot] », de même */
+    int nb_mots;
+    const struct Engage *engages;
     struct { const char *t; int n; unsigned char va, cadre; } medias[CASCADE_MEDIAS];
     int nb_medias;
     int molles;                                          /* les marges qui se lisent sont « qem » (Style.marge_molle) */
@@ -175,11 +198,16 @@ struct Cascade {
     struct Pistes *pistes;
     struct Zones *zones;
     struct Comptes *comptes;
-    unsigned char filtre[1024];                          /* les ancêtres de l'élément en cours */
+    unsigned char filtre[1025];                          /* les ancêtres de l'élément en cours ; la dernière place, toujours 1 : une règle sans ancêtre */
     unsigned long nb_styles, nb_calculs;
     int plein;
     int (*zero)(void *ctx, const struct Style *s);       /* la largeur du 0 dans la police de page de ce style, en dix-millièmes de cadratin ; 0 : pas encore là. NULL sans */
     void *zero_ctx;
+    struct Condition *conditions;                        /* de 1 à nb_conditions ; NULL sans @container */
+    int nb_conditions;
+    struct Conteneur *conteneurs[32];
+    const struct Conteneur *ici;                         /* le conteneur de l'élément en cours */
+    int conteneurs_lus;                                  /* un style a demandé la taille d'un conteneur */
     int zero_vu;                                         /* une longueur en « ch » dans une police de page : à refaire quand elle arrive */
 };
 
@@ -194,6 +222,22 @@ void cascade_styler(struct Cascade *c);
 void cascade_oublier(struct Cascade *c);
 /* Un sélecteur parle peut-être de « .classe » ou de « [attribut » ; 0 : aucun, à coup sûr. */
 int cascade_nomme(const unsigned noms[64], const char *t);
+/* Un frère, ou partout n'importe quel élément, dépend-il peut-être de « .classe », de « #identifiant » ou de « [attribut=valeur » ? */
+int cascade_engage(const struct Cascade *c, const char *t, int partout);
+/* La même question, l'élément qui change connu : e[0], avec ses classes d'avant et d'après ; puis ses nb - 1 ancêtres, du plus proche au plus lointain.
+   qui[k] : le style de e[k] peut en changer ; qui[0] : celui des frères de e[0]. Rend -1 si celui d'autres encore. */
+int cascade_portent(const struct Cascade *c, const char *t, const struct Passant *e, int nb, unsigned char *qui);
+/* Les règles lues après la règle numéro ordre : cle, ce que porte l'élément qu'elles visent (son nom × 4 + 2, son identifiant × 4, une classe × 4 + 1, un attribut × 4 + 3, ou CASCADE_TOUT) ; f, ce que portent des ancêtres. Rend leur nombre, -1 si
+   l'une vise tous les éléments, ou s'il y en a plus que places. */
+#define CASCADE_TOUT 0xFFFFFFFFU
+struct RegleNeuve { unsigned cle; unsigned short f[4]; short nb, suivante; };
+int cascade_neuves(const struct Cascade *c, unsigned ordre, struct RegleNeuve *t, int places);
+/* Les règles lues feuille par feuille : celles de numéro de + 1 à a prennent les numéros vers + 1 et suivants, ou s'en vont (CASCADE_OTER). p : par de croissant. */
+#define CASCADE_OTER 0xFFFFFFFFU
+struct RangRegles { unsigned de, a, vers; };
+void cascade_ranger(struct Cascade *c, const struct RangRegles *p, int nb);
+/* Ce qu'une feuille a dont l'effet ne tient pas qu'au rang de ses règles : 1, @font-face ; 2, @layer. */
+int cascade_traits(const char *t, unsigned long n);
 int cascade_medias_tiennent(const struct Cascade *c, int vue_l);   /* les @media lus répondraient la même chose à cette largeur */
 /* Un attribut media vaut-il dans une fenêtre de vue_l pixels ? */
 int cascade_media(const char *t, int vue_l);

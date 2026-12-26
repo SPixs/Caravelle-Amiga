@@ -760,6 +760,57 @@ static void lettres_de_fond(const struct Cadre *k, const struct Affiche *a, stru
     l->liberer(t.p, t.octets, l->ctx);
 }
 
+/* La fin d'une ligne d'une zone de texte qui commence en i : à la fin de ligne tapée, ou au dernier blanc qui tient dans w pixels. */
+static int fin_de_ligne(struct Lisse *l, const struct Op *o, const char *t, int i, int n, int w)
+{
+    int f = i, prise = i, dernier;
+    while (prise < n && t[prise] != '\n') {
+        dernier = prise;
+        for (f = prise; f < n && t[f] == ' '; f++) {}
+        while (f < n && t[f] != ' ' && t[f] != '\n') f++;
+        if (((lisse_largeur_fine(l, o->sorte, o->style, 0, t + i, f - i) + 2048) >> 12) <= w) {
+            prise = f;
+            continue;
+        }
+        if (dernier > i) return dernier;
+        while (f > i + 1 && ((lisse_largeur_fine(l, o->sorte, o->style, 0, t + i, f - i) + 2048) >> 12) > w) f--;   /* un mot plus large que la zone */
+        return f;
+    }
+    return prise;
+}
+
+static void zone(const struct Cadre *k, const struct Affiche *a, const struct Op *o, struct Lisse *l, const struct Fenetre *z, int x, int y, int w, int h, const char *t, int n, int saisi, unsigned encre)
+{
+    const struct LisseSorte *s = &l->sortes[o->sorte];
+    int haut = s->montee + s->descente, places = h / haut > 0 ? h / haut : 1, i, f, rang = 0, premiere = 0, curseur = saisi ? min2(k->pt->saisie_curseur, n) : -1;
+    int c0 = saisi ? min2(k->pt->saisie_debut, k->pt->saisie_curseur) : 0, c1 = saisi ? max2(k->pt->saisie_debut, k->pt->saisie_curseur) : 0;
+    if (saisi) {                                         /* la ligne du curseur reste visible */
+        for (i = 0; (f = fin_de_ligne(l, o, t, i, n, w - 2)) < n && curseur > f; i = f + (t[f] == '\n' || t[f] == ' ')) rang++;
+        if (f < n && curseur == f + 1 && t[f] == '\n') rang++;
+        if (rang >= places) premiere = rang - places + 1;
+    }
+    for (i = rang = 0; rang < premiere + places; rang++) {
+        int yl = y + (rang - premiere) * haut, suite;
+        f = fin_de_ligne(l, o, t, i, n, w - 2);
+        suite = f + (f < n && (t[f] == '\n' || t[f] == ' '));
+        if (rang >= premiere) {
+            int xa, xz;
+            if (saisi && c1 > c0 && c0 < suite && c1 > i) {
+                xa = (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + i, max2(c0, i) - i) + 2048) >> 12);
+                xz = (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + i, min2(c1, f) - i) + 2048) >> 12) + (c1 > f ? 4 : 0);
+                if (xz > xa) rectangle(k, a, o, x + xa, yl, min2(xz - xa, w - xa), haut, 0xB4D5FE, 255, 0);
+            }
+            if (saisi && curseur >= i && (curseur < suite || (curseur == n && suite >= n && !(f < n)))) {
+                xa = (int)((lisse_largeur_fine(l, o->sorte, o->style, 0, t + i, min2(curseur, f) - i) + 2048) >> 12);
+                rectangle(k, a, o, x + min2(xa, w - 1), yl, 1, haut, encre, 255, 0);
+            }
+            if (f > i) texte(k, z, l, o->sorte, o->style & 3, (x + k->ox) * 64, yl + k->oy + s->montee, t + i, f - i, 0, encre, o->alpha, 0);
+        }
+        if (f >= n) break;
+        i = suite;
+    }
+}
+
 static void champ(const struct Cadre *k, const struct Affiche *a_, const struct Op *o, const struct Champ *c, struct Lisse *l, int choisi)
 {
     const struct Boite *b = (const struct Boite *)o->p;
@@ -788,6 +839,10 @@ static void champ(const struct Cadre *k, const struct Affiche *a_, const struct 
         t = etoiles;
     }
     if (!fenetre(k, a_, o, x, o->y, w, o->h, &z)) return;
+    if (c->genre == CHAMP_ZONE) {
+        zone(k, a_, o, l, &z, x, y, w, h, t, n, saisi, gris ? 0x757575 : encre);
+        return;
+    }
     if (c->genre == CHAMP_CHOIX) {                       /* sa flèche, à droite */
         int m = o->x + o->l - 14 + k->ox, v = o->y + o->h / 2 - 1 + k->oy;
         for (i = 0; i < 4; i++) {
@@ -808,24 +863,29 @@ static void champ(const struct Cadre *k, const struct Affiche *a_, const struct 
         if (xz > xa) rectangle(k, a_, o, xa, haut, min2(xz - xa, w), s->montee + s->descente, 0xB4D5FE, 255, 0);
         rectangle(k, a_, o, min2(xq, x + w - 1), haut, 1, s->montee + s->descente, encre, 255, 0);
     }
-    texte(k, &z, l, o->sorte, o->style & 3, (x + k->ox) * 64, y + k->oy + (b->n && b->n->balise == B_TEXTAREA ? 0 : (h - s->montee - s->descente) / 2) + s->montee, t + debut, n - debut, 0,
+    texte(k, &z, l, o->sorte, o->style & 3, (x + k->ox) * 64, y + k->oy + (h - s->montee - s->descente) / 2 + s->montee, t + debut, n - debut, 0,
           gris ? 0x757575 : encre, o->alpha, 0);
 }
 
-static void coche(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
+static void coche(const struct Cadre *k, const struct Affiche *a, const struct Op *o, const struct Champ *c, int choisi)
 {
     short r[4];
-    int i, rond = (o->n & 1) ? o->l / 2 : 2;
+    int i, rond = (o->n & 1) ? o->l / 2 : 2, prise = c ? c->coche : (o->n & 2) != 0;
+    if (choisi) {                                        /* choisie au clavier */
+        unsigned f = rvb_de(k->pt->choix_fond);
+        for (i = 0; i < 4; i++) r[i] = (short)(rond + 2);
+        rectangle(k, a, o, o->x - 2, o->y - 2, o->l + 4, o->h + 4, f, 255, r);
+    }
     for (i = 0; i < 4; i++) r[i] = (short)rond;
-    rectangle(k, a, o, o->x, o->y, o->l, o->h, o->n & 2 && !(o->n & 1) ? 0x0075FF : 0x767676, o->alpha, r);
-    if (o->n & 2 && !(o->n & 1)) {                       /* cochée : un trait blanc */
+    rectangle(k, a, o, o->x, o->y, o->l, o->h, prise && !(o->n & 1) ? 0x0075FF : 0x767676, o->alpha, r);
+    if (prise && !(o->n & 1)) {                       /* cochée : un trait blanc */
         for (i = 0; i < 3; i++) rectangle(k, a, o, o->x + 3 + i, o->y + 6 + i, 2, 2, 0xFFFFFF, 255, 0);
         for (i = 0; i < 5; i++) rectangle(k, a, o, o->x + 5 + i, o->y + 8 - i, 2, 2, 0xFFFFFF, 255, 0);
         return;
     }
     for (i = 0; i < 4; i++) r[i] = (short)max2(0, rond - 1);
     rectangle(k, a, o, o->x + 1, o->y + 1, o->l - 2, o->h - 2, 0xFFFFFF, o->alpha, r);
-    if (o->n & 2) {
+    if (prise) {
         for (i = 0; i < 4; i++) r[i] = (short)((o->l - 6) / 2);
         rectangle(k, a, o, o->x + 3, o->y + 3, o->l - 6, o->h - 6, 0x0075FF, o->alpha, r);
     }
@@ -886,7 +946,7 @@ void peindre_affiche(const struct Peintre *pt, const struct Affiche *a, const st
             case OP_OMBRE: if (pt->couleurs_page) ombre(&k, a, o); break;
             case OP_OMBRE_TEXTE: if (pt->couleurs_page) ombre_lettres(&k, a, l, o); break;
             case OP_OMBRE_IMAGE: if (pt->couleurs_page) ombre_image(&k, a, l, o); break;
-            case OP_COCHE: coche(&k, a, o); break;
+            case OP_COCHE: coche(&k, a, o, o->n >> 2 && (o->n >> 2) <= nb_champs ? champs + (o->n >> 2) - 1 : 0, o->lien && o->lien == pt->lien_choisi); break;
             case OP_PUCE: {
                 short r[4];
                 int j;
@@ -901,19 +961,26 @@ void peindre_affiche(const struct Peintre *pt, const struct Affiche *a, const st
             case OP_TEXTE: {
                 const struct LisseSorte *s = &l->sortes[o->sorte];
                 struct Fenetre z;
-                int choisi = o->lien && o->lien == pt->lien_choisi, y = o->y - s->montee, x = o->x >> 6;
+                int choisi = o->lien && o->lien == pt->lien_choisi, y = o->y - s->montee, x = o->x >> 6, j;
+                const struct Part *q;
                 unsigned c = o->couleur;
                 if (!fenetre(&k, a, o, x - 8, y - 4, (o->l >> 6) + 24, s->montee + s->descente + 8, &z)) break;
                 if (!pt->couleurs_page) c = rvb_de(o->lien ? pt->lien : pt->encre);
                 else if ((o->style & ENCRE_FOND) && !choisi) {
                     lettres_de_fond(&k, a, l, o, &z);
-                    break;
+                    goto trouve;
                 }
                 if (choisi) {
                     rectangle(&k, a, o, x, y, ((o->x + o->l + 63) >> 6) - x, s->montee + s->descente, rvb_de(pt->choix_fond), 255, 0);
                     c = rvb_de(pt->choix_texte);
                 }
                 texte(&k, &z, l, o->sorte, o->style & ~ENCRE_FOND, o->x + k.ox * 64, o->y + k.oy, (const char *)o->p, o->n, o->h, c, o->alpha, 0);
+            trouve:
+                for (j = 0; (q = trouve_part(pt->marques, pt->nb_marques, (const char *)o->p, o->n, j)); j++) {   /* le mot trouvé, par-dessus */
+                    if (!fenetre(&k, a, o, (int)q->x, y, q->l, s->montee + s->descente, &z)) continue;
+                    rectangle(&k, a, o, (int)q->x, y, q->l, s->montee + s->descente, rvb_de(pt->choix_fond), 255, 0);
+                    texte(&k, &z, l, o->sorte, o->style & ~ENCRE_FOND, o->x + k.ox * 64, o->y + k.oy, (const char *)o->p, o->n, o->h, rvb_de(pt->choix_texte), 255, 0);
+                }
                 break;
             }
             case OP_CHAMP: champ(&k, a, o, o->n < nb_champs ? champs + o->n : 0, l, o->lien && o->lien == pt->lien_choisi); break;

@@ -27,11 +27,13 @@ unsigned long image_travail(const unsigned char *octets, unsigned long n, int la
 int image_preparer(const unsigned char *octets, unsigned long n, int largeur, int hauteur, struct Palette *p,
                    void *travail, unsigned long taille, unsigned char *stylos, int rangee,
                    const unsigned char *fond);
-/* S170 : les mêmes en RVB24, à l'échelle de Chrome, pour la partie k de l'image (echelle.h ; NULL : entière). */
+/* S170 : les mêmes en RVB24, à l'échelle de Chrome, pour la partie k de l'image (echelle.h ; NULL : entière). a_part, si on le donne :
+   ce qu'une réserve peut fournir par morceaux, non compté dans le travail ; NULL et une réserve NULL : tout d'un bloc. */
 struct Partie;
-unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, int *erreur);
+struct Reserve;
+unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, int *erreur, unsigned long *a_part);
 int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, void *travail,
-                       unsigned long taille, unsigned char *rvb, long rangee, const unsigned char *fond);
+                       unsigned long taille, unsigned char *rvb, long rangee, const unsigned char *fond, struct Reserve *reserve);
 /* La taille à pleine échelle d'après le début du fichier (S47) : 1 si elle est lue (GIF, PNG, JPEG, WebP), 0 s'il faut
    plus d'octets ou si le format n'est pas reconnu. */
 /* Rend 2 pour un <svg> qui n'a que des proportions (S171) : la place offerte fait sa taille ; svg_proportions (svg.h) les donne plus justes. */

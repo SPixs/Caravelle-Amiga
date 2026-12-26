@@ -13,7 +13,14 @@ La vitesse, sur un 68020 surtout :
 - un opérande se lit d'un mot, même à une adresse impaire (cutils.h) ; les sauts en avant ne comptent plus pour l'interruption ; une comparaison suivie
   d'un saut court ne fait qu'un passage ; un nom posé sur la pile et un objet testé, sans appel ;
 - les derniers blocs vides sont gardés (JS_MALLOC_SPARES), au lieu d'être rendus et redemandés sans cesse.
+- une fonction C appelée depuis le code compilé l'est directement (JS_CALL_FROM_BYTECODE) ; « x.nom » et « x[i] », quand x est une variable de la fonction, ne font qu'un
+  code (OP_get_x_field, OP_get_x_index) ; dup, un saut et drop, un seul passage ; NaN et les entiers se reconnaissent aux bits d'un double ;
+- le compilateur ne relit plus tout le reste du script pour savoir si « ( » ouvre une fonction fléchée et « [ » ou « { » un motif (js_parse_maybe_arrow, js_parse_maybe_pattern),
+  ni pour lire « use strict » (js_parse_directives) ;
+- une expression régulière saute d'abord au premier caractère qui peut la commencer (lre_first_chars, lre_exec_search), et test() ne fabrique pas de résultat.
+D'une source raccourcie (JS_SHORT_SOURCE), toString() garde aussi ce que des scripts y cherchent : this._super(), require("…") (source_marks).
 Le format compilé est le même sur toutes les machines, expressions régulières comprises (lre_byte_swap, BC_VERSION) : js/dom.js est compilé au PC, à la construction.
-Le DOM de js/dom.js, parcouru en C : JS_WalkNodes et JS_MatchNode (sélecteurs), JS_ReadTag (une balise), JS_OwnField, JS_PrototypeOf.
+Le DOM de js/dom.js, parcouru en C : JS_WalkNodes et JS_MatchNode (sélecteurs), JS_ReadTag (une balise), JS_WriteNodes (écrire du HTML),
+JS_ClosestNode, JS_ChildNodes, JS_OwnField, JS_NextField, JS_PrototypeOf ; JS_FlatText et JS_AtomText8 (un texte sans le copier).
 Fonctions ajoutées : JS_Trim (tables et textes au plus juste, textes égaux partagés), JS_MallocSize, JS_StringToUTF8 (sans copie intermédiaire).
 JS_NewStringLen : un octet qui n'est pas de l'UTF-8 donne un seul caractère de remplacement, comme dans les navigateurs ; il n'avale plus le suivant.

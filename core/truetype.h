@@ -9,10 +9,14 @@
 #define TRUETYPE_H
 #include "contour.h"
 
+#define TT_PAIRES 6
 struct Tt {
     const unsigned char *d;
     unsigned long n;
     unsigned long loca, glyf, n_glyf, hmtx, cmap, kern, n_kern;
+    unsigned long paires[TT_PAIRES];                     /* GPOS : les listes de paires de sa fonction « kern » ; elles passent avant la table kern */
+    int nb_paires;
+    unsigned long seule;                                 /* et la liste qui y change l'avance de glyphes seuls ; 0 sans */
     int format_cmap, loca_long, nb, nb_hm, unites;       /* unites : par cadratin */
     int montee, descente, interligne;                    /* hhea, en unités ; descente positive vers le bas */
     int haut_x, haut_cap;                                /* le haut plat de « x » et de « H », 0 sans */
@@ -34,9 +38,9 @@ int tt_glyphe(const struct Tt *t, unsigned long point);  /* le numéro du glyphe
 long tt_avance(const struct Tt *t, int glyphe, int px10);
 long tt_avance_fine(const struct Tt *t, int glyphe, int px10);   /* S160 : en 4 096es de pixel */
 long tt_echelle_fine(const struct Tt *t, long unites, int px10);
-/* Ses crénages en unités de la police, par numéro du glyphe de droite (t->nb cases, à zéro à l'appel) ; puis l'un d'eux à l'échelle. */
+/* Ses crénages en unités de la police avec ceux de ces 256 glyphes de droite, par leur numéro (t->nb cases, à zéro à l'appel) ; puis l'un d'eux à l'échelle. */
 long tt_paire(const struct Tt *t, int gauche, int droite);   /* le crénage d'une paire, en unités de la police */
-void tt_crenages(const struct Tt *t, int gauche, short *rang);
+void tt_crenages(const struct Tt *t, int gauche, const unsigned short *droites, short *rang);
 long tt_echelle(const struct Tt *t, long unites, int px10);
 /* Met à 1 ceux de ces n glyphes qui ont au moins une paire à leur droite, 0 aux autres. */
 void tt_crenes(const struct Tt *t, unsigned char *par_glyphe, int n);

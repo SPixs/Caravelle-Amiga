@@ -3,7 +3,9 @@
 #include <proto/exec.h>
 #include <graphics/text.h>
 #include <graphics/view.h>
+#include <intuition/sghooks.h>
 #include <libraries/gadtools.h>
+#include <utility/hooks.h>
 #include <proto/diskfont.h>
 #include <proto/dos.h>
 #include <proto/gadtools.h>
@@ -17,6 +19,7 @@
 #include "vue.h"
 #include "moteur.h"
 #include "symboles.h"
+#include "langue.h"
 #include "image.h"
 
 #define MARGE 8
@@ -46,7 +49,7 @@ static UiScrollLayout disposition;
 static int glisse;                       /* un bouton de barre a été tenu depuis la dernière fois que la page a suivi */
 static Gui ui;
 static UiEdit edition;
-enum { OUTILS = 4, OUTIL_PAS = UI_CRYSTAL_STEP, JAUGE = 80 };
+enum { OUTILS = 5, OUTIL_PAS = UI_CRYSTAL_STEP, JAUGE = 80 };
 
 static int taille(const char *t)
 {
@@ -131,7 +134,7 @@ static Rect outil_rect(const struct Vue *v, int id)
 {
     if (v->rvb) return horizon_outil(id - VUE_OUTIL_PRECEDENT);
     if (v->boutons) return (Rect){(short)(v->gauche + 4 + BOUTON_PAS * (id - VUE_OUTIL_PRECEDENT)), (short)(v->fenetre->BorderTop + 2), BOUTON_L,
-                                  (short)(v->haut - v->fenetre->BorderTop - 4)};
+                                  (short)(v->haut - v->onglets_haut - v->fenetre->BorderTop - 4)};
     Rect r = {(short)(v->ui_x + 6 + OUTIL_PAS * (id - VUE_OUTIL_PRECEDENT)), v->ui_outils, UI_TOOL_W, UI_TOOL_H};
     return r;
 }
@@ -144,11 +147,30 @@ static Rect champ_rect(const struct Vue *v)
     return r;
 }
 
+/* Le bouton du menu : trois traits, que Rivage UI n'a pas parmi ses pictogrammes. */
+static void menu_dessiner(struct Vue *v, Rect r, int presse)
+{
+    int k;
+    if (v->boutons) {
+        const UWORD *s = v->boutons;
+        int y = r.y + (r.h - 8 * vue_echelle) / 2;
+        relief(s, r, presse, s[presse ? FILLPEN : BACKGROUNDPEN]);
+        for (k = 0; k < 3; k++) gui_pixels(&ui, r.x + (r.w - 14) / 2, y + 3 * k * vue_echelle, 14, vue_echelle, s[presse ? FILLTEXTPEN : TEXTPEN]);
+        return;
+    }
+    ui_tool(&ui, r, UI_GLYPHS, presse, 1, 0);            /* un bouton vide */
+    for (k = 0; k < 3; k++) gui_box(&ui, r.x + (r.w - 14) / 2, r.y + (r.h - 7) / 2 + 3 * k, 14, 1, 1);
+}
+
 static void outil_dessiner(struct Vue *v, int id)
 {
     if (v->rvb) {                                    /* Horizon : la rangée entière, ses cartes et ses icônes */
         horizon_outils(v->outil_presse ? v->outil_presse - VUE_OUTIL_PRECEDENT + 1 : 0, v->peut_reculer,
                        v->peut_avancer, v->en_cours);
+        return;
+    }
+    if (id == VUE_OUTIL_MENU) {
+        menu_dessiner(v, outil_rect(v, id), v->outil_presse == id);
         return;
     }
     int glyphe = id == VUE_OUTIL_PRECEDENT ? UI_GLYPH_BACK : id == VUE_OUTIL_SUIVANT ? UI_GLYPH_FORWARD
@@ -170,10 +192,78 @@ static void champ_dessiner(struct Vue *v)
     ui_crystal_field(&crystal, &ui, champ_rect(v), v->saisie, taille(v->saisie), v->saisie_active ? &edition : NULL);
 }
 
-/* La bande du haut : son fond, les outils et le champ. */
+/* L'onglet rang dans sa rangée, en pixels : tous de la même largeur, sans dépasser une largeur commode. */
+static Rect onglet_rect(const struct Vue *v, int rang)
+{
+    int l = (v->cadre_largeur - 12 - 4 * (v->nb_onglets - 1)) / v->nb_onglets, large = v->rvb ? 240 : 176;
+    if (l > large) l = large;
+    Rect r = {(short)(v->gauche + 6 + (l + 4) * rang), (short)(v->haut - v->onglets_haut + 1), (short)l, (short)(v->onglets_haut - 1)};
+    return r;
+}
+
+enum { CROIX = 10, CROIX_ZONE = 22 };                    /* le côté de la croix, et ce qui y répond au bout de l'onglet */
+
+/* Une croix : carrée en vraies couleurs, où les pixels le sont ; ailleurs, une rangée vaut vue_echelle lignes. */
+static void croix_dessiner(struct Vue *v, int x, int y, ULONG couleur)
+{
+    int k, n = v->rvb ? CROIX - 1 : CROIX / 2;
+    for (k = 0; k < n; k++) {
+        if (v->rvb) {
+            horizon_remplir((Rect){(short)(x + k), (short)(y + k), 2, 1}, couleur);
+            horizon_remplir((Rect){(short)(x + CROIX - 2 - k), (short)(y + k), 2, 1}, couleur);
+        } else {
+            gui_pixels(&ui, x + 2 * k, y + k * vue_echelle, 2, vue_echelle, (int)couleur);
+            gui_pixels(&ui, x + CROIX - 2 - 2 * k, y + k * vue_echelle, 2, vue_echelle, (int)couleur);
+        }
+    }
+}
+
+/* La rangée d'onglets, dès le deuxième : un titre coupé à sa place et une croix ; celui qui est montré touche la page. */
+static void onglets_dessiner(struct Vue *v)
+{
+    int k, n, haut = v->haut - v->onglets_haut;
+    if (!v->onglets_haut) return;
+    Rect rangee = {v->gauche, (short)haut, (short)(v->cadre_largeur - (v->horizon ? 2 * v->gauche : 0)), v->onglets_haut};   /* Horizon refuse ce qui dépasse */
+    if (v->rvb) horizon_remplir(rangee, horizon_pixels()->paper);
+    else {
+        gui_pixels(&ui, rangee.x, haut, rangee.w, rangee.h, v->boutons ? v->boutons[BACKGROUNDPEN] : MIST_BASE);
+        gui_pixels(&ui, rangee.x, v->haut - 1, rangee.w, 1, v->boutons ? v->boutons[SHADOWPEN] : 68);
+    }
+    for (k = 0; k < v->nb_onglets; k++) {
+        Rect r = onglet_rect(v, k);
+        int montre = k == v->onglet - 1, place = r.w - 8 - CROIX_ZONE, x = r.x + 8, croix = r.x + r.w - CROIX - 6;
+        const char *t = v->onglets[k];
+        if (v->rvb) {
+            const UiHorizonSurface *s = horizon_pixels();
+            horizon_remplir(r, montre ? 0xffffffUL : v->horizon ? s->soft : s->selected);     /* sur le Workbench, soft est la couleur d'une bande sombre */
+            if (montre) horizon_remplir((Rect){r.x, r.y, r.w, 3}, s->accent);
+            horizon_lettre(t, x, r.y + r.h / 2 + 1, place, s->title);
+            croix_dessiner(v, croix, r.y + (r.h - CROIX) / 2 + 1, s->title);
+        } else if (v->boutons) {
+            int encre = v->boutons[montre ? FILLTEXTPEN : TEXTPEN];
+            r.h--;
+            relief(v->boutons, r, 0, v->boutons[montre ? FILLPEN : BACKGROUNDPEN]);
+            for (n = taille(t); n > 0 && TextLength(ui.rp, (CONST_STRPTR)t, n) > place; n--) {}
+            SetAPen(ui.rp, encre);
+            Move(ui.rp, x, r.y + 2 + v->base);
+            Text(ui.rp, (CONST_STRPTR)t, n);
+            croix_dessiner(v, croix, r.y + (r.h - 5 * vue_echelle) / 2, (ULONG)encre);
+        } else {
+            int y = (haut + vue_echelle - 1) / vue_echelle + 2;
+            gui_pixels(&ui, r.x, r.y, r.w, r.h - !montre, montre ? MIST_GLINT : MIST_CARD);
+            gui_pixels(&ui, r.x, r.y, r.w, vue_echelle, montre ? gui_accent(&ui) : MIST_EDGE);
+            gui_text(&ui, x, y, t, MIST_INK, place / 8);
+            croix_dessiner(v, croix, (y + 1) * vue_echelle, MIST_INK);
+        }
+    }
+    if (v->rvb) horizon_presenter(rangee);
+}
+
+/* La bande du haut : son fond, les outils et le champ, puis les onglets. */
 static void cadre_dessiner(struct Vue *v)
 {
-    int id;
+    int id, bas = v->haut - v->onglets_haut;
+    onglets_dessiner(v);
     if (v->rvb) {                                    /* le titre, la rangée d'outils et le champ */
         horizon_titre(v->titre[0] ? v->titre : "Caravelle");
         outil_dessiner(v, VUE_OUTIL_PRECEDENT);
@@ -181,13 +271,13 @@ static void cadre_dessiner(struct Vue *v)
         return;
     }
     if (v->boutons) {                                    /* le gadget d'adresse se redessine lui-même */
-        gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, 4 + BOUTON_PAS * OUTILS, v->haut - v->fenetre->BorderTop, v->boutons[BACKGROUNDPEN]);
-        for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_ACCUEIL; id++) outil_dessiner(v, id);
+        gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, 4 + BOUTON_PAS * OUTILS, bas - v->fenetre->BorderTop, v->boutons[BACKGROUNDPEN]);
+        for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_MENU; id++) outil_dessiner(v, id);
         return;
     }
-    gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, v->cadre_largeur, v->haut - v->fenetre->BorderTop, MIST_BASE);
-    gui_pixels(&ui, v->gauche, v->haut - 1, v->cadre_largeur, 1, 68);
-    for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_ACCUEIL; id++) outil_dessiner(v, id);
+    gui_pixels(&ui, v->gauche, v->fenetre->BorderTop, v->cadre_largeur, bas - v->fenetre->BorderTop, MIST_BASE);
+    gui_pixels(&ui, v->gauche, bas - 1, v->cadre_largeur, 1, 68);
+    for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_MENU; id++) outil_dessiner(v, id);
     champ_dessiner(v);
 }
 
@@ -388,6 +478,19 @@ static struct TextFont *police_grasse(const char *nom)
     return ouvrir_police(gras);
 }
 
+static struct Hook champ_crochet;                        /* défini avec les champs */
+
+/* Les barres de Rivage UI (S69) entre ce qui précède la page (l'adresse, les onglets) et la bande d'état : 18 colonnes à droite, 9 unités en bas. La page dans
+   ce qu'elles laissent, en lignes entières ; le reste de sa hauteur prend le fond de la page. */
+static void page_disposer(struct Vue *v)
+{
+    Rect zone = {v->gauche, v->haut, v->cadre_largeur, (short)(v->etat_haut - v->haut)};
+    disposition = ui_scroll_layout(zone);
+    v->largeur = disposition.page.w;
+    v->page_hauteur = disposition.page.h;
+    v->hauteur = v->page_hauteur / v->hligne * v->hligne;
+}
+
 BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG idcmp, const char *demande,
                 const char *const *grandes)
 {
@@ -412,6 +515,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->boutons = NULL;
     v->outil_presse = v->peut_reculer = v->peut_avancer = v->en_cours = v->https = 0;
     v->progres = v->progres_total = 0;
+    v->onglets_haut = 0;
     v->fenetre = horizon_ouvrir(idcmp, s->Width * 9 / 10, s->Height - 44 - 150);   /* le Dock reste dégagé */
     v->rvb = v->horizon = v->fenetre != NULL;
     if (!v->horizon) v->fenetre = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Left, 0, WA_Top, dessus,
@@ -540,7 +644,8 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
         ng.ng_TextAttr = s->Font;
         ng.ng_VisualInfo = v->visuel;
         ng.ng_GadgetID = VUE_ID_ADRESSE;
-        if (g) v->adresse = CreateGadget(STRING_KIND, g, &ng, GTST_MaxChars, VUE_ADRESSE_MAX, TAG_END);
+        if (g) v->adresse = CreateGadget(STRING_KIND, g, &ng, GTST_MaxChars, VUE_ADRESSE_MAX,
+                                               GTST_EditHook, (ULONG)&champ_crochet, TAG_END);
         if (v->adresse) {
             AddGList(f, v->gadgets, -1, -1, NULL);
             RefreshGList(v->gadgets, f, NULL, -1);
@@ -554,13 +659,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->etat_hauteur = v->hligne + 2;
     if (v->rivage && v->etat_hauteur < 12 * vue_echelle) v->etat_hauteur = 12 * vue_echelle;   /* la bande de Rivage */
     v->etat_haut = v->haut + interieur - v->etat_hauteur;
-    /* Les barres de Rivage UI (S69) entre la barre d'adresse et la bande d'état : 18 colonnes à droite, 9 unités en
-       bas. La page dans ce qu'elles laissent, en lignes entières ; le reste de sa hauteur prend le fond de la page. */
-    Rect zone = {v->gauche, v->haut, v->cadre_largeur, (short)(v->etat_haut - v->haut)};
-    disposition = ui_scroll_layout(zone);
-    v->largeur = disposition.page.w;
-    v->page_hauteur = disposition.page.h;
-    v->hauteur = v->page_hauteur / v->hligne * v->hligne;
+    page_disposer(v);
     v->barres_stylos = v->rivage ? NULL : e->dri->dri_Pens;
     }
     barre_v = barre_h = (UiScroll){0};
@@ -664,6 +763,9 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
 void vue_fermer(struct Vue *v)
 {
     int fl;
+    FreeVec(v->choisies);
+    v->choisies = NULL;
+    v->choisi = 0;
     if (v->g && v->g->lisse) {                           /* RF85 */
         lisse_vider(&lisse);
     }
@@ -772,11 +874,16 @@ const char *vue_texte_adresse(const struct Vue *v)
     return v->adresse ? (const char *)((struct StringInfo *)v->adresse->SpecialInfo)->Buffer : "";
 }
 
+int vue_outil_x(const struct Vue *v, int id)
+{
+    return v->rivage || v->boutons ? outil_rect(v, id).x : v->gauche;
+}
+
 int vue_outil_a(const struct Vue *v, WORD x, WORD y)
 {
     int id, ly = v->boutons ? y : widget_y(y);
     if (!v->rivage && !v->boutons) return 0;
-    for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_ACCUEIL; id++)
+    for (id = VUE_OUTIL_PRECEDENT; id <= VUE_OUTIL_MENU; id++)
         if (inside(outil_rect(v, id), x, ly)) return id;
     return !v->boutons && inside(champ_rect(v), x, ly) ? VUE_OUTIL_CHAMP : 0;
 }
@@ -1411,6 +1518,7 @@ static void dessiner_champ(struct Vue *v, const struct Page *p, const struct Mor
     WORD n = 0, debut = 0;
     while (t[n]) n++;
     if (c->genre == CHAMP_MOTDEPASSE) {
+        if (n > CHAMP_MAX) n = CHAMP_MAX;                /* la valeur donnée par la page peut être plus longue */
         for (i = 0; i < (unsigned)n; i++) etoiles[i] = '*';
         t = etoiles;
     }
@@ -1471,8 +1579,27 @@ static void texte_symboles(struct Vue *v, struct RastPort *rp, LONG x, WORD y, W
     }
 }
 
+#define PARTS_CHOISIES 512
+
+/* Ce qui se montre par-dessus la page : le texte choisi autour de la vue, sinon le mot trouvé. */
+static const struct Part *vue_marques(struct Vue *v, const struct Page *p, int *nb)
+{
+    if (!v->choisi) {
+        *nb = v->trouve.nb;
+        return v->trouve.parts;
+    }
+    if (v->choisies_a != v->defilement) {
+        v->choisies_a = v->defilement;
+        v->nb_choisies = page_choisir(p, v->g, &v->choisi_a, &v->choisi_b, v->defilement - v->hauteur, v->defilement + 2 * v->hauteur, v->choisies, PARTS_CHOISIES);
+    }
+    *nb = v->nb_choisies;
+    return v->choisies;
+}
+
 static void dessiner_ligne(struct Vue *v, const struct Page *p, const struct Ligne *l)
 {
+    int nb_marques;
+    const struct Part *marques = vue_marques(v, p, &nb_marques);
     struct RastPort *rp = v->rp;
     WORD y = (WORD)(v->haut + (l->y - v->defilement));
     unsigned k;
@@ -1578,6 +1705,18 @@ static void dessiner_ligne(struct Vue *v, const struct Page *p, const struct Lig
             SetAPen(rp, v->choix_texte);
         }
         texte_symboles(v, rp, XP(v) + m->x, y, h, base, m, MEP_TABLE_T(m->style, taille));
+        const struct Part *q;
+        int i;
+        for (i = 0; (q = trouve_part(marques, nb_marques, m->texte, m->n, i)); i++) {   /* le mot trouvé, par-dessus */
+            struct Morceau mot = *m;
+            mot.x = (short)q->x;
+            mot.texte = (char *)q->t;
+            mot.n = (unsigned short)q->n;
+            SetAPen(rp, v->choix_fond);
+            RectFill(rp, XP(v) + q->x, y, XP(v) + q->x + q->l - 1, y + h - 1);
+            SetAPen(rp, v->choix_texte);
+            texte_symboles(v, rp, XP(v) + q->x, y, h, base, &mot, MEP_TABLE_T(m->style, taille));
+        }
     }
     if (actuelle != v->texte_police) SetFont(rp, v->texte_police);
     SetSoftStyle(rp, 0, v->styles);
@@ -1693,6 +1832,7 @@ static void peintre_horizon(struct Vue *v, const struct Page *p, struct Peintre 
     pt->champ_fond = rvb_de(v->h_teintes[7]);
     pt->couleurs_page = v->couleurs_page;
     pt->lien_choisi = v->lien_choisi;
+    pt->marques = vue_marques(v, p, &pt->nb_marques);
     pt->saisie = champ_saisie_texte(&pt->saisie_debut, &pt->saisie_curseur);
     pt->saisie_lien = v->champ_lien;
     pt->couleur = h_couleur;
@@ -2359,11 +2499,63 @@ void vue_etat(struct Vue *v, const char *texte)
     Text(rp, (CONST_STRPTR)texte, n);
 }
 
+void vue_onglet_titre(struct Vue *v, int rang, const char *titre)
+{
+    char *t = v->onglets[rang], s[3];
+    int n = 0, i, k, m;
+    if (!titre[0]) titre = TEXTE(ONGLET_VIDE);
+    for (i = 0; titre[i]; i++) {
+        m = symbole_ascii(titre[i], s);
+        if (n + m > VUE_ONGLET_TITRE - 1) break;
+        for (k = 0; k < m; k++) t[n++] = s[k];
+    }
+    t[n] = 0;
+}
+
+int vue_onglets(struct Vue *v, int onglet, int nb)
+{
+    int h = nb < 2 ? 0 : v->rvb ? (v->horizon ? 32 : 26) : v->rivage ? 12 * vue_echelle : v->boutons ? v->hligne + 6 : 0;
+    int change = h != v->onglets_haut;
+    v->onglet = onglet;
+    v->nb_onglets = nb;
+    if (change && v->rvb) {
+        horizon_onglets(h);
+        horizon_disposer(v);
+    } else if (change) {
+        v->haut += h - v->onglets_haut;
+        page_disposer(v);
+    }
+    v->onglets_haut = (WORD)h;
+    vue_titre(v, v->titre_page);
+    return change;
+}
+
+int vue_onglet_a(const struct Vue *v, WORD x, WORD y, int *ferme)
+{
+    int k;
+    if (!v->onglets_haut) return -1;
+    for (k = 0; k < v->nb_onglets; k++) {
+        Rect r = onglet_rect(v, k);
+        if (!inside(r, x, y)) continue;
+        *ferme = x >= r.x + r.w - CROIX_ZONE;
+        return k;
+    }
+    return -1;
+}
+
 void vue_titre(struct Vue *v, const char *titre)
 {
     static const char debut[] = "Caravelle - ";
-    int n = 0, i;
+    for (int k = 0; titre != v->titre_page && k < PAGE_TITRE; k++) if (!(v->titre_page[k] = titre[k])) break;
+    int n = 0, i, debut_titre = sizeof("Caravelle") - 1;
     for (i = 0; debut[i]; i++) v->titre[n++] = debut[i];
+    if (v->nb_onglets > 1) {
+        v->titre[n++] = (char)('0' + v->onglet);
+        v->titre[n++] = '/';
+        v->titre[n++] = (char)('0' + v->nb_onglets);
+        debut_titre = n;
+        v->titre[n++] = ' ';
+    }
     for (i = 0; titre[i]; i++) {                         /* RF2 : un symbole en ASCII */
         char s[3];
         int k, m = symbole_ascii(titre[i], s);
@@ -2373,10 +2565,14 @@ void vue_titre(struct Vue *v, const char *titre)
     /* Pas de titre, ou la page d'accueil, dont le titre est « Caravelle » : « Caravelle » seul. */
     static const char nom[] = "Caravelle";
     for (i = 0; nom[i] && titre[i] == nom[i]; i++) {}
-    if (!titre[0] || (!nom[i] && !titre[i])) n = sizeof(nom) - 1;
+    if (!titre[0] || (!nom[i] && !titre[i])) n = debut_titre;
     v->titre[n] = 0;
     if (v->horizon) horizon_titre(v->titre);
     else SetWindowTitles(v->fenetre, (CONST_STRPTR)v->titre, (CONST_STRPTR)~0);
+    if (v->onglets_haut) {
+        vue_onglet_titre(v, v->onglet - 1, titre);
+        onglets_dessiner(v);
+    }
 }
 
 unsigned vue_lien_a(const struct Vue *v, const struct Page *p, WORD x, WORD y)
@@ -2411,10 +2607,69 @@ unsigned vue_lien_a(const struct Vue *v, const struct Page *p, WORD x, WORD y)
     return 0;
 }
 
-static BOOL champ_poser(struct Vue *v, unsigned lien, const char *valeur, int max, WORD x, WORD y, WORD l)
+/* Un mot de passe dans un gadget de saisie : le gadget ne tient que des étoiles, ce qui est tapé est gardé ici. Chaque touche arrive déjà faite dans
+   WorkBuffer : la longueur et le curseur disent ce qui a changé. L'annulation d'Intuition (Amiga-Q) rendrait des étoiles : refusée.
+   Appelé par la tâche d'Intuition : aucun appel au système. */
+static char champ_secret[CHAMP_MAX + 1];
+
+/* Ctrl-C et Ctrl-V (ou Amiga droite) : le gadget les refuserait ; il se termine et GADGETUP porte la touche. Tab aussi : Intuition activerait
+   le gadget suivant de la fenêtre, la barre d'adresse, et un mot de passe s'y taperait en clair. */
+__attribute__((used)) ULONG champ_touche(struct SGWork *w, ULONG *message)
 {
+    UWORD code = w->Code;
+    if (*message != SGH_KEY) return 0;
+    if (w->IEvent && (w->IEvent->ie_Qualifier & IEQUALIFIER_RCOMMAND)) code &= 31;
+    else if (code >= 32) return ~0UL;
+    if (code == 3 || code == 9 || code == 22) {
+        w->Code = code;
+        w->Actions = SGA_END;
+    }
+    return ~0UL;
+}
+
+__attribute__((used)) ULONG champ_secret_touche(struct SGWork *w, ULONG *message)
+{
+    int avant = w->StringInfo->NumChars, apres = w->NumChars, ici = w->BufferPos, i;
+    if (!champ_touche(w, message)) return 0;
+    if (w->Actions == SGA_END) return ~0UL;
+    if (w->EditOp == EO_RESET || w->EditOp == EO_UNDO || w->EditOp == EO_BIGCHANGE) {
+        w->Actions = SGA_BEEP;
+        return ~0UL;
+    }
+    if (!(w->Actions & SGA_USE) || avant > CHAMP_MAX || apres > CHAMP_MAX) return ~0UL;
+    if (w->EditOp == EO_INSERTCHAR && apres == avant + 1 && ici > 0) {
+        for (i = apres; i >= ici; i--) champ_secret[i] = champ_secret[i - 1];
+        champ_secret[ici - 1] = w->WorkBuffer[ici - 1];
+    } else if (w->EditOp == EO_REPLACECHAR && ici > 0) {
+        champ_secret[ici - 1] = w->WorkBuffer[ici - 1];
+        champ_secret[apres] = 0;
+    } else if (apres < avant) {
+        for (i = ici; i <= apres; i++) champ_secret[i] = champ_secret[i + avant - apres];
+        champ_secret[apres] = 0;
+    }
+    for (i = 0; i < apres; i++) w->WorkBuffer[i] = '*';
+    return ~0UL;
+}
+__asm__(".text\n.even\n_champ_entree:\n move.l %a1,-(%sp)\n move.l %a2,-(%sp)\n jsr _champ_touche\n addq.l #8,%sp\n rts\n");
+__asm__(".text\n.even\n_champ_secret_entree:\n move.l %a1,-(%sp)\n move.l %a2,-(%sp)\n jsr _champ_secret_touche\n addq.l #8,%sp\n rts\n");
+extern ULONG champ_entree(void), champ_secret_entree(void);
+static struct Hook champ_crochet = { { NULL, NULL }, champ_entree, NULL, NULL };
+static struct Hook champ_secret_crochet = { { NULL, NULL }, champ_secret_entree, NULL, NULL };
+
+static BOOL champ_poser(struct Vue *v, const struct Page *p, unsigned lien, const char *valeur, int max, WORD x, WORD y, WORD l)
+{
+    const struct Champ *c = page_champ_lu(p, page_champ_de_lien(p, lien));
+    BOOL secret = c && c->genre == CHAMP_MOTDEPASSE;
+    char etoiles[CHAMP_MAX + 1];
     struct NewGadget ng = {0};
     struct Gadget *g;
+    if (secret) {
+        int i;
+        if (max > CHAMP_MAX) max = CHAMP_MAX;
+        for (i = 0; valeur && valeur[i] && i < max; i++) champ_secret[i] = valeur[i], etoiles[i] = '*';
+        champ_secret[i] = etoiles[i] = 0;
+        valeur = etoiles;
+    }
     ng.ng_LeftEdge = x;
     ng.ng_TopEdge = y;
     ng.ng_Width = l;
@@ -2423,13 +2678,15 @@ static BOOL champ_poser(struct Vue *v, unsigned lien, const char *valeur, int ma
     ng.ng_VisualInfo = v->visuel;
     ng.ng_GadgetID = VUE_ID_CHAMP;
     g = CreateContext(&v->champ_liste);
-    if (g) g = CreateGadget(STRING_KIND, g, &ng, GTST_String, (ULONG)valeur, GTST_MaxChars, (ULONG)max, TAG_END);
+    if (g) g = CreateGadget(STRING_KIND, g, &ng, GTST_String, (ULONG)valeur, GTST_MaxChars, (ULONG)max,
+                            GTST_EditHook, (ULONG)(secret ? &champ_secret_crochet : &champ_crochet), TAG_END);
     if (!g) {
         FreeGadgets(v->champ_liste);
         v->champ_liste = NULL;
         return FALSE;
     }
     v->champ_gadget = g;
+    v->champ_cache = secret;
     v->champ_lien = lien;
     AddGList(v->fenetre, v->champ_liste, (UWORD)~0, -1, NULL);
     RefreshGList(v->champ_liste, v->fenetre, NULL, -1);
@@ -2439,7 +2696,7 @@ static BOOL champ_poser(struct Vue *v, unsigned lien, const char *valeur, int ma
 }
 
 /* S160 : le champ en saisie d'une page d'Horizon : son texte, son curseur ; max à 0 : aucun. */
-static struct { char texte[CHAMP_MAX + 1]; int max; UiEdit ou; } champ_saisi;
+static struct { char texte[ZONE_MAX + 1]; int max; UiEdit ou; } champ_saisi;
 
 static const char *champ_saisie_texte(int *debut, int *curseur)   /* NULL sans saisie */
 {
@@ -2455,14 +2712,42 @@ static void champ_salir(struct Vue *v, const struct Page *p)
     vue_peindre_images(v, p);
 }
 
+/* Dans une zone de texte : la même colonne, une ligne tapée plus haut ou plus bas. */
+static void champ_ligne(int n, int bas, int etendre)
+{
+    const char *t = champ_saisi.texte;
+    int c = champ_saisi.ou.cursor, debut = c, col, d;
+    while (debut > 0 && t[debut - 1] != '\n') debut--;
+    col = c - debut;
+    if (bas) {
+        for (d = c; d < n && t[d] != '\n'; d++) {}
+        d = d < n ? d + 1 : n;
+        if (d == n && (!n || t[n - 1] != '\n')) col = 0;
+    } else {
+        for (d = debut ? debut - 1 : 0; d > 0 && t[d - 1] != '\n'; d--) {}
+        if (!debut) col = 0;
+    }
+    while (col-- > 0 && d < n && t[d] != '\n') d++;
+    ui_place(&champ_saisi.ou, d, n, etendre);
+}
+
 int vue_champ_touche(struct Vue *v, const struct Page *p, ULONG classe, UWORD code, UWORD qualif)
 {
-    int n = taille(champ_saisi.texte);
+    int n = taille(champ_saisi.texte), maj = (qualif & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) != 0;
+    const struct Champ *c = page_champ_lu(p, page_champ_de_lien(p, v->champ_lien));
+    int zone = c && c->genre == CHAMP_ZONE;
     if (!champ_saisi.max) return VUE_SAISIE_NON;
     if (classe == IDCMP_RAWKEY) {
-        if (code != 0x4F && code != 0x4E) return code & 0x80 || (code >= 0x60 && code <= 0x67) ? VUE_SAISIE_GARDEE : VUE_SAISIE_NON;   /* relâchée ; Maj, Alt, Ctrl… */
-        ui_move(&champ_saisi.ou, n, code == 0x4E, (qualif & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) != 0);
+        if (zone && (code == 0x4C || code == 0x4D)) champ_ligne(n, code == 0x4D, maj);
+        else if (code != 0x4F && code != 0x4E) return code & 0x80 || (code >= 0x60 && code <= 0x67) ? VUE_SAISIE_GARDEE : VUE_SAISIE_NON;   /* relâchée ; Maj, Alt, Ctrl… */
+        else ui_move(&champ_saisi.ou, n, code == 0x4E, maj);
     } else {
+        if (code == 13 && zone) {                         /* une fin de ligne prend la place d'un caractère ordinaire */
+            if (ui_edit(&champ_saisi.ou, champ_saisi.texte, n, champ_saisi.max, ' ') != UI_EDITED) return VUE_SAISIE_GARDEE;
+            champ_saisi.texte[champ_saisi.ou.cursor - 1] = '\n';
+            champ_salir(v, p);
+            return VUE_SAISIE_GARDEE;
+        }
         if (code == 13) return VUE_SAISIE_ALLER;
         if (code == 27 || code == 9) return VUE_SAISIE_FINIE;
         if (ui_edit(&champ_saisi.ou, champ_saisi.texte, n, champ_saisi.max, code) == UI_IGNORED) return VUE_SAISIE_GARDEE;
@@ -2477,9 +2762,10 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
     vue_champ_fermer(v);
     if (v->rvb && p->moteur) {
         int n;
-        for (n = 0; valeur && valeur[n] && n < max && n < CHAMP_MAX; n++) champ_saisi.texte[n] = valeur[n];
+        if (max > ZONE_MAX) max = ZONE_MAX;
+        for (n = 0; valeur && valeur[n] && n < max; n++) champ_saisi.texte[n] = valeur[n];
         champ_saisi.texte[n] = 0;
-        champ_saisi.max = max < CHAMP_MAX ? max : CHAMP_MAX;
+        champ_saisi.max = max;
         champ_saisi.ou.anchor = champ_saisi.ou.cursor = n;
         champ_saisi.ou.offset = 0;
         v->champ_lien = lien;
@@ -2493,7 +2779,7 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
         x += (int)(v->gauche - v->decalage);
         y += (int)(v->haut - v->defilement) + (h - v->hligne) / 2;
         if (x < v->gauche || x + l > v->gauche + v->largeur || y < v->haut || y + v->hligne > v->haut + v->page_hauteur) return FALSE;
-        return champ_poser(v, lien, valeur, max, (WORD)x, (WORD)y, (WORD)(l < 24 ? 24 : l));
+        return champ_poser(v, p, lien, valeur, max, (WORD)x, (WORD)y, (WORD)(l < 24 ? 24 : l));
     }
     for (i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
         const struct Ligne *l = page_ligne(p, i);
@@ -2513,7 +2799,7 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
             if (l->hauteur > v->hligne && page_champ_de_lien(p, lien) >= 0 &&
                 page_champ_lu(p, page_champ_de_lien(p, lien))->haut)   /* RF59 : au milieu de sa boîte */
                 gy = (WORD)(gy + (l->hauteur - v->hligne) / 2);
-            return champ_poser(v, lien, valeur, max, gx, gy, (WORD)(w < 24 ? 24 : w));
+            return champ_poser(v, p, lien, valeur, max, gx, gy, (WORD)(w < 24 ? 24 : w));
         }
     }
     return FALSE;
@@ -2522,6 +2808,7 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
 const char *vue_champ_texte(const struct Vue *v)
 {
     if (champ_saisi.max) return champ_saisi.texte;
+    if (v->champ_gadget && v->champ_cache) return champ_secret;
     return v->champ_gadget ? (const char *)((struct StringInfo *)v->champ_gadget->SpecialInfo)->Buffer : NULL;
 }
 
@@ -2573,6 +2860,167 @@ int vue_amener(struct Vue *v, const struct Page *p, unsigned long i)
     v->defilement = calee(p, d < 0 ? 0 : (d > max ? max : d), 0);   /* sur le haut d'une ligne (S44) */
     vue_dessiner(v, p);
     return 1;
+}
+
+int vue_ancre(const struct Vue *v, const struct Page *p, WORD x, WORD y, struct Ancre *a)
+{
+    if (p->moteur && !p->moteur->pret) return 0;
+    return page_ancre(p, v->g, p->moteur ? x - v->gauche + v->decalage : x - XP(v), v->defilement + (y - v->haut), a);
+}
+
+/* À redessiner : ce qui est visible du texte d'une place à l'autre. */
+static void choix_redessiner(struct Vue *v, const struct Page *p, const struct Ancre *a, const struct Ancre *b)
+{
+    LONG bas = v->defilement + v->page_hauteur, y0 = bas, y1 = 0;
+    int k, nb = page_choisir(p, v->g, a, b, v->defilement, bas, v->choisies, PARTS_CHOISIES);
+    for (k = 0; k < nb; k++) {
+        const struct Part *q = &v->choisies[k];
+        if (p->moteur) salir(q->x - 2, q->y, q->x + q->l + 2, q->y + q->h);
+        if (q->y < y0) y0 = q->y;
+        if (q->y + q->h > y1) y1 = q->y + q->h;
+    }
+    v->choisies_a = -1;
+    if (p->moteur) {
+        vue_peindre_images(v, p);
+        return;
+    }
+    if (!nb) return;
+    for (unsigned long i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        if (l->y >= y1) break;
+        if (l->y + (l->hauteur ? l->hauteur : v->hligne) > y0) dessiner_dans_vue(v, p, l);
+    }
+}
+
+void vue_choisir(struct Vue *v, const struct Page *p, const struct Ancre *a, const struct Ancre *b)
+{
+    struct Ancre a0 = v->choisi_a, b0 = v->choisi_b;
+    int avant = v->choisi, mot = v->trouve.nb;
+    if (a && !v->choisies && !(v->choisies = AllocVec(PARTS_CHOISIES * sizeof(struct Part), MEMF_ANY))) return;
+    if ((v->choisi = a != NULL)) {
+        v->choisi_a = *a;
+        v->choisi_b = *b;
+        v->choisies_a = -1;
+        v->trouve.nb = 0;
+    }
+    if (a && mot) {
+        vue_dessiner(v, p);
+        return;
+    }
+    if (avant && a && a0.i == a->i && a0.j == a->j && a0.o == a->o) {   /* le choix s'étend : ce qui change seulement */
+        choix_redessiner(v, p, &b0, b);
+        return;
+    }
+    if (avant) choix_redessiner(v, p, &a0, &b0);
+    if (a) choix_redessiner(v, p, a, b);
+}
+
+int vue_saisie_ouverte(const struct Vue *v)
+{
+    return (v->rivage && v->saisie_active) || champ_saisi.max || v->champ_gadget;
+}
+
+int vue_saisie_choisie(const struct Vue *v)
+{
+    const UiEdit *e = v->rivage && v->saisie_active ? &edition : champ_saisi.max ? &champ_saisi.ou : NULL;
+    return e && e->anchor != e->cursor;
+}
+
+int vue_saisie_copier(const struct Vue *v, const struct Page *p, char *sortie, int taille_max)
+{
+    int barre = v->rivage && v->saisie_active, i, de, a;
+    const char *t = barre ? v->saisie : champ_saisi.texte;
+    const UiEdit *e = barre ? &edition : &champ_saisi.ou;
+    const struct Champ *c = barre ? NULL : page_champ_lu(p, page_champ_de_lien(p, v->champ_lien));
+    if (!barre && v->champ_gadget && !v->champ_cache) {  /* pas de choix dans un gadget : tout son texte */
+        for (t = vue_champ_texte(v), i = 0; t[i] && i < taille_max; i++) sortie[i] = t[i];
+        return i;
+    }
+    if (!barre && (!champ_saisi.max || !c || c->genre == CHAMP_MOTDEPASSE)) return 0;
+    de = ui_first(e);
+    a = ui_last(e);
+    if (de == a) de = 0, a = taille(t);
+    for (i = 0; de < a && i < taille_max; ) sortie[i++] = t[de++];
+    return i;
+}
+
+/* Dans le gadget d'un champ, à son curseur ; une fin de ligne devient une espace. */
+static int champ_coller(struct Vue *v, const char *t)
+{
+    struct StringInfo *si = (struct StringInfo *)v->champ_gadget->SpecialInfo;
+    char tout[CHAMP_MAX + 1];
+    int ici = si->BufferPos, max = si->MaxChars - 1, n = 0, i;
+    const char *avant = vue_champ_texte(v);
+    if (max > CHAMP_MAX) max = CHAMP_MAX;
+    for (; n < ici && n < max && avant[n]; n++) tout[n] = avant[n];
+    for (i = taille(avant + n); *t && n + i < max; t++) {
+        int fin = *t == '\n' || *t == '\t';
+        if (fin && !t[1]) break;
+        if (fin || ((unsigned char)*t & 127) >= 32) tout[n++] = fin ? ' ' : *t;
+    }
+    for (avant += ici, ici = n; *avant && n < max; ) tout[n++] = *avant++;
+    tout[n] = 0;
+    if (v->champ_cache) for (i = 0; i <= n; i++) {
+        champ_secret[i] = tout[i];
+        if (i < n) tout[i] = '*';
+    }
+    GT_SetGadgetAttrs(v->champ_gadget, v->fenetre, NULL, GTST_String, (ULONG)tout, TAG_END);
+    si->BufferPos = (WORD)ici;
+    ActivateGadget(v->champ_gadget, v->fenetre, NULL);
+    return 1;
+}
+
+int vue_saisie_coller(struct Vue *v, const struct Page *p, const char *t)
+{
+    int barre = v->rivage && v->saisie_active, max = barre ? VUE_ADRESSE_MAX : champ_saisi.max, n, recoller;
+    char *d = barre ? v->saisie : champ_saisi.texte;
+    UiEdit *e = barre ? &edition : &champ_saisi.ou;
+    const struct Champ *c = barre ? NULL : page_champ_lu(p, page_champ_de_lien(p, v->champ_lien));
+    while (*t == ' ' || *t == '\n') t++;
+    if (!barre && v->champ_gadget) return champ_coller(v, t);
+    if (!max) {                                          /* la barre de GadTools : son texte entier */
+        char ligne[VUE_ADRESSE_MAX + 1];
+        if (v->rivage || !v->adresse) return 0;
+        for (n = 0; t[n] && t[n] != ' '; n++) {}
+        recoller = !t[n];
+        for (n = 0; *t && n < VUE_ADRESSE_MAX; t++) {
+            int fin = *t == '\n' || *t == '\t';
+            if (!fin || (t[1] && !recoller)) ligne[n++] = fin ? ' ' : *t;
+        }
+        ligne[n] = 0;
+        GT_SetGadgetAttrs(v->adresse, v->fenetre, NULL, GTST_String, (ULONG)ligne, TAG_END);
+        ActivateGadget(v->adresse, v->fenetre, NULL);
+        return 1;
+    }
+    for (n = 0; t[n] && t[n] != ' '; n++) {}
+    recoller = barre && !t[n];                           /* une adresse coupée en deux lignes */
+    for (n = taille(d); *t; t++) {
+        int fin = *t == '\n' || *t == '\t', etat;
+        if (fin && (!t[1] || recoller)) continue;
+        if ((etat = ui_edit(e, d, n, max, fin ? ' ' : (unsigned char)*t)) == UI_FULL) break;
+        if (etat != UI_EDITED) continue;
+        if (*t == '\n' && c && c->genre == CHAMP_ZONE) d[e->cursor - 1] = '\n';
+        n = taille(d);
+    }
+    if (barre) champ_dessiner(v);
+    else champ_salir(v, p);
+    return 1;
+}
+
+void vue_amener_trouve(struct Vue *v, const struct Page *p)
+{
+    const struct Part *q = v->trouve.parts;
+    if (v->trouve.nb && deborde(v, p) && (q->x < v->decalage || q->x + q->l > v->decalage + v->g->largeur)) {
+        v->decalage = q->x + q->l > v->g->largeur ? q->x + q->l - v->g->largeur / 2 : 0;
+        decalage_borner(v, p);
+    }
+    if (v->trouve.nb && (q->y < v->defilement || q->y + q->h > v->defilement + v->hauteur)) {
+        LONG d = q->y - v->hauteur / 3, max = page_hauteur(p) - v->hauteur;
+        if (!p->moteur && vue_amener(v, p, page_ligne_a(p, q->y))) return;
+        if (max < 0) max = 0;
+        v->defilement = d < 0 ? 0 : d > max ? max : d;
+    }
+    vue_dessiner(v, p);
 }
 
 /* --- Les messages et la surface (G5, S78) --- */

@@ -9,9 +9,9 @@
 #include "reserve.h"
 #include "truetype.h"
 
-#define LISSE_FACES 32               /* famille × 4 + STYLE_GRAS (1) + STYLE_ITALIQUE (2) */
-#define LISSE_WEB 4                  /* S160 : la première des quatre familles qu'une page apporte (@font-face) */
-#define LISSE_WEBS 4
+#define LISSE_FACES 48               /* famille × 4 + STYLE_GRAS (1) + STYLE_ITALIQUE (2) */
+#define LISSE_WEB 4                  /* S160 : la première des huit familles qu'une page apporte (@font-face) */
+#define LISSE_WEBS 8
 #define LISSE_SORTES 128
 enum { LISSE_SANS, LISSE_SERIF, LISSE_MONO, LISSE_FIXE };   /* S160 : LISSE_FIXE : « monospace », sans autre nom */
 
@@ -76,12 +76,12 @@ int lisse_ouvrir(struct Lisse *l, const unsigned char *(*charger)(void *, int, u
 int lisse_avancer(struct Lisse *l, int face);
 /* S160 : la police d'une page, pour la famille LISSE_WEB + rang et ce style ; ses octets doivent durer jusqu'à lisse_web_oublier. Rend 0
    si elle n'est pas lisible ou n'a pas les lettres. */
-int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids);   /* poids : la graisse où figer une police variable (S182) */
+int lisse_web(struct Lisse *l, int rang, int style, const unsigned char *d, unsigned long n, int poids, int corps);   /* poids, corps : la graisse et la taille optique où figer une police variable (S182) */
 /* La largeur du chiffre 0 de cette police de page, en dix-millièmes de cadratin : ce que vaut « ch » ; 0 si elle n'est pas là. */
 int lisse_zero(const struct Lisse *l, int rang, int style);
 /* Le code, pour cette page, d'un point que lisse_code ne connaît pas ; 0 si les polices ne l'ont pas, ou si elle en emploie déjà trop. */
 int lisse_signe(struct Lisse *l, unsigned long point);
-void lisse_web_oublier(struct Lisse *l);             /* la page change ; oublie aussi les sortes s'il y en avait */
+void lisse_web_oublier(struct Lisse *l, int signes);   /* la page change ; oublie aussi les sortes s'il y en avait ; signes : et les signes rares (lisse_signe) */
 /* Oublie sortes et dessins ; aucune page ne doit plus s'en servir. */
 void lisse_vider(struct Lisse *l);
 /* Le numéro de la sorte voulue, faite au besoin ; table pleine : la plus proche de la même famille. */

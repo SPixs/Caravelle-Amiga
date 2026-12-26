@@ -61,7 +61,10 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 | `variable.c` | une police variable figée à la graisse demandée : un même fichier les donne toutes |
 | `echelle.c`, `trame.c` | réduction (deux façons : la moyenne, et celle de Chrome en couleurs vraies) ; passage aux couleurs de l'écran |
 | `cache.c` | les images décodées, gardées sous un budget |
-| `url.c`, `cookies.c`, `fraicheur.c`, `sha256.c` | adresses et recherche, cookies, combien de temps une réponse peut resservir, imprévisible pour HTTPS |
+| `url.c`, `cookies.c`, `fraicheur.c`, `sha256.c` | adresses et recherche, cookies (et leur texte pour le disque), combien de temps une réponse peut resservir, imprévisible pour HTTPS |
+| `chercher.c` | trouver un mot dans la page montrée, sans tenir compte des accents ni des majuscules |
+| `listes.c` | les signets et l'historique : une ligne par page, « adresse, tabulation, titre » |
+| `telecharge.c` | une réponse se montre ou se garde ; un nom de fichier que le serveur ne peut pas détourner |
 | `reserve.c` | la mémoire : une réserve grandit par blocs et se rend d'un coup |
 | `description.c` | la mise en page écrite en texte, pour comparer deux machines |
 
@@ -77,6 +80,10 @@ par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbr
 | `src/main.c` | la boucle des événements, la navigation, l'ordre des chargements |
 | `src/chargeur.c` | un processus par connexion ; garde la connexion ouverte entre deux demandes ; décode les images |
 | `src/vue.c` | la fenêtre, le clavier, le défilement, les couleurs de l'écran, le dessin |
+| `src/panneau.c` | la liste posée par-dessus la page : le menu, une liste déroulante |
+| `src/presse.c` | le presse-papiers du système |
+| `src/telecharge_disque.c` | un fichier du réseau écrit sur le disque sous un nom provisoire, renommé quand il est entier |
+| `src/carnet.c` | les petits fichiers gardés d'une séance à l'autre : cookies, signets, historique |
 | `src/rvb.c` | la fenêtre en vraies couleurs, donnée à la carte graphique par Picasso96 ou CyberGraphX |
 | `src/horizon.c` | le cadre en vraies couleurs autour de la page : où sont les boutons, le champ, la bande d'état ; sur Rivage Horizon, la fenêtre aussi |
 | `src/cadre.c` | le dessin de ce cadre hors de Rivage Horizon : boutons, champ, barres, jauge (icônes : `outils/icones_cadre.py`) |
@@ -108,9 +115,17 @@ partagent que des messages : un script fautif ne touche pas au navigateur.
 | `js/quickjs/` | QuickJS, le moteur JavaScript de Fabrice Bellard et Charlie Gordon (licence MIT) ; nos retouches : `MODIFICATIONS` |
 | `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel. Compilé à la construction (`outils/dom_compile.c`), pas à chaque page |
 | `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire ; et ce que toute page demande sans cesse au DOM, en C : chercher par sélecteur, lire une balise, `parentNode`, `getAttribute`, écrire la page rendue |
-| `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses |
+| `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses (voir plus bas) |
 | `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions |
 | `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
+
+Un script qui change la page puis demande une taille ne fait pas tout remettre en forme. `js/dom.js` (`morceau`) ne donne au cœur que le bloc qui contient ce qui a changé ; dans ce bloc,
+un élément que rien n'a touché devient une **boîte solide** (`core/disposer.h`) : son style s'applique encore, mais son contenu est remplacé par ses mesures. Les règles arrivées avec un
+nouveau `<style>` s'ajoutent aux autres, et seuls les éléments qu'elles visent sont repris. Entre deux mises en page, les règles restent lues, feuille par feuille
+(`core/moteur.c`, `regles_ajuster`) : seule une feuille nouvelle est lue. Quand un changement peut toucher n'importe quoi, toute la page est refaite : vingt-quatre fois
+au plus.
+
+Quand le lecteur descend, la page l'apprend (`include/scripts_js.h`) : celles qui se complètent au défilement s'allongent sans que l'écran saute.
 
 La page s'affiche d'abord sans ses scripts. Leur version la remplace ensuite, sauf si elle a perdu du texte : plus d'un dixième de lettres en moins à l'écran, ou plus de la moitié si elles sont
 seulement cachées. `outils/scripts.c`
@@ -122,6 +137,6 @@ où écrire leurs erreurs.
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
-- `make test-scripts` : dix-neuf petites pages à scripts, comparées à Chrome avant et après des clics.
+- `make test-scripts` : vingt-trois petites pages à scripts, comparées à Chrome avant et après des clics.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

@@ -752,9 +752,37 @@ static void formulaire(struct Page *p, const struct Jeton *j)
     p->formulaire = p->nb_formulaires++;
 }
 
-/* RF46 : un bouton d'envoi (<input type=submit, button ou reset>) : sa valeur, en un mot, dans la casse, la graisse et
-   la couleur de son CSS, sur une bande de son fond CSS (sans : le gris clair des boutons de Chrome, encre noire). */
 static void texte(struct Page *p, const char *t, int n);
+/* RF47 : copie la chaîne s (ou rien) dans d de taille n, terminée par zéro. */
+static void copier_en(char *d, int n, const char *s)
+{
+    int k = 0;
+    if (s)
+        while (s[k] && k < n - 1) d[k] = s[k], k++;
+    d[k] = 0;
+}
+
+/* Le lien d'un bouton qui envoie son formulaire (page.h, PAGE_ENVOI) ; 0 hors d'un formulaire. */
+static unsigned lien_envoi(struct Page *p, const struct Jeton *j)
+{
+    char a[HTML_VALEUR_MAX * 2 + 8];
+    int k = 0;
+    if (p->formulaire < 0 || p->formulaire > 253) return 0;
+    a[k++] = PAGE_ENVOI;
+    a[k++] = (char)(p->formulaire + 1);
+    a[k] = 0;
+    if (j->nom && j->nom[0]) {
+        copier_en(a + k, HTML_VALEUR_MAX + 1, j->nom);
+        k += (int)longueur(a + k);
+        a[k++] = '=';
+        copier_en(a + k, HTML_VALEUR_MAX + 1, j->valeur ? j->valeur : "");
+    }
+    return lien_nouveau(p, a);
+}
+
+/* RF46 : un bouton (<input type=submit, button ou reset> ; le premier envoie) : sa valeur, en un mot, dans la casse,
+   la graisse et la couleur de son CSS, sur une bande de son fond CSS (sans : le gris clair des boutons de Chrome,
+   encre noire). */
 static void bouton(struct Page *p, const struct Jeton *j)
 {
     char t[64];
@@ -773,7 +801,7 @@ static void bouton(struct Page *p, const struct Jeton *j)
     fond = couleur_indice(p, j->css_fond >= 0 ? j->css_fond : 0xEFEFEFL);
     p->couleur = couleur_indice(p, j->css_couleur >= 0 ? j->css_couleur : 0L);
     if (CSS_T_GRAS(j->css_texte) == CSS_T_OUI) p->gras++;
-    p->lien = 0;
+    p->lien = j->type_champ == TYPE_BOUTON ? lien_envoi(p, j) : 0;
     texte(p, t, n);
     {                                                    /* RF59 : son remplissage gauche (le droit, le même) */
         long r = p->g->interligne_css && ((j->css_boite_pose >> JB_REMB_G) & 1) ? j->css_boite[JB_REMB_G] : CSS_AUTO;
@@ -801,15 +829,6 @@ static void boite(struct Page *p, const struct Jeton *j)
         if (md == CSS_AUTO || CSS_EST_PC(md) || md < 0 || md > 64) md = 0;
     }
     mep_boite(mep_courante(p), (int)l, (int)h, couleur_indice(p, j->css_fond), (int)md);
-}
-
-/* RF47 : copie la chaîne s (ou rien) dans d de taille n, terminée par zéro. */
-static void copier_en(char *d, int n, const char *s)
-{
-    int k = 0;
-    if (s)
-        while (s[k] && k < n - 1) d[k] = s[k], k++;
-    d[k] = 0;
 }
 
 static void champ(struct Page *p, const struct Jeton *j);
@@ -893,17 +912,18 @@ static void champ(struct Page *p, const struct Jeton *j)
     struct Champ *c;
     unsigned long n;
     int max;
-    if (j->type_champ == TYPE_BOUTON) {                  /* RF46 */
+    if (j->type_champ == TYPE_BOUTON || j->type_champ == TYPE_INERTE) {   /* RF46 */
         bouton(p, j);
         return;
     }
     if (genre < 0 || p->nb_champs >= PAGE_CHAMPS) return;
     c = &p->champs[p->nb_champs];
     max = j->longueur_max > 0 && j->longueur_max < CHAMP_MAX ? j->longueur_max : CHAMP_MAX;
+    n = longueur(j->valeur);
+    if (genre == CHAMP_CACHE || genre == CHAMP_CHOIX) max = (int)(n < 0xFFFF ? n : 0xFFFF);   /* ils partent tels quels */
     c->valeur = (char *)reserve_prendre(&p->reserve, (unsigned long)max + 1);
     c->nom = copie(p, j->nom ? j->nom : "", longueur(j->nom));
     if (!c->valeur || !c->nom) return;
-    n = longueur(j->valeur);
     if (n > (unsigned long)max) n = (unsigned long)max;
     for (unsigned long k = 0; k < n; k++) c->valeur[k] = j->valeur[k];
     c->valeur[n] = 0;
@@ -913,7 +933,9 @@ static void champ(struct Page *p, const struct Jeton *j)
     c->fond = (unsigned char)(j->css_fond >= 0 ? couleur_indice(p, j->css_fond) : 0);
     c->encre = (unsigned char)(c->fond && j->css_couleur >= 0 ? couleur_indice(p, j->css_couleur) : 0);
     c->genre = (unsigned char)genre;
-    c->max = (unsigned char)max;
+    c->max = (unsigned short)max;
+    c->coche = c->coche_page = c->fixe = 0;
+    c->choix = 0;
     c->taille = (unsigned char)(j->taille > 0 ? (j->taille < 60 ? j->taille : 60) : 20);
     c->haut = 0;
     c->largeur = 0;
@@ -2975,6 +2997,16 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             e->effets |= F_COULEUR;
         }
         break;
+    case B_BUTTON:
+        if (!p->cache && (j->type_champ == TYPE_ABSENT || j->type_champ == TYPE_BOUTON || j->type_champ == TYPE_AUTRE)) {
+            unsigned numero = lien_envoi(p, j);
+            if (numero) {
+                p->lien = numero;
+                e->effets |= F_LIEN;
+                if (!p->couleur) p->couleur = couleur_indice(p, 0L), e->effets |= F_COULEUR;
+            }
+        }
+        break;
     case B_Q:
         texte(p, "\"", 1); break;
     case B_FORM:
@@ -3549,7 +3581,10 @@ static int coder(char *s, int n, int max, const char *t, int utf8)
 {
     for (; *t && n >= 0; t++) {
         unsigned char c = (unsigned char)*t;
-        if (utf8 && c >= 0x80) {
+        if (c == '\n') {                                 /* une fin de ligne en fait deux dans un envoi */
+            n = coder_octet(s, n, max, '\r');
+            if (n >= 0) n = coder_octet(s, n, max, c);
+        } else if (utf8 && c >= 0x80) {
             n = coder_octet(s, n, max, (unsigned char)(0xC0 | (c >> 6)));
             if (n >= 0) n = coder_octet(s, n, max, (unsigned char)(0x80 | (c & 0x3F)));
         } else {
@@ -3565,23 +3600,13 @@ int page_formulaire_adresse(const struct Page *p, int k, char *s, int max)
     return c ? page_formulaire_envoyer(p, c->formulaire, "", s, max) : -1;
 }
 
-int page_formulaire_envoyer(const struct Page *p, int formulaire, const char *bouton, char *s, int max)
+/* Les « nom=valeur » d'un formulaire, à la position n de s : la nouvelle position, ou -1. */
+static int coder_champs(const struct Page *p, int formulaire, const char *bouton, char *s, int n, int max)
 {
-    const struct Formulaire *f;
-    const char *a;
-    int n = 0, i, premier = 1, utf8 = (p->moteur ? p->moteur->arbre.codage : p->lecteur.decodeur.codage) == CODAGE_UTF8;
-    if (max < 2) return -1;
-    f = page_formulaire(p, formulaire == 255 ? -1 : formulaire);
-    if (!f) return -1;
-    for (a = f->action; *a && *a != '?' && *a != '#'; a++) {   /* une requête dans l'action est remplacée */
-        if (n >= max - 1) return -1;
-        s[n++] = *a;
-    }
-    if (n >= max - 1) return -1;
-    s[n++] = '?';
+    int i, premier = 1, utf8 = (p->moteur ? p->moteur->arbre.codage : p->lecteur.decodeur.codage) == CODAGE_UTF8;
     for (i = 0; i < p->nb_champs && n >= 0; i++) {
         const struct Champ *d = &p->champs[i];
-        if (d->formulaire != formulaire || !d->nom[0]) continue;
+        if (d->formulaire != formulaire || !d->nom[0] || ((d->genre == CHAMP_CASE || d->genre == CHAMP_RADIO) && !d->coche)) continue;
         if (!premier) {
             if (n >= max - 1) return -1;
             s[n++] = '&';
@@ -3607,7 +3632,66 @@ int page_formulaire_envoyer(const struct Page *p, int formulaire, const char *bo
             n = coder(s, n, max, mot, utf8);
         }
     }
-    if (n < 0) return -1;
-    s[n] = 0;
-    return f->post ? PAGE_POST : n;
+    if (n >= 0) s[n] = 0;
+    return n;
+}
+
+int page_formulaire_envoyer(const struct Page *p, int formulaire, const char *bouton, char *s, int max)
+{
+    const struct Formulaire *f;
+    const char *a;
+    int n = 0;
+    if (max < 2) return -1;
+    f = page_formulaire(p, formulaire == 255 ? -1 : formulaire);
+    if (!f) return -1;
+    for (a = f->action; *a && *a != '?' && *a != '#'; a++) {   /* une requête dans l'action est remplacée */
+        if (n >= max - 1) return -1;
+        s[n++] = *a;
+    }
+    if (n >= max - 1) return -1;
+    s[n++] = '?';
+    n = coder_champs(p, formulaire, bouton, s, n, max);
+    return n < 0 ? -1 : f->post ? PAGE_POST : n;
+}
+
+int page_formulaire_corps(const struct Page *p, int formulaire, const char *bouton, char *s, int max)
+{
+    return max < 2 || !page_formulaire(p, formulaire == 255 ? -1 : formulaire) ? -1 : coder_champs(p, formulaire, bouton, s, 0, max);
+}
+
+unsigned long page_formulaire_taille(const struct Page *p, int formulaire, const char *bouton)
+{
+    unsigned long n = 6 * longueur(bouton) + 8;          /* un octet : six au plus (deux en UTF-8, ou une fin de ligne) */
+    int i;
+    for (i = 0; i < p->nb_champs; i++)
+        if (p->champs[i].formulaire == formulaire) n += 6 * (longueur(p->champs[i].nom) + longueur(p->champs[i].valeur)) + 2;
+    return n;
+}
+
+int page_cocher(struct Page *p, int k)
+{
+    struct Champ *c = page_champ(p, k), *d;
+    int i, n;
+    if (!c || c->fixe) return 0;
+    if (c->genre == CHAMP_CASE) {
+        c->coche = !c->coche;
+        return 1;
+    }
+    if (c->genre != CHAMP_RADIO || c->coche) return 0;
+    for (i = 0; i < p->nb_champs; i++) {
+        d = &p->champs[i];
+        if (d->genre != CHAMP_RADIO || d->formulaire != c->formulaire) continue;
+        for (n = 0; d->nom[n] && d->nom[n] == c->nom[n]; n++) {}
+        if (d->nom[n] == c->nom[n]) d->coche = 0;
+    }
+    c->coche = 1;
+    return 1;
+}
+
+int page_etiquette(const char *a)
+{
+    int k = 0;
+    if (!a || *a != PAGE_ETIQUETTE) return -1;
+    while (*++a >= '0' && *a <= '9') k = k * 10 + *a - '0';
+    return k;
 }

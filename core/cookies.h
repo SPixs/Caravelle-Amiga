@@ -1,10 +1,10 @@
-/* cookies.h : les cookies reçus des sites, en mémoire seulement.
+/* cookies.h : les cookies reçus des sites.
  *
  * Ce que fait Caravelle, d'après la RFC 6265 : Domain respecté (un suffixe de l'hôte qui le pose, point initial
  * ignoré, jamais un nom sans point sauf l'hôte lui-même), Path par préfixe à une barre près, Secure seulement en
  * HTTPS (ni posé ni renvoyé en HTTP clair), Max-Age prioritaire sur Expires, effacement par Max-Age ≤ 0 ou un
- * Expires passé. Rien n'est écrit sur disque : les cookies durent ce que dure Caravelle. SameSite, HttpOnly et
- * Partitioned sont lus sans effet : Caravelle n'exécute pas de script et ne demande rien pour un autre site.
+ * Expires passé. Ceux qui ont une durée peuvent être écrits en un texte et relus d'une séance à l'autre ; les autres
+ * durent ce que dure Caravelle. SameSite, HttpOnly et Partitioned sont lus sans effet : Caravelle n'exécute pas de script et ne demande rien pour un autre site.
  *
  * Bornes : COOKIES_MAX cookies, COOKIES_OCTETS de texte en tout (noms, valeurs, domaines, chemins) ; un cookie dont
  * « nom=valeur » dépasse COOKIE_MAX octets est ignoré. Plein, le jar oublie d'abord les cookies expirés, puis les
@@ -13,8 +13,9 @@
 #ifndef COOKIES_H
 #define COOKIES_H
 
-#define COOKIES_MAX 64
-#define COOKIES_OCTETS 8192
+#define COOKIES_MAX 200
+#define COOKIES_OCTETS 32768U
+#define COOKIES_ECRIT (COOKIES_OCTETS + COOKIES_MAX * 24)   /* le texte de cookies_ecrire, au plus */
 #define COOKIE_MAX 1024
 
 struct Cookie {
@@ -32,6 +33,7 @@ struct Cookies {
     int nb;
     unsigned pris;                   /* octets de texte occupés, au début de texte */
     unsigned long ordre;
+    int change;                      /* un cookie qui dure a été posé, remplacé ou effacé depuis la dernière écriture */
     char texte[COOKIES_OCTETS];
 };
 
@@ -51,6 +53,10 @@ int cookies_recevoir_date(struct Cookies *j, const char *set_cookie, const char 
 int cookies_entete(const struct Cookies *j, const char *hote, const char *chemin, int https, unsigned long maintenant,
                    char *sortie, int taille);
 int cookies_nombre(const struct Cookies *j);
+/* Ceux qui durent, un par ligne : « domaine TAB chemin TAB h ou - TAB s ou - TAB expire TAB nom TAB valeur » (h : cet hôte seul ; s : en HTTPS
+   seulement). Rend la longueur, sans zéro à la fin ; sortie : COOKIES_ECRIT octets. cookies_relire : une ligne abîmée est sautée. */
+int cookies_ecrire(struct Cookies *j, char *sortie, int taille, unsigned long maintenant);
+int cookies_relire(struct Cookies *j, const char *t, int n, unsigned long maintenant);
 /* Une date de cookie (RFC 6265, 5.1.1) : 1 si elle est lue, et l'heure Unix UTC dans heure, bornée à 0 (avant
    1970) et à 0xFFFFFFFF (après 2106) ; 0 si elle ne l'est pas. */
 int cookies_date(const char *t, int n, unsigned long *heure);

@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><meta charset=utf-8><title>Des blocs mesurés un à un</title><style>body{margin:8px;font:16px Arial;width:1000px}.b{width:210px;max-height:2.6em;line-height:1.3em;overflow:hidden;border:1px solid #888;padding:3px;margin:4px 0}.g{display:flex;flex-wrap:wrap;gap:6px}.g .b{flex:0 0 180px;margin:0}.c{position:absolute;left:0;visibility:hidden}.t span{display:block}.gros{font-size:24px}td{width:150px;vertical-align:top}</style></head><body>
+<div id=a></div><div id=g class=g></div><table><tr id=t></tr></table><pre id=p>avant</pre><script>
+const T="Une phrase assez longue pour que la ligne se replie plusieurs fois dans un bloc étroit et doive être coupée".split(" ");const r=[];
+const couper=(e,texte)=>{const c=document.createElement("span");c.className="c";c.style.width="100%";e.append(c);const max=Math.ceil(parseFloat(getComputedStyle(e).maxHeight));let mots=texte.split(" ");c.textContent=texte;if(parseFloat(getComputedStyle(c).height)>max){let a=0,b=mots.length;while(a<b){const m=(a+b)>>1;c.textContent=mots.slice(0,m+1).join(" ")+"…";if(parseFloat(getComputedStyle(c).height)>max)b=m;else a=m+1}texte=mots.slice(0,b).join(" ")+"…"}c.remove();e.textContent=texte;return texte.split(" ").length};
+for(let k=0;k<30;k++){const e=document.createElement("div");e.className="b";e.style.position="relative";document.getElementById("a").append(e);r.push(couper(e,T.slice(0,2+k%18).join(" ")))}
+for(let k=0;k<20;k++){const e=document.createElement("div");e.className="b"+(k%5==4?" gros":"");e.style.position="relative";document.getElementById("g").append(e);r.push(couper(e,T.slice(0,1+k%19).join(" ")))}
+for(let k=0;k<6;k++){const e=document.createElement("td");document.getElementById("t").append(e);e.textContent=T.slice(0,3+3*k).join(" ");r.push(Math.round(e.offsetHeight/18))}
+/* des tailles après chaque changement : celles du bloc, puis de ce qui le contient */
+const a=document.getElementById("a");for(let k=0;k<12;k++){const e=a.children[k];e.textContent=T.slice(0,1+k).join(" ");e.style.maxHeight="none";r.push(Math.round(e.offsetHeight/21),Math.round(e.scrollHeight/21))}
+r.push(a.offsetHeight>900,a.children[3].offsetWidth,document.getElementById("g").offsetWidth);
+document.getElementById("p").textContent=r.join("\n");
+</script></body></html>

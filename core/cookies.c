@@ -151,6 +151,7 @@ void cookies_ouvrir(struct Cookies *j)
     j->nb = 0;
     j->pris = 0;
     j->ordre = 0;
+    j->change = 0;
 }
 
 int cookies_nombre(const struct Cookies *j)
@@ -231,6 +232,35 @@ static int octet_permis(unsigned char c)
 static int valeur_permise(unsigned char c)
 {
     return c >= 0x20 && c < 0x7F && c != ';';
+}
+
+/* Range un cookie. La place : d'abord les expirés, puis les plus anciens. */
+static int poser(struct Cookies *j, const char *nom, int n_nom, const char *valeur, int n_valeur, const char *d, int n_dom, const char *chem, int n_chem,
+                 int hote_seul, int securise, int session, unsigned long fin_vie, unsigned long ordre, unsigned long maintenant)
+{
+    int i;
+    unsigned besoin = (unsigned)n_nom + (unsigned)n_valeur + (unsigned)n_dom + (unsigned)n_chem;
+    if (besoin > COOKIES_OCTETS) return 0;
+    if (j->nb == COOKIES_MAX || j->pris + besoin > COOKIES_OCTETS) purger(j, maintenant);
+    while (j->nb && (j->nb == COOKIES_MAX || j->pris + besoin > COOKIES_OCTETS)) oublier(j, plus_ancien(j));
+    struct Cookie *c = &j->t[j->nb++];
+    char *o = j->texte + j->pris;
+    c->debut = (unsigned short)j->pris;
+    c->n_nom = (unsigned short)n_nom;
+    c->n_valeur = (unsigned short)n_valeur;
+    c->n_domaine = (unsigned short)n_dom;
+    c->n_chemin = (unsigned short)n_chem;
+    for (i = 0; i < n_nom; i++) *o++ = nom[i];
+    for (i = 0; i < n_valeur; i++) *o++ = valeur[i];
+    for (i = 0; i < n_dom; i++) *o++ = d[i];
+    for (i = 0; i < n_chem; i++) *o++ = chem[i];
+    j->pris += besoin;
+    c->hote_seul = (unsigned char)hote_seul;
+    c->securise = (unsigned char)securise;
+    c->session = (unsigned char)session;
+    c->expire = fin_vie;
+    c->ordre = ordre;
+    return 1;
 }
 
 /* Un seul Set-Cookie, t[0..n[. Rend 1 s'il a posé, remplacé ou effacé un cookie. */
@@ -351,34 +381,14 @@ static int recevoir_un(struct Cookies *j, const char *t, int n, const char *hote
     }
     if (k < j->nb) {
         ordre = j->t[k].ordre;                            /* remplacé : il garde son rang */
+        if (!j->t[k].session) j->change = 1;
         oublier(j, k);
         if (mort) return 1;
     } else if (mort) {
         return 0;
     }
-    /* La place : d'abord les expirés, puis les plus anciens. */
-    unsigned besoin = (unsigned)n_nom + (unsigned)n_valeur + (unsigned)n_dom + (unsigned)n_chem;
-    if (besoin > COOKIES_OCTETS) return 0;
-    if (j->nb == COOKIES_MAX || j->pris + besoin > COOKIES_OCTETS) purger(j, maintenant);
-    while (j->nb && (j->nb == COOKIES_MAX || j->pris + besoin > COOKIES_OCTETS)) oublier(j, plus_ancien(j));
-    struct Cookie *c = &j->t[j->nb++];
-    char *o = j->texte + j->pris;
-    c->debut = (unsigned short)j->pris;
-    c->n_nom = (unsigned short)n_nom;
-    c->n_valeur = (unsigned short)n_valeur;
-    c->n_domaine = (unsigned short)n_dom;
-    c->n_chemin = (unsigned short)n_chem;
-    for (i = 0; i < n_nom; i++) *o++ = nom[i];
-    for (i = 0; i < n_valeur; i++) *o++ = valeur[i];
-    for (i = 0; i < n_dom; i++) *o++ = d[i];
-    for (i = 0; i < n_chem; i++) *o++ = chem[i];
-    j->pris += besoin;
-    c->hote_seul = (unsigned char)hote_seul;
-    c->securise = (unsigned char)securise;
-    c->session = (unsigned char)session;
-    c->expire = fin_vie;
-    c->ordre = ordre;
-    return 1;
+    if (!session) j->change = 1;
+    return poser(j, nom, n_nom, valeur, n_valeur, d, n_dom, chem, n_chem, hote_seul, securise, session, fin_vie, ordre, maintenant);
 }
 
 /* Une virgule sépare deux Set-Cookie joints si ce qui la suit commence par « nom= » : celle d'un Expires
@@ -456,4 +466,66 @@ int cookies_entete(const struct Cookies *j, const char *hote, const char *chemin
     sortie[n++] = '\n';
     sortie[n] = 0;
     return n;
+}
+
+int cookies_ecrire(struct Cookies *j, char *sortie, int taille, unsigned long maintenant)
+{
+    int k, n = 0;
+    purger(j, maintenant);
+    for (k = 0; k < j->nb; k++) {
+        const struct Cookie *c = &j->t[k];
+        const char *t = texte_de(j, c), *domaine = t + c->n_nom + c->n_valeur;
+        unsigned long e = c->expire;
+        char chiffres[12];
+        int i, nc = 0, l = c->n_nom + c->n_valeur + c->n_domaine + c->n_chemin;
+        if (c->session) continue;
+        for (i = 0; i < l && t[i] != '\t' && t[i] != '\n' && t[i] != '\r'; i++) ;
+        if (i < l || n + l + 22 > taille) continue;
+        for (i = 0; i < c->n_domaine; i++) sortie[n++] = domaine[i];
+        sortie[n++] = '\t';
+        for (i = 0; i < c->n_chemin; i++) sortie[n++] = domaine[c->n_domaine + i];
+        sortie[n++] = '\t';
+        sortie[n++] = c->hote_seul ? 'h' : '-';
+        sortie[n++] = '\t';
+        sortie[n++] = c->securise ? 's' : '-';
+        sortie[n++] = '\t';
+        do chiffres[nc++] = (char)('0' + e % 10); while ((e /= 10) != 0);
+        while (nc) sortie[n++] = chiffres[--nc];
+        sortie[n++] = '\t';
+        for (i = 0; i < c->n_nom; i++) sortie[n++] = t[i];
+        sortie[n++] = '\t';
+        for (i = 0; i < c->n_valeur; i++) sortie[n++] = t[c->n_nom + i];
+        sortie[n++] = '\n';
+    }
+    j->change = 0;
+    return n;
+}
+
+int cookies_relire(struct Cookies *j, const char *t, int n, unsigned long maintenant)
+{
+    int i = 0, lus = 0;
+    while (i < n) {
+        const char *m[7];
+        int l[7], k = 0, x, bon = 1;
+        unsigned long e = 0;
+        m[0] = t + i;
+        l[0] = 0;
+        for (; i < n && t[i] != '\n'; i++) {
+            if (t[i] != '\t') l[k]++;
+            else if (++k > 6) k = 6, bon = 0;
+            else m[k] = t + i + 1, l[k] = 0;
+        }
+        i++;
+        if (!bon || k != 6 || !l[0] || l[0] > 255 || !l[1] || l[1] > 255 || m[1][0] != '/' || l[2] != 1 || l[3] != 1 || !l[4] || l[4] > 10 || !l[5] ||
+            l[5] + l[6] + 1 > COOKIE_MAX) continue;
+        for (x = 0; x < l[4] && bon; x++) {
+            unsigned long v = chiffre(m[4][x]) ? (unsigned long)(m[4][x] - '0') : 10;
+            bon = v < 10 && e <= (0xFFFFFFFFUL - v) / 10;
+            e = e * 10 + v;
+        }
+        for (x = 0; x < l[5] && bon; x++) bon = octet_permis((unsigned char)m[5][x]);
+        for (x = 0; x < l[6] && bon; x++) bon = valeur_permise((unsigned char)m[6][x]);
+        if (bon && e > maintenant) lus += poser(j, m[5], l[5], m[6], l[6], m[0], l[0], m[1], l[1], m[2][0] == 'h', m[3][0] == 's', 0, e, ++j->ordre, maintenant);
+    }
+    return lus;
 }

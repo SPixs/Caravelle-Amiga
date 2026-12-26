@@ -285,10 +285,11 @@ static struct Partie cadre_de(int l, int h, const struct Partie *k)
 }
 
 /* La taille décodée et le travail du décodeur ; l'échelle d'un JPEG dans *s. */
-static int decodee(const unsigned char *octets, unsigned long n, int format, const struct Partie *k, int *nl, int *nh, int *l, int *h, int *s, unsigned long *travail)
+static int decodee(const unsigned char *octets, unsigned long n, int format, const struct Partie *k, int *nl, int *nh, int *l, int *h, int *s, unsigned long *travail, unsigned long *a_part)
 {
     int r;
     *s = 1;
+    if (a_part) *a_part = 0;
     if (format == IMAGE_JPEG) {
         struct JpegInfo info, reduite;
         if ((r = jpeg_info(octets, n, 1, &info)) != JPEG_OK) return r;
@@ -298,7 +299,8 @@ static int decodee(const unsigned char *octets, unsigned long n, int format, con
         *nh = info.hauteur;
         *l = (info.largeur + *s - 1) / *s;
         *h = (info.hauteur + *s - 1) / *s;
-        *travail = reduite.travail;
+        *travail = reduite.travail - (a_part ? reduite.coefs : 0);
+        if (a_part) *a_part = reduite.coefs;
         return r;
     }
     if (format != IMAGE_PNG && format != IMAGE_GIF && format != IMAGE_WEBP) return JPEG_NON_PRIS;
@@ -308,18 +310,19 @@ static int decodee(const unsigned char *octets, unsigned long n, int format, con
     return r;
 }
 
-unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k0, int *erreur)
+unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k0, int *erreur, unsigned long *a_part)
 {
     struct Partie k = cadre_de(largeur, hauteur, k0);
     int format = image_format(octets, n), r, nl, nh, l, h, s;
     unsigned long travail = 0;
+    if (a_part) *a_part = 0;
     if (largeur <= 0 || hauteur <= 0) r = JPEG_ABIME;
     else if (format == IMAGE_SVG) {
         int kl = (k.l + 32) / 64, kh = (k.h + 32) / 64;
         if (erreur) *erreur = JPEG_OK;
         if (PARTIE_ENTIERE(&k, largeur, hauteur)) return svg_travail(largeur, hauteur);
         return arrondi(svg_travail(kl, kh)) + (unsigned long)kl * 3 * (unsigned long)kh;
-    } else r = decodee(octets, n, format, &k, &nl, &nh, &l, &h, &s, &travail);
+    } else r = decodee(octets, n, format, &k, &nl, &nh, &l, &h, &s, &travail, a_part);
     if (erreur) *erreur = r;
     return r == JPEG_OK ? arrondi(travail) + arrondi(sizeof(struct Fine)) + fine_travail(l, h, largeur, &k) : 0;
 }
@@ -341,14 +344,14 @@ static int ligne_fine(void *ctx, int y, const unsigned char *rvb, int largeur)
 }
 
 int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k0, void *travail,
-                       unsigned long taille, unsigned char *rvb, long rangee, const unsigned char *fond)
+                       unsigned long taille, unsigned char *rvb, long rangee, const unsigned char *fond, struct Reserve *reserve)
 {
     struct Partie k = cadre_de(largeur, hauteur, k0);
     int format = image_format(octets, n), r, nl, nh, sl, sh, s, y;
-    unsigned long decodeur;
+    unsigned long decodeur, part;
     struct Fil c;
     if (largeur <= 0 || hauteur <= 0) return JPEG_ABIME;
-    if (image_travail_fin(octets, n, largeur, hauteur, &k, &r) > taille) return JPEG_TRAVAIL;
+    if (image_travail_fin(octets, n, largeur, hauteur, &k, &r, reserve ? &part : 0) > taille) return JPEG_TRAVAIL;
     if (r != JPEG_OK) return r;
     if (format == IMAGE_SVG) {
         int kl = (k.l + 32) / 64, kh = (k.h + 32) / 64, x, dx = (k.x + 32) / 64, dy = (k.y + 32) / 64;
@@ -362,14 +365,14 @@ int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur
             }
         return JPEG_OK;
     }
-    if ((r = decodee(octets, n, format, &k, &nl, &nh, &sl, &sh, &s, &decodeur)) != JPEG_OK) return r;
+    if ((r = decodee(octets, n, format, &k, &nl, &nh, &sl, &sh, &s, &decodeur, reserve ? &part : 0)) != JPEG_OK) return r;
     c.e = (struct Fine *)((unsigned char *)travail + arrondi(decodeur));
     c.rvb = rvb;
     c.largeur = largeur;
     c.hauteur = hauteur;
     c.rangee = rangee;
     fine_ouvrir(c.e, nl, nh, s, sl, sh, largeur, hauteur, &k, (unsigned char *)c.e + arrondi(sizeof(struct Fine)), sortie_fine, &c);
-    if (format == IMAGE_JPEG) r = jpeg_decoder(octets, n, s, travail, decodeur, ligne_fine, &c);
+    if (format == IMAGE_JPEG) r = jpeg_decoder_reserve(octets, n, s, travail, decodeur, ligne_fine, &c, reserve);
     else if (format == IMAGE_PNG) r = png_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);
     else if (format == IMAGE_WEBP) r = webp_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);
     else r = gif_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);

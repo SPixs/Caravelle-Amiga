@@ -21,6 +21,11 @@ struct Boite *boite_nouvelle(struct Disposition *d, struct Boite *parent, struct
     b->s = s;
     b->genre = (unsigned char)genre;
     b->mini = b->maxi = b->base = b->base_fin = -1;
+    if (d->partie && n && s == n->style && genre != G_REMPLACE) {
+        const char *v = noeud_valeur(n, AT_BOITE);
+        b->solide = v && (*v == 'g' || *v == 't');
+    }
+    if (n && s->conteneur && s == n->style) n->boite = b;   /* moteur.c en relève la taille */
     b->parent = parent;
     if (parent) {
         if (parent->derniere) parent->derniere->suivante = b;
@@ -325,6 +330,7 @@ static void atome(struct Suite *q, struct Noeud *n, const struct Style *s, int g
 }
 
 static void pseudo(struct Suite *q, struct Noeud *n, const struct Style *s, unsigned lien);
+static unsigned lien_bouton(struct Disposition *d, const struct Noeud *n, unsigned lien);
 
 static int remplacee(int b)
 {
@@ -342,6 +348,7 @@ static void element(struct Suite *q, struct Noeud *n, unsigned lien)
         const char *h = noeud_valeur(n, AT_HREF);
         if (h) lien = lien_nouveau(d, h);
     }
+    if (n->balise == B_LABEL) lien = lien_bouton(d, n, lien);
     lien = lien_script(d, n, lien);
     if (n->balise == B_BR) {
         struct Item *i = item(q, I_SAUT, n, s, 0);
@@ -867,7 +874,7 @@ static void bouton_input(struct Disposition *d, struct Boite *b, struct Noeud *n
     b->premiere = b->derniere = 0;
 }
 
-/* Le bouton d'un formulaire se choisit comme un lien ; lien : celui qui le contient. */
+/* Le bouton d'un formulaire, ou l'étiquette d'un champ, se choisit comme un lien ; lien : celui qui le contient. */
 static unsigned lien_bouton(struct Disposition *d, const struct Noeud *n, unsigned lien)
 {
     const char *a = d->envoi ? d->envoi(d->ctx, n) : 0;
@@ -880,6 +887,7 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
     int a = s->affiche, bouton = n->balise == B_BUTTON;
     if (s->affiche == D_AUCUN || d->plein) return 0;
     compter(d, s);
+    if (n->balise == B_LABEL) lien = lien_bouton(d, n, lien);
     lien = lien_script(d, n, lien);
     if (bouton && !type_de(n, "button") && !type_de(n, "reset")) lien = lien_bouton(d, n, lien);
     if (n->balise == B_INPUT && (type_de(n, "submit") || type_de(n, "button") || type_de(n, "reset"))) {
@@ -900,7 +908,7 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
         b->remplace = (unsigned char)(n->balise == B_IMG ? R_IMAGE : n->balise == B_SVG ? R_SVG :
                                       n->balise == B_INPUT || n->balise == B_SELECT || n->balise == B_TEXTAREA ? R_CHAMP : R_CADRE);
         if (n->balise == B_INPUT && (type_de(n, "checkbox") || type_de(n, "radio"))) b->remplace = R_COCHE;
-        if (b->remplace == R_CHAMP) b->lien = (unsigned short)lien_nouveau(d, 0);   /* il se choisit comme un lien, sans adresse */
+        if (b->remplace == R_CHAMP || b->remplace == R_COCHE) b->lien = (unsigned short)lien_nouveau(d, 0);   /* il se choisit comme un lien, sans adresse */
         if (n->balise == B_IMG || (n->balise == B_INPUT && type_de(n, "image"))) {
             int l = 0, h = 0;
             b->remplace = R_IMAGE;
@@ -921,7 +929,7 @@ static struct Boite *boite_element(struct Disposition *d, struct Boite *parent, 
     b->lien = (unsigned short)lien;
     b->racine_flux = a != D_BLOC && a != D_ELEMENT_LISTE;
     if (s->deborde_x || s->deborde_y || s->flotte || s->position == POS_ABSOLUE || s->position == POS_FIXE || s->colonnes_nb || s->colonnes_l || bouton ||
-        n->balise == B_FIELDSET) b->racine_flux = 1;
+        n->balise == B_FIELDSET || s->conteneur) b->racine_flux = 1;
     if (s->position == POS_ABSOLUE || s->position == POS_FIXE) b->hors_flux = 1;
     if (a == D_ELEMENT_LISTE && s->marque && !s->marque_dedans) b->marque = 1;
     if (b->genre == G_FLEX || b->genre == G_GRILLE) {

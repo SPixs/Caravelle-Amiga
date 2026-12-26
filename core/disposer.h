@@ -61,6 +61,7 @@ struct Boite {
     unsigned char vide;              /* sans ligne ni hauteur : ses marges se fondent à travers elle */
     unsigned char fait;              /* disposée pour cle_* */
     unsigned char statique_ligne;    /* absolue : elle était dans une ligne */
+    unsigned char solide;            /* data-cvl-boite (arbre.h) : vide, elle se dispose comme si ce qu'elle contenait y était encore */
     unsigned char hauteur_auto;      /* height ne la dit pas (min-height peut-être) : les pour-cent de ses enfants n'ont pas de base */
     unsigned short lien, rang;       /* rang : le numéro d'un élément de liste */
     short colonne, etendue, rangs;   /* une case de tableau : sa place, colspan et rowspan */
@@ -109,6 +110,7 @@ struct Disposition {
     struct Boite *absolues;
     const char **liens[256];         /* adresse de chaque lien */
     unsigned nb_liens;
+    unsigned char partie;            /* un morceau de page (moteur.h) : des boîtes solides s'y trouvent */
     unsigned char sans_liens;        /* S173 : seulement mesurée : data-cvl n'y fait pas de liens */
     int vue_l, vue_h;                /* 64es */
     int bas, droite;                 /* ce que la page occupe */
@@ -116,6 +118,8 @@ struct Disposition {
     int plein;
 };
 
+enum { SOLIDE_H, SOLIDE_HAUT, SOLIDE_BAS, SOLIDE_MINI, SOLIDE_MAXI, SOLIDE_BASE, SOLIDE_BASE_FIN };   /* la hauteur de son contenu, ses marges fondues, ses largeurs, ses lignes de base ; en 64es */
+int solide(const struct Boite *b, int champ);
 int attend_defilement(const struct Boite *b);   /* S171 : une section cachée que rien ne viendra montrer */
 /* Construit les boîtes (cascade_styler fait), puis les place dans une fenêtre de vue_l × vue_h pixels. */
 int disposer(struct Disposition *d);
@@ -149,7 +153,7 @@ int largeur_mot(struct Disposition *d, struct Boite *b, struct Lg l, int base); 
 /* La <legend> d'un <fieldset>, posée sur son bord du haut ; NULL sans. */
 struct Boite *legende_de(const struct Boite *b);
 int remplacee_taille(struct Disposition *d, struct Boite *b, int base_l, int base_h, int *l, int *h);
-void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, struct Flux *f, int fx, int fy, int *h);
+void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, int ch, struct Flux *f, int fx, int fy, int *h);
 void lignes_intrinseques(struct Disposition *d, struct Boite *b, int *mini, int *maxi);
 void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *h);
 void flex_intrinseques(struct Disposition *d, struct Boite *b, int *mini, int *maxi);

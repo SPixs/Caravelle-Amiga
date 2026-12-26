@@ -13,6 +13,8 @@ example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
 ## What it does
 
 - **HTTPS** (TLS 1.2) and HTTP, redirects, cookies, persistent connections.
+- **Everyday use**: tabs, bookmarks, history, search in the page, downloads, copy and paste.
+- **Accounts**: forms sent with POST, hidden passwords, cookies kept from one session to the next when the site allows it.
 - **HTML and CSS**: external sheets, selectors, variables, columns, tables, grids, forms.
 - **Pictures**: JPEG, PNG, GIF, WebP and simple SVG, dithered to the colours of the screen.
 - **Web fonts**: TTF, WOFF and WOFF 2, variable fonts included, on the screen of a graphics card.
@@ -22,7 +24,7 @@ example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
 - **Bounded memory**: a page that is too large is cut, and says so. It does not take the machine down.
 - English and French.
 
-What it does not do: video; forms sent with POST, hence no logging in and no webmail; downloads; bookmarks. Without a graphics card, or on a slow machine, no JavaScript either.
+What it does not do: video; sending files; sites that ask you to prove you are not a robot. Without a graphics card, or on a slow machine, no JavaScript either.
 
 ## Two engines: read this before you try it
 
@@ -41,8 +43,8 @@ You can also see the first one at work on a PC. This is Wikipedia's French page 
 You need a 68020 or better, AmigaOS 3.0, 4 MiB of Fast RAM, a TCP/IP stack (`bsdsocket.library` 4) and a clock set to the right time.
 
 1. Get the archive from the [releases](https://github.com/SPixs/Caravelle-Amiga/releases) and unpack it.
-2. Copy `Libs/rivagehttp.library` to `LIBS:`. It does the networking.
-3. Copy the `Caravelle` drawer wherever you like, open it and double-click the icon.
+2. Copy the `Caravelle` drawer wherever you like, with everything in it, over an older version if you have one: bookmarks and settings stay.
+3. Open it and double-click the icon. Nothing goes to `LIBS:`: `rivagehttp.library`, which does the networking, is in the drawer.
 
 Main keys: Ctrl-L for the address bar, Ctrl-O to open a page from a disk (no network needed), Tab then Return to follow a link, Space to scroll, I to load the large pictures, Alt + Left to go back, Esc to stop or quit. The full
 [guide](docs/fr/Caravelle.md) is in French. Caravelle was developed in an emulator: **reports from real machines matter a lot.**

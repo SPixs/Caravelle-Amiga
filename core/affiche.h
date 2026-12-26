@@ -16,7 +16,7 @@ enum {
     OP_DEGRADE,                      /* p : struct Degrade */
     OP_PUCE,                         /* style : 1 disque, 2 cercle, 3 carré */
     OP_CHAMP,                        /* le texte du champ n, dans sa boîte de contenu */
-    OP_COCHE,                        /* une case à cocher ; n : 1 ronde, plus 2 si elle est cochée */
+    OP_COCHE,                        /* une case à cocher ; n : 1 ronde, plus 2 si elle est cochée, plus 4 fois (son champ plus un) */
     OP_OMBRE,                        /* p : struct OmbreOp ; son rectangle : tout ce qu'elle touche */
     OP_OMBRE_TEXTE,                  /* l'ombre d'un texte, p : struct OmbreLettres ; son rectangle : tout ce qu'elle touche */
     OP_OMBRE_IMAGE,                  /* celle de l'image n, posée en p : struct Carreau (sans répétition) ; style : son écart type, en pixels */

@@ -1,5 +1,6 @@
 /* moteur.c : voir moteur.h (sonde S160). */
 #include "moteur.h"
+#include "variable.h"
 
 static int long_de(const char *t) { int n = 0; while (t && t[n]) n++; return n; }
 static int egales(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
@@ -173,16 +174,20 @@ static int poids_de(const struct Style *s, const struct PoliceWeb *w)   /* celui
 
 static int style_de(const struct PoliceWeb *w, int poids) { return (w->gras || (w->poids_max > w->poids && poids >= 600) ? 1 : 0) | (w->italique ? 2 : 0); }
 
+static int meme_corps(int a, int b) { return (a < 24) == (b < 24); }   /* deux dessins au plus par police : le texte, les titres */
+
 static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la police de la page si elle est là ; sinon elle est à demander */
 {
     struct Moteur *m = (struct Moteur *)ctx;
     int k, st, p;
+    const int corps = (s->corps + PX / 2) / PX;
     const struct PoliceWeb *w = cascade_police(&m->cascade, s->police, s->poids, s->italique);
     if (!w) return s->famille;
     st = style_de(w, p = poids_de(s, w));
-    for (k = 0; k < m->nb_polices && (m->polices[k].famille != s->police || (m->polices[k].etat[st] != POLICE_RIEN && (m->polices[k].src[st] != w->src || m->polices[k].poids[st] != p))); k++) {}
+    for (k = 0; k < m->nb_polices && (m->polices[k].famille != s->police || (m->polices[k].etat[st] != POLICE_RIEN && (m->polices[k].src[st] != w->src || m->polices[k].poids[st] != p || (m->polices[k].optique[st] && !meme_corps(m->polices[k].corps[st], corps))))); k++) {}
     if (k == LISSE_WEBS) {                               /* S171 : un troisième poids de la même famille, sans place : celui qui y est */
-        for (k = 0; k < LISSE_WEBS && m->polices[k].famille != s->police; k++) {}
+        for (k = 0; k < LISSE_WEBS && (m->polices[k].famille != s->police || m->polices[k].src[st] != w->src || m->polices[k].poids[st] != p); k++) {}
+        if (k == LISSE_WEBS) for (k = 0; k < LISSE_WEBS && m->polices[k].famille != s->police; k++) {}
         if (k == LISSE_WEBS) return s->famille;
     }
     if (k == m->nb_polices) {
@@ -190,7 +195,7 @@ static int famille_de(void *ctx, const struct Style *s)  /* disposer.h : la poli
         m->nb_polices++;
     }
     if (m->polices[k].etat[st] == POLICE_LA) return LISSE_WEB + k;
-    if (m->polices[k].etat[st] == POLICE_RIEN) m->polices[k].src[st] = w->src, m->polices[k].poids[st] = (short)p, m->polices[k].etat[st] = POLICE_VOULUE;
+    if (m->polices[k].etat[st] == POLICE_RIEN) m->polices[k].src[st] = w->src, m->polices[k].poids[st] = (short)p, m->polices[k].corps[st] = (short)(corps < 1000 ? corps : 1000), m->polices[k].etat[st] = POLICE_VOULUE;
     return s->famille;
 }
 
@@ -207,7 +212,8 @@ static int zero_de(void *ctx, const struct Style *s)     /* cascade.h : sans rie
 
 void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned char *d, unsigned long n)
 {
-    m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n, m->polices[rang].poids[style]) ? POLICE_LA : POLICE_ECHEC;
+    m->polices[rang].etat[style] = d && lisse_web(m->d.lisse, rang, style, d, n, m->polices[rang].poids[style], m->polices[rang].corps[style]) ? POLICE_LA : POLICE_ECHEC;
+    m->polices[rang].optique[style] = d && variable_optique(d, n);
     if (m->cascade.zero_vu && m->polices[rang].etat[style] == POLICE_LA) m->a_styler = 2;
 }
 
@@ -240,7 +246,7 @@ static unsigned image_proche(void *ctx, const char *src, int *l, int *h, unsigne
     struct ImageMoteur *i;
     for (i = m->par_src[melange(src) & 255]; i; i = i->homonyme) {
         int dl = i->ip.largeur - *l, dh = i->ip.hauteur - *h;
-        if (dl < -1 || dl > 1 || dh < -1 || dh > 1 || i->fond != fond || !PARTIE_ENTIERE(&i->cadre, i->ip.largeur, i->ip.hauteur) || !egales(i->ip.src, src)) continue;
+        if (dl < -1 || dl > 1 || dh < -1 || dh > 1 || (i->fond != fond && !(i->fond & SUR_IMAGE)) || !PARTIE_ENTIERE(&i->cadre, i->ip.largeur, i->ip.hauteur) || !egales(i->ip.src, src)) continue;
         *l = i->ip.largeur;
         *h = i->ip.hauteur;
         return posee(m, i, lien, y);
@@ -282,7 +288,13 @@ static unsigned image_posee(void *ctx, const char *src, int l, int h, const stru
     c.h = k0 ? k0->h : h * 64;
     c.x = k0 ? k0->x : 0;
     c.y = k0 ? k0->y : 0;
-    for (i = m->par_src[a]; i; i = i->homonyme) if (i->ip.largeur == l && i->ip.hauteur == h && i->fond == fond && i->cadre.l == c.l && i->cadre.h == c.h && i->cadre.x == c.x && i->cadre.y == c.y && egales(i->ip.src, src)) break;
+    for (i = m->par_src[a]; i; i = i->homonyme) {
+        if (i->ip.largeur != l || i->ip.hauteur != h || i->cadre.l != c.l || i->cadre.h != c.h || i->cadre.x != c.x || i->cadre.y != c.y) continue;
+        if (i->fond != fond && !(i->fond & SUR_IMAGE) && i->numero <= m->images_d_avant) continue;   /* déjà décodée sur sa couleur, peut-être */
+        if (!egales(i->ip.src, src)) continue;
+        if (i->fond != fond) i->fond |= SUR_IMAGE;       /* sur plusieurs couleurs : une seule image, avec son opacité */
+        break;
+    }
     if (!i) {
         if (m->nb_images + 1 >= m->places_images) {
             unsigned n = m->places_images ? m->places_images * 2 : 64, k;
@@ -328,12 +340,34 @@ static int mot(const char *v, const char *m)             /* sans la casse */
     return !*v;
 }
 
+static const struct Noeud *suivant_de(const struct Noeud *n, const struct Noeud *dans)   /* dans l'ordre du document, sans sortir de « dans » */
+{
+    if (n->premier) return n->premier;
+    while (n != dans && !n->suivant) n = n->parent;
+    return n == dans ? 0 : n->suivant;
+}
+
+static const struct Noeud *noeud_nomme(struct Moteur *m, const char *id)
+{
+    const struct Noeud *n;
+    for (n = m->arbre.racine; n; n = suivant_de(n, m->arbre.racine)) {
+        const char *v = n->genre == N_ELEMENT ? noeud_valeur(n, AT_ID) : 0;
+        int i = 0;
+        if (!v) continue;
+        while (v[i] && v[i] == id[i]) i++;
+        if (v[i] == id[i]) return n;
+    }
+    return 0;
+}
+
 static int formulaire_de(struct Moteur *m, const struct Noeud *n)
 {
     struct Page *p = m->page;
     int k;
-    const char *v;
-    for (n = n->parent; n && n->balise != B_FORM; n = n->parent) {}
+    const char *v = noeud_valeur(n, AT_FORM);
+    if (v && *v && (n = noeud_nomme(m, v)) != 0 && n->balise == B_FORM) goto trouve;   /* « form » : celui d'ailleurs dans la page */
+    for (n = v && *v ? 0 : n->parent; n && n->balise != B_FORM; n = n->parent) {}
+trouve:
     if (!n) return 255;
     for (k = 0; k < p->nb_formulaires; k++) if (m->formulaires[k] == n) return k;
     if (k >= PAGE_FORMULAIRES) return 255;
@@ -347,15 +381,19 @@ static int formulaire_de(struct Moteur *m, const struct Noeud *n)
     return k;
 }
 
-/* L'option choisie d'un <select> (la première sinon) : son texte et sa valeur. */
-static void option_de(struct Moteur *m, const struct Noeud *n, const char **texte, const char **valeur)
+/* L'option de ce rang d'un <select> (celle que la page choisit si rang < 0, la première sinon) : son texte, sa valeur ; son rang, -1 sans. */
+static int option_de(struct Moteur *m, const struct Noeud *n, int rang, const char **texte, const char **valeur)
 {
     const struct Noeud *g, *o, *prise = 0;
+    int i = 0, pris = -1;
     *texte = *valeur = "";
     for (g = n->premier; g; g = g->suivant)
-        for (o = g->balise == X_OPTGROUP ? g->premier : g; o; o = g->balise == X_OPTGROUP ? o->suivant : 0)
-            if (o->genre == N_ELEMENT && o->balise == B_OPTION && (!prise || noeud_attr(o, AT_SELECTED))) prise = o;
-    if (!prise) return;
+        for (o = g->balise == X_OPTGROUP ? g->premier : g; o; o = g->balise == X_OPTGROUP ? o->suivant : 0) {
+            if (o->genre != N_ELEMENT || o->balise != B_OPTION) continue;
+            if (rang < 0 ? !prise || noeud_attr(o, AT_SELECTED) != 0 : i == rang) prise = o, pris = i;
+            i++;
+        }
+    if (!prise) return -1;
     if (prise->premier && prise->premier->genre == N_TEXTE) {
         const char *t = prise->premier->u.t.t;
         int k = prise->premier->u.t.n;
@@ -366,6 +404,7 @@ static void option_de(struct Moteur *m, const struct Noeud *n, const char **text
     }
     *valeur = noeud_valeur(prise, AT_VALUE);
     if (!*valeur) *valeur = *texte;
+    return pris;
 }
 
 static int champ_nouveau(struct Moteur *m, const struct Noeud *n)   /* rend son indice, -1 sans */
@@ -373,34 +412,45 @@ static int champ_nouveau(struct Moteur *m, const struct Noeud *n)   /* rend son 
     struct Page *p = m->page;
     struct Champ *c;
     const char *type = noeud_valeur(n, AT_TYPE), *v, *t = 0;
-    int k, genre = CHAMP_TEXTE, i, max;
+    int k, genre = CHAMP_TEXTE, i, max, choix = 0;
     for (k = 0; k < p->nb_champs; k++) if (m->noeuds_champs[k] == n) return k;
     if (k >= PAGE_CHAMPS) return -1;
     v = noeud_valeur(n, AT_VALUE);
-    if (n->balise == B_SELECT) genre = CHAMP_CHOIX, option_de(m, n, &t, &v);
-    else if (n->balise == B_TEXTAREA) v = n->premier && n->premier->genre == N_TEXTE ? copier(m, n->premier->u.t.t, (unsigned long)n->premier->u.t.n) : "";
+    if (n->balise == B_SELECT) genre = CHAMP_CHOIX, choix = option_de(m, n, -1, &t, &v);
+    else if (n->balise == B_TEXTAREA) genre = CHAMP_ZONE, v = n->premier && n->premier->genre == N_TEXTE ? copier(m, n->premier->u.t.t, (unsigned long)n->premier->u.t.n) : "";
     else if (type) {
         if (mot(type, "hidden")) genre = CHAMP_CACHE;
         else if (mot(type, "password")) genre = CHAMP_MOTDEPASSE;
-        else if (mot(type, "submit") || mot(type, "button") || mot(type, "reset") || mot(type, "image") || mot(type, "file") || mot(type, "checkbox") || mot(type, "radio") ||
+        else if (mot(type, "checkbox") || mot(type, "radio")) genre = mot(type, "radio") ? CHAMP_RADIO : CHAMP_CASE, v = v ? v : "on";
+        else if (mot(type, "submit") || mot(type, "button") || mot(type, "reset") || mot(type, "image") || mot(type, "file") ||
                  mot(type, "range") || mot(type, "color")) return -1;
     }
     if (!v) v = "";
-    max = genre == CHAMP_CACHE || genre == CHAMP_CHOIX ? long_de(v) : nombre(noeud_valeur(n, AT_MAXLENGTH), CHAMP_MAX);
-    if (max > CHAMP_MAX || (max < 1 && genre != CHAMP_CACHE && genre != CHAMP_CHOIX)) max = CHAMP_MAX;
+    if (genre == CHAMP_TEXTE || genre == CHAMP_MOTDEPASSE || genre == CHAMP_ZONE) {
+        i = genre == CHAMP_ZONE ? ZONE_MAX : CHAMP_MAX;
+        max = nombre(noeud_valeur(n, AT_MAXLENGTH), i);
+        if (max > i || max < 1) max = i;
+    } else {
+        max = long_de(v) < 0xFFFF ? long_de(v) : 0xFFFF; /* les autres partent tels que la page les a écrits */
+    }
     c = &p->champs[k];
     c->nom = (char *)copier(m, noeud_valeur(n, AT_NAME) ? noeud_valeur(n, AT_NAME) : "", (unsigned long)long_de(noeud_valeur(n, AT_NAME)));
     c->valeur = (char *)reserve_grand(&m->doc, (unsigned long)max + 1);
     if (!c->nom || !c->valeur) return -1;
-    for (i = 0; i < max && v[i]; i++) c->valeur[i] = v[i];
+    for (i = 0; genre == CHAMP_ZONE && (*v == '\r' || *v == '\n') && i < 2; i++, v++) if (*v == '\n') i = 2;   /* la première fin de ligne ne compte pas */
+    for (i = 0; i < max && *v; v++) if (*v != '\r') c->valeur[i++] = *v;
     c->valeur[i] = 0;
+    c->coche = c->coche_page = (unsigned char)(noeud_attr(n, AT_CHECKED) != 0);
+    c->fixe = (unsigned char)(noeud_attr(n, AT_DISABLED) || noeud_attr(n, AT_READONLY));
+    if (noeud_attr(n, AT_DISABLED)) c->nom = (char *)"";                      /* grisé, il ne part pas */
+    c->choix = (short)choix;
     c->indication = (char *)(t ? t : noeud_valeur(n, AT_PLACEHOLDER));
     c->fond = c->encre = 0;
     c->lien = 0;                                         /* celui de sa boîte (champ_pose) */
     c->formulaire = (unsigned char)formulaire_de(m, n);
     c->genre = (unsigned char)genre;
     c->taille = 0;
-    c->max = (unsigned char)max;
+    c->max = (unsigned short)max;
     c->haut = 0;
     c->largeur = 0;
     m->noeuds_champs[k] = n;
@@ -418,13 +468,30 @@ static int champ_pose(void *ctx, struct Noeud *n, const struct Boite *b, unsigne
     return k + 1;
 }
 
+/* <label> : « PAGE_ETIQUETTE », puis le rang de son champ : celui que « for » nomme, ou le premier qu'il contient. */
+static const char *etiquette_de(struct Moteur *m, const struct Noeud *n)
+{
+    const char *v = noeud_valeur(n, AT_FOR);
+    const struct Noeud *e = v && *v ? noeud_nomme(m, v) : n;
+    int k = -1, i = 5;
+    char *c;
+    for (; e && k < 0; e = v && *v ? 0 : suivant_de(e, n))
+        if (e->genre == N_ELEMENT && (e->balise == B_INPUT || e->balise == B_SELECT || e->balise == B_TEXTAREA)) k = champ_nouveau(m, e);
+    if (k < 0 || m->page->champs[k].genre == CHAMP_CACHE || !(c = (char *)reserve_prendre(&m->boites, 6))) return 0;
+    c[i] = 0;
+    do c[--i] = (char)('0' + k % 10); while ((k /= 10) != 0);
+    c[--i] = PAGE_ETIQUETTE;
+    return c + i;
+}
+
 /* disposer.h : « PAGE_ENVOI », le formulaire plus un, puis « nom=valeur » si le bouton en a. */
 static const char *envoi_de(void *ctx, const struct Noeud *n)
 {
     struct Moteur *m = (struct Moteur *)ctx;
-    int f = formulaire_de(m, n), k = 0, i;
+    int f = n->balise == B_LABEL ? 255 : formulaire_de(m, n), k = 0, i;
     const char *nom = noeud_valeur(n, AT_NAME), *v = noeud_valeur(n, AT_VALUE);
     char *c;
+    if (n->balise == B_LABEL) return etiquette_de(m, n);
     if (f >= 255) return 0;
     c = (char *)reserve_grand(&m->boites, (unsigned long)long_de(nom) + (unsigned long)long_de(v) + 4);
     if (!c) return 0;
@@ -520,7 +587,7 @@ void moteur_ouvrir(struct Moteur *m, struct Page *p, struct Lisse *l, int vue_l,
     m->d.taille = taille_connue;
     m->d.police = famille_de;
     m->d.envoi = envoi_de;
-    if (l) lisse_web_oublier(l);
+    if (l) lisse_web_oublier(l, 1);
     m->d.ctx = m;
     m->d.vue_l = vue_l * PX;
     m->d.vue_h = vue_h * PX;
@@ -542,31 +609,137 @@ static void cascade_prete(struct Moteur *m)
     m->arbre.reserve = &m->doc;
 }
 
-/* Les règles gardées, si les feuilles sont les mêmes ; sinon lues, et gardées. */
+static unsigned long cle_feuille(const struct Moteur *m, const struct FeuilleMoteur *f)
+{
+    unsigned long cle = f->n * 16777619u, i;
+    if (f->absolue) cle ^= melange(f->absolue);
+    else for (i = 0; i < f->n; i++) cle = (cle ^ (unsigned char)f->texte[i]) * 16777619u;
+    return cle * 31 + melange(f->media ? f->media : "") + (unsigned long)f->cadre * 7919u + (unsigned long)(f->cadre ? largeur_vue(m, f->cadre) : 0);
+}
+
+/* Lit cette feuille à la suite des autres. */
+static void feuille_garder(struct Moteur *m, struct ReglesGardees *g, const struct FeuilleMoteur *f, unsigned long cle, int traits)
+{
+    const char *t = f->adresse ? f->texte : copier_dans(&g->r, f->texte, f->n);   /* les règles désignent des mots de leur texte : celui d'un <style> part avec la page */
+    const unsigned de = g->c.ordre++;
+    if (t) feuille_lue(m, &g->c, f, t, f->absolue ? copier_dans(&g->r, f->absolue, (unsigned long)long_de(f->absolue)) : 0);
+    if (g->nb_lues < 0 || g->nb_lues == REGLES_FEUILLES) {
+        g->nb_lues = -1;
+        return;
+    }
+    g->lues[g->nb_lues].cle = cle;
+    g->lues[g->nb_lues].de = de;
+    g->lues[g->nb_lues].a = g->c.ordre;
+    g->lues[g->nb_lues++].traits = (unsigned char)traits;
+}
+
+/* Les feuilles de la page à la place de celles qui sont lues : les nouvelles s'ajoutent, les disparues s'en vont, chacune prend son rang. 0 : il faut tout relire. */
+static int regles_ajuster(struct Moteur *m, struct ReglesGardees *g, const struct FeuilleMoteur *const *f, const unsigned long *cle, int nb, int *polices)   /* *polices : ses @font-face ne sont plus les mêmes */
+{
+    struct FeuilleLue ici[REGLES_FEUILLES];
+    struct RangRegles rang[REGLES_FEUILLES * 2 + 1];
+    short place[REGLES_FEUILLES], de_lue[REGLES_FEUILLES * 2];
+    unsigned char traits[REGLES_FEUILLES];
+    const int avant = g->nb_lues;
+    unsigned total = g->navigateur, parties = 0;
+    int k, j, change = 0, derniere[2] = {-1, -1};        /* la dernière feuille reprise qui a des polices, des couches */
+    for (j = 0; j < avant; j++) de_lue[j] = -1;
+    for (k = 0; k < nb; k++) {
+        for (j = 0; j < avant && (de_lue[j] >= 0 || g->lues[j].cle != cle[k]); j++) {}
+        place[k] = (short)(j < avant ? j : -1);
+        if (j < avant) {
+            de_lue[j] = (short)k;
+            if (g->lues[j].traits & 1) *polices |= j < derniere[0] || g->lues[j].traits & 64, derniere[0] = j;
+            if (g->lues[j].traits & 2) {
+                if (j < derniere[1]) return 0;
+                derniere[1] = j;
+            }
+        } else if ((traits[k] = (unsigned char)cascade_traits(f[k]->texte, f[k]->n)) & 2) return 0;
+        else *polices |= traits[k] & 1;
+    }
+    for (j = 0; j < avant; j++)
+        if (de_lue[j] < 0) {
+            if (g->lues[j].traits & 2) return 0;
+            *polices |= g->lues[j].traits & 1;
+            parties += g->lues[j].a - g->lues[j].de;
+        }
+    if (parties > g->c.ordre / 2) return 0;              /* leur place ne revient qu'en relisant tout */
+    for (k = 0; k < nb; k++) {
+        if (place[k] >= 0) continue;
+        if (g->nb_lues == REGLES_FEUILLES) return 0;
+        place[k] = (short)g->nb_lues;
+        feuille_garder(m, g, f[k], cle[k], traits[k]);
+        de_lue[place[k]] = (short)k;
+    }
+    rang[0].de = rang[0].vers = 0;
+    rang[0].a = g->navigateur;
+    for (j = 0; j < g->nb_lues; j++) rang[j + 1].de = g->lues[j].de, rang[j + 1].a = g->lues[j].a, rang[j + 1].vers = CASCADE_OTER;
+    for (k = 0; k < nb; k++) {
+        const struct FeuilleLue *v = &g->lues[place[k]];
+        ici[k] = *v;
+        ici[k].traits &= 3;
+        ici[k].de = rang[place[k] + 1].vers = total;
+        ici[k].a = total += v->a - v->de;
+        change |= ici[k].de != v->de;
+    }
+    if (change || nb != g->nb_lues) cascade_ranger(&g->c, rang, g->nb_lues + 1);
+    for (k = 0; k < nb; k++) g->lues[k] = ici[k];
+    g->nb_lues = nb;
+    g->c.ordre = total;
+    return !g->r.epuisee && !g->c.plein;
+}
+
+/* Les règles gardées, si les feuilles sont les mêmes ; sinon ajustées, ou relues, et gardées. */
 static void regles_reprendre(struct Moteur *m)
 {
     struct ReglesGardees *g = m->gardees;
-    const struct FeuilleMoteur *f;
-    int l = m->cascade.vue_l, h = m->cascade.vue_h;
-    unsigned long cle = (m->arbre.standard ? 7UL : 8UL) + 16UL * (unsigned long)l, i;
-    if (m->cascade.arbre) return;
-    for (f = m->feuilles; f; f = f->suivante) {
+    const struct FeuilleMoteur *f, *toutes[REGLES_FEUILLES];
+    int l = m->cascade.vue_l, h = m->cascade.vue_h, nb = 0, k, j;
+    const unsigned long base = (m->arbre.standard ? 7UL : 8UL) + 16UL * (unsigned long)l;
+    unsigned long cle = base, cles[REGLES_FEUILLES];
+    if (m->cascade.arbre || (m->partie && !g->pretes)) return;
+    for (f = m->partie ? 0 : m->feuilles; f; f = f->suivante) {
+        const unsigned long e = f->texte ? cle_feuille(m, f) : 0;
         if (!f->texte) continue;
-        cle = cle * 16777619u ^ f->n;
-        if (f->absolue) cle = cle * 16777619u ^ melange(f->absolue);
-        else for (i = 0; i < f->n; i++) cle = (cle ^ (unsigned char)f->texte[i]) * 16777619u;
-        cle = cle * 31 + melange(f->media ? f->media : "") + (unsigned long)f->cadre * 7919u + (unsigned long)(f->cadre ? largeur_vue(m, f->cadre) : 0);
+        cle = cle * 16777619u ^ e;
+        if (nb < REGLES_FEUILLES) toutes[nb] = f, cles[nb] = e;
+        nb++;
     }
-    if (!g->pretes || g->cle != cle) {
-        reserve_vider(&g->r);
-        arbre_ouvrir(&g->arbre, &g->r);
-        g->arbre.standard = m->arbre.standard;
-        g->arbre.signe = m->arbre.signe;
-        g->arbre.ctx = m;
-        cascade_ouvrir(&g->c, &g->arbre, l, h);
-        for (f = m->feuilles; f; f = f->suivante) {      /* les règles désignent des mots de leur texte : celui d'un <style> part avec la page */
-            const char *t = f->texte && !f->adresse ? copier_dans(&g->r, f->texte, f->n) : f->texte;
-            if (t) feuille_lue(m, &g->c, f, t, f->absolue ? copier_dans(&g->r, f->absolue, (unsigned long)long_de(f->absolue)) : 0);
+    m->d.partie = (unsigned char)(m->partie != 0);
+    if (m->partie) {
+        m->arbre.standard = g->arbre.standard;
+        g->ordre = g->c.ordre;
+        for (f = m->feuilles; f; f = f->suivante) if (f->texte) k = cascade_traits(f->texte, f->n), feuille_garder(m, g, f, cle_feuille(m, f), k | (k & 1 ? 64 : 0) | (k & 2 ? 128 : 0)), g->cle = 0;
+    } else if (!g->pretes || g->cle != cle) {
+        int suivies = nb <= REGLES_FEUILLES, polices = 0, tout;
+        for (k = j = 0; suivies && k < nb; k++) {        /* la même deux fois : la dernière l'emporte partout, sauf si elle nomme des couches */
+            int i;
+            for (i = k + 1; i < nb && cles[i] != cles[k]; i++) {}
+            if (i < nb && !(cascade_traits(toutes[k]->texte, toutes[k]->n) & 2)) continue;
+            toutes[j] = toutes[k];
+            cles[j++] = cles[k];
+        }
+        if (suivies) nb = j;
+        for (k = 0; k < g->nb_lues && !(g->lues[k].traits & 128); k++) {}   /* un morceau a apporté des couches : tout relire */
+        tout = !suivies || !g->pretes || g->base != base || g->nb_lues < 0 || k < g->nb_lues || !regles_ajuster(m, g, toutes, cles, nb, &polices);
+        if (g->pretes && (tout || polices)) {            /* celles des anciennes règles */
+            int st;
+            for (k = 0; k < LISSE_WEBS; k++) for (m->polices[k].famille = 0, st = 0; st < 4; st++) m->polices[k].etat[st] = POLICE_RIEN, m->polices[k].src[st] = 0;
+            m->nb_polices = 0;
+            if (m->d.lisse) lisse_web_oublier(m->d.lisse, 0);   /* le texte de la page, déjà lu, emploie ses signes rares */
+        }
+        if (tout) {
+            reserve_vider(&g->r);
+            arbre_ouvrir(&g->arbre, &g->r);
+            g->arbre.standard = m->arbre.standard;
+            g->arbre.signe = m->arbre.signe;
+            g->arbre.ctx = m;
+            cascade_ouvrir(&g->c, &g->arbre, l, h);
+            g->base = base;
+            g->navigateur = g->c.ordre;
+            g->nb_lues = suivies ? 0 : -1;
+            for (k = 0; suivies && k < nb; k++) feuille_garder(m, g, toutes[k], cles[k], cascade_traits(toutes[k]->texte, toutes[k]->n));
+            for (f = suivies ? 0 : m->feuilles; f; f = f->suivante) if (f->texte) feuille_garder(m, g, f, 0, 0);
         }
         g->cle = cle;
         g->pretes = 1;
@@ -645,6 +818,7 @@ int moteur_lister(struct Moteur *m)
     if (!m->d.racine) return 0;
     liste_vider(m);
     for (k = 1; k <= m->nb_images; k++) m->images[k]->ip.lignes = 0;
+    m->images_d_avant = m->nb_images;
     m->d.r = &m->liste;
     affiche_faire(&m->affiche, &m->d, &m->liste);
     m->d.r = &m->boites;
@@ -653,7 +827,26 @@ int moteur_lister(struct Moteur *m)
     return !m->d.plein && !m->affiche.plein;
 }
 
-int moteur_disposer(struct Moteur *m)
+/* La taille des conteneurs, une fois la page disposée ; 1 si un style l'a demandée et qu'elle n'est pas celle qu'il a eue. */
+static int conteneurs_mesurer(struct Moteur *m)
+{
+    struct Conteneur *q;
+    int k, change = 0;
+    for (k = 0; k < 32; k++)
+        for (q = m->cascade.conteneurs[k]; q; q = q->suivant) {
+            const struct Boite *b = q->n->boite;
+            int l, h;
+            if (!b || !q->n->style || !q->genre) continue;
+            l = b->l - cadre_l(b);
+            h = b->h - cadre_h(b);
+            if (l != q->l || (q->genre == 2 && h != q->h)) change = 1;
+            q->l = l;
+            q->h = h;
+        }
+    return change && m->cascade.conteneurs_lus;
+}
+
+static int disposer_une_fois(struct Moteur *m)
 {
     unsigned k;
     const struct Noeud *n;
@@ -670,6 +863,10 @@ int moteur_disposer(struct Moteur *m)
         m->a_styler = 0;
     }
     if (m->instant) m->instant(m->ctx, 1);
+    for (k = 0; k < 32; k++) {                           /* leurs boîtes s'en vont */
+        struct Conteneur *q;
+        for (q = m->cascade.conteneurs[k]; q; q = q->suivant) ((struct Noeud *)q->n)->boite = 0;
+    }
     reserve_vider(&m->boites);
     liste_vider(m);
     m->pret = 0;
@@ -684,9 +881,19 @@ int moteur_disposer(struct Moteur *m)
         if (n) n = n->suivant;
     }
     disposer(&m->d);
-    if (!m->d.racine) return 0;
+    return m->d.racine != 0;
+}
+
+int moteur_disposer(struct Moteur *m)
+{
+    int tours;
+    for (tours = 0; tours < 4; tours++) {                /* un conteneur dans un autre : une fois de plus par étage */
+        if (!disposer_une_fois(m)) return 0;
+        if (m->cascade.plein || !conteneurs_mesurer(m)) break;
+        m->a_styler = 1;
+    }
     if (m->instant) m->instant(m->ctx, 2);
-    return moteur_lister(m) && !m->cascade.plein && !m->arbre.plein;
+    return (m->places_seules ? m->d.racine != 0 : moteur_lister(m)) && !m->cascade.plein && !m->arbre.plein;
 }
 
 static int pareil(const struct Op *o, const struct Repere *r)
@@ -741,6 +948,26 @@ int moteur_retrouver(const struct Moteur *m, const struct Repere *r)
             trouve = y - r->y;                           /* le même rang, ou le dernier avant */
         }
     return trouve;
+}
+
+int moteur_option(struct Moteur *m, int k, int rang, const char **texte)
+{
+    const char *v;
+    return k >= 0 && k < m->page->nb_champs && m->page->champs[k].genre == CHAMP_CHOIX && option_de(m, m->noeuds_champs[k], rang, texte, &v) >= 0;
+}
+
+int moteur_choisir(struct Moteur *m, int k, int rang)
+{
+    struct Champ *c;
+    const char *t, *v;
+    char *w;
+    if (k < 0 || k >= m->page->nb_champs || (c = &m->page->champs[k])->genre != CHAMP_CHOIX || c->fixe || c->choix == rang) return 0;
+    if (rang < 0 || option_de(m, m->noeuds_champs[k], rang, &t, &v) < 0 || !(w = (char *)copier(m, v, (unsigned long)long_de(v)))) return 0;
+    c->valeur = w;
+    c->max = (unsigned short)long_de(w);
+    c->indication = (char *)t;
+    c->choix = (short)rang;
+    return 1;
 }
 
 long moteur_champ_script(const struct Moteur *m, int k)

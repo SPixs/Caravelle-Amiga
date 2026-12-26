@@ -12,7 +12,7 @@
 #include "hote.h"
 #include "places.h"
 
-static struct { char *url, *fichier, *type; } *index_r;
+static struct { char *url, *fichier, *type; int servi; } *index_r;
 static int nb_index, manques, lus;
 static const char *mesure;
 static int bavard, nb_mesures;
@@ -35,18 +35,22 @@ static char *lire_fichier(const char *nom, unsigned long *n)
 }
 
 static int reseau;                                      /* --reseau : ce que l'index n'a pas, par curl */
-static int demander(const char *adresse, struct ReponseJs *r)
+static int demander(const struct DemandeJs *d, struct ReponseJs *r)
 {
+    const char *adresse = d->adresse;
     static char type[200];
-    char ligne[8192], *fin;
+    char ligne[8192], *fin, corps[] = "/tmp/caravelle-corps-XXXXXX", champs[] = "/tmp/caravelle-champs-XXXXXX";
+    int poste = !strcmp(d->methode, "POST"), c = mkstemp(corps), h = mkstemp(champs);
     size_t place = 1 << 16, t = 0, l;
     FILE *f;
-    if (strchr(adresse, '\'')) return 0;
-    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.4' -w '\n%%{http_code} %%{content_type}' '%s'", adresse);
+    if (c < 0 || h < 0 || strchr(adresse, '\'') || write(c, d->corps, d->corps_n) != (ssize_t)d->corps_n || write(h, d->champs, strlen(d->champs)) < 0) return 0;
+    close(c), close(h);
+    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.5' -H @%s %s%s -w '\n%%{http_code} %%{content_type}' '%s'", champs, poste ? "--data-binary @" : "", poste ? corps : "", adresse);
     if (!(f = popen(ligne, "r"))) return 0;
     r->texte = malloc(place + 1);
     while ((l = fread(r->texte + t, 1, place - t, f)) > 0) if ((t += l) == place) r->texte = realloc(r->texte, (place *= 2) + 1);
     pclose(f);
+    remove(corps), remove(champs);
     r->texte[t] = 0;
     for (fin = r->texte + t; fin > r->texte && *fin != '\n'; fin--) {}
     if (sscanf(fin, "\n%d %199[^\n]", &r->etat, type) < 1 || !r->etat) {
@@ -60,13 +64,53 @@ static int demander(const char *adresse, struct ReponseJs *r)
     return 1;
 }
 
-static int lire(void *ctx, const char *adresse, const char *methode, const char *corps, const char *genre, struct ReponseJs *r)
+/* La même adresse, à l'heure près : un nombre d'au moins dix chiffres y vaut tous les autres. */
+static int pareilles(const char *a, const char *b, size_t n)
 {
-    int k;
-    (void)ctx, (void)corps;
-    for (k = 0; k < nb_index && strcmp(index_r[k].url, adresse); k++) {}
+    const char *fin = b + n;
+    while (*a && b < fin) {
+        size_t p = strspn(a, "0123456789"), q = strspn(b, "0123456789");
+        if (p >= 10 && q >= 10) a += p, b += q;
+        else if (*a++ != *b++) return 0;
+    }
+    return !*a && b >= fin;
+}
+
+/* Combien de mots d'au moins 24 signes de cette demande se retrouvent dans cette réponse. */
+static int communs(const char *corps, const char *fichier)
+{
+    static const char mot[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    unsigned long n;
+    char *t = lire_fichier(fichier, &n), m[200];
+    int c = 0;
+    for (; t && corps && *(corps += strcspn(corps, mot)); corps += n) {
+        n = strspn(corps, mot);
+        if (n >= 24 && n < sizeof(m)) memcpy(m, corps, n), m[n] = 0, c += strstr(t, m) != NULL;
+    }
+    free(t);
+    return c;
+}
+
+static int lire(void *ctx, const struct DemandeJs *d, struct ReponseJs *r)
+{
+    const char *adresse = d->adresse, *methode = d->methode, *genre = d->genre;
+    int k, i, mieux = -1, poste = !strcmp(methode, "POST");
+    (void)ctx;
+    size_t n = strcspn(adresse, "#");                    /* sans son fragment, comme un navigateur la demande */
+    for (k = 0; k < nb_index && (strncmp(index_r[k].url, adresse, n) || index_r[k].url[n]); k++) {}
+    for (i = k; poste && i < nb_index; i++) {            /* la même demandée plusieurs fois : la réponse qui redit le plus de mots de la demande, puis la première */
+        int c = index_r[i].servi || strncmp(index_r[i].url, adresse, n) || index_r[i].url[n] ? -1 : communs(d->corps, index_r[i].fichier);
+        if (c > mieux) mieux = c, k = i;
+    }
+    if (mieux >= 0) index_r[k].servi = 1;
+    if (k == nb_index && !poste) for (k = 0; k < nb_index && !pareilles(index_r[k].url, adresse, n); k++) {}
+    if (k == nb_index && poste) {     /* une réponse enregistrée sous une autre heure, un autre tirage : la suivante de la même adresse */
+        size_t q = strcspn(adresse, "?#");
+        for (k = 0; k < nb_index && (index_r[k].servi || strncmp(index_r[k].url, adresse, q) || index_r[k].url[q] != '?'); k++) {}
+        if (k < nb_index) index_r[k].servi = 1;
+    }
     if (k == nb_index || (strcmp(methode, "GET") && strcmp(methode, "POST")) || !(r->texte = lire_fichier(index_r[k].fichier, &r->n)) || !r->n) {
-        if (reseau && !strcmp(methode, "GET") && demander(adresse, r)) {
+        if (reseau && (!strcmp(methode, "GET") || !strcmp(methode, "POST")) && demander(d, r)) {
             lus++;
             if (bavard) fprintf(stderr, "réseau (%s) : %d %lu %s\n", genre, r->etat, r->n, adresse);
             return 1;
@@ -133,9 +177,10 @@ static const unsigned char *face(void *ctx, int k, unsigned long *n)
 }
 static const char *feuille(void *ctx, const char *adresse, unsigned long *n)
 {
+    struct DemandeJs d = {adresse, "GET", "", 0, "", "feuille"};
     struct ReponseJs r;
     memset(&r, 0, sizeof(r));
-    if (!lire(ctx, adresse, "GET", "", "feuille", &r)) return NULL;
+    if (!lire(ctx, &d, &r)) return NULL;
     *n = r.n;
     return r.texte;                                      /* gardée jusqu'à la fin */
 }
@@ -158,9 +203,12 @@ static const char *ici_fin(void *ctx, int nombre, unsigned long *m)
 
 static int nomme_ici(void *ctx, const char *adresse, const char *nom) { (void)ctx; return !ici || mesure_nomme(ici, adresse, nom); }
 
+static int vise_ici(void *ctx, int prof, const struct Passant *p) { (void)ctx; return ici ? mesure_vise(ici, prof, p) : 0; }
+static int porte_ici(void *ctx, const char *nom, const struct Passant *e, int nb, unsigned char *qui) { (void)ctx; return ici ? mesure_porte(ici, nom, e, nb, qui) : -1; }
+
 int main(int argc, char **argv)
 {
-    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.4", NULL, 0, NULL, 0};
+    struct HoteJs h = {lire, rendre, NULL, NULL, NULL, NULL, NULL, NULL, NULL, journal, heure, NULL, NULL, 1702, 1000, 12, 256UL << 20, 4UL << 20, 60000, 0, "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.5", NULL, 0, NULL, 0, NULL, NULL};
     const char *adresse = "http://localhost/", *nom = NULL, *actes[64];
     int nb_actes = 0, i, fin;
     long avance = 3000;
@@ -183,7 +231,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--avance")) avance = atol(argv[++i]);
         else if (!strcmp(argv[i], "--patience")) h.patience = (unsigned long)atol(argv[++i]);
         else if (!strcmp(argv[i], "--memoire")) h.memoire = (unsigned long)atol(argv[++i]) << 20;
-        else if ((!strcmp(argv[i], "--clic") || !strcmp(argv[i], "--valeur") || !strcmp(argv[i], "--sur")) && nb_actes < 63) actes[nb_actes++] = argv[i][2] == 'c' ? "clic" : argv[i][2] == 's' ? "sur" : "valeur", actes[nb_actes++] = argv[++i];
+        else if ((!strcmp(argv[i], "--clic") || !strcmp(argv[i], "--valeur") || !strcmp(argv[i], "--sur") || !strcmp(argv[i], "--defile")) && nb_actes < 63) actes[nb_actes++] = argv[i][2] == 'd' ? "defile" : argv[i][2] == 'c' ? "clic" : argv[i][2] == 's' ? "sur" : "valeur", actes[nb_actes++] = argv[++i];
         else if (!strcmp(argv[i], "--index")) {
             char *d = lire_fichier(argv[++i], &n), *l;
             for (l = d ? strtok(d, "\n") : NULL; l; l = strtok(NULL, "\n")) {
@@ -191,7 +239,7 @@ int main(int argc, char **argv)
                 if (!y) continue;
                 *f = *y = 0;
                 index_r = realloc(index_r, (size_t)(nb_index + 1) * sizeof(*index_r));
-                index_r[nb_index].url = l, index_r[nb_index].fichier = f + 1, index_r[nb_index++].type = y + 1;
+                index_r[nb_index].url = l, index_r[nb_index].fichier = f + 1, index_r[nb_index].servi = 0, index_r[nb_index++].type = y + 1;
             }
         } else return 2;
     }
@@ -202,7 +250,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%lu lettres sans\n", mesure_lettres(ici, t, n));
     }
     adresse_page = adresse;
-    if (ici && !h.mesurer) h.mesure_debut = ici_debut, h.mesure_suite = ici_suite, h.mesure_fin = ici_fin, h.nomme = nomme_ici;
+    if (ici && !h.mesurer) h.mesure_debut = ici_debut, h.mesure_suite = ici_suite, h.mesure_fin = ici_fin, h.nomme = nomme_ici, h.vise = vise_ici, h.porte = porte_ici;
     t0 = heure(NULL);
     if (!(p = js_ouvrir(&h, adresse))) return 1;
     fin = js_charger(p, t, n);

@@ -36,6 +36,122 @@ static unsigned long table(const struct Tt *t, const char *nom, unsigned long *n
     return 0;
 }
 
+/* --- GPOS, la fonction « kern » : des paires de glyphes (format 1), ou de classes de glyphes (format 2) ; parfois aussi l'espacement de chaque glyphe --- */
+
+#define SOUS_TABLES 48               /* d'une liste, au plus : une police abîmée en annonce des milliers */
+static unsigned sous_tables(const struct Tt *t, unsigned long liste) { unsigned n = u16(t, liste + 4); return n < SOUS_TABLES ? n : SOUS_TABLES; }
+
+static unsigned long sous_table(const struct Tt *t, unsigned long o, unsigned genre)   /* d'une liste ; à travers une « extension » (genre 9) */
+{
+    return genre != 9 ? o : u16(t, o + 2) <= 2 ? o + u32(t, o + 4) : 0;
+}
+
+static void paires_chercher(struct Tt *t)
+{
+    unsigned long g = table(t, "GPOS", 0), scripts, fonctions, listes, l = 0;
+    unsigned k, i, nb;
+    t->nb_paires = 0;
+    t->seule = 0;
+    if (!g) return;
+    scripts = g + u16(t, g + 4);
+    fonctions = g + u16(t, g + 6);
+    listes = g + u16(t, g + 8);
+    for (nb = u16(t, scripts), k = 0; k < nb && k < 200; k++) {   /* l'écriture latine ; sinon celle par défaut */
+        unsigned long nom = u32(t, scripts + 2 + 6UL * k), o = scripts + u16(t, scripts + 6 + 6UL * k);
+        if (nom != 0x6C61746EUL && (nom != 0x44464C54UL || l)) continue;
+        if (u16(t, o)) l = o + u16(t, o);
+        if (nom == 0x6C61746EUL && l) break;
+    }
+    if (!l) return;
+    for (nb = u16(t, l + 4), k = 0; k < nb && k < 200; k++) {
+        unsigned n = u16(t, l + 6 + 2UL * k);
+        unsigned long f = fonctions + 2 + 6UL * n;
+        if (n >= u16(t, fonctions) || u32(t, f) != 0x6B65726EUL) continue;
+        f = fonctions + u16(t, f + 4);
+        for (i = 0; i < u16(t, f + 2) && i < 32 && t->nb_paires < TT_PAIRES; i++) {
+            unsigned long o = listes + u16(t, listes + 2 + 2UL * u16(t, f + 4 + 2UL * i));
+            unsigned genre = u16(t, o);
+            if (genre == 9) genre = u16(t, o + u16(t, o + 6) + 2);
+            if (genre == 2) t->paires[t->nb_paires++] = o;
+            else if (genre == 1) t->seule = o;
+        }
+    }
+}
+
+static int couvert(const struct Tt *t, unsigned long o, unsigned g)      /* son rang dans cette couverture, -1 hors d'elle */
+{
+    unsigned a = 0, b = u16(t, o + 2), nb = b, plages = u16(t, o) == 2, pas = plages ? 6 : 2;
+    while (a < b) {
+        unsigned m = (a + b) / 2;
+        if (u16(t, o + 4 + (unsigned long)pas * m + (plages ? 2 : 0)) < g) a = m + 1;
+        else b = m;
+    }
+    o += 4 + (unsigned long)pas * a;
+    if (a == nb || u16(t, o) > g || (!plages && u16(t, o) != g)) return -1;
+    return plages ? (int)(u16(t, o + 4) + g - u16(t, o)) : (int)a;
+}
+
+static unsigned mots_de(unsigned format) { unsigned n = 0; for (format &= 255; format; format >>= 1) n += format & 1; return n; }
+
+static long avance_seule(const struct Tt *t, int g)
+{
+    unsigned k;
+    for (k = 0; t->seule && k < sous_tables(t, t->seule); k++) {
+        const unsigned long o = sous_table(t, t->seule + u16(t, t->seule + 6 + 2UL * k), u16(t, t->seule));
+        const unsigned f = u16(t, o + 4);
+        const int c = o ? couvert(t, o + u16(t, o + 2), (unsigned)g) : -1;
+        if (c < 0) continue;
+        return f & 4 ? s16(t, o + 2UL * mots_de(f & 3) + (u16(t, o) == 1 ? 6 : 8 + 2UL * mots_de(f) * (unsigned)c)) : 0;
+    }
+    return 0;
+}
+
+static unsigned classe(const struct Tt *t, unsigned long o, unsigned g)
+{
+    unsigned a = 0, b, nb;
+    if (u16(t, o) == 1) return g >= u16(t, o + 2) && g - u16(t, o + 2) < u16(t, o + 4) ? u16(t, o + 6 + 2UL * (g - u16(t, o + 2))) : 0;
+    for (nb = b = u16(t, o + 2); a < b;) {
+        unsigned m = (a + b) / 2;
+        if (u16(t, o + 6 + 6UL * m) < g) a = m + 1;
+        else b = m;
+    }
+    return a < nb && u16(t, o + 4 + 6UL * a) <= g ? u16(t, o + 8 + 6UL * a) : 0;
+}
+
+static long paire_gpos(const struct Tt *t, unsigned gauche, unsigned droite)
+{
+    long somme = 0;
+    int p;
+    for (p = 0; p < t->nb_paires; p++) {
+        const unsigned long l = t->paires[p];
+        const unsigned genre = u16(t, l), nb = sous_tables(t, l);
+        unsigned k;
+        for (k = 0; k < nb; k++) {                       /* la première qui dit quelque chose de cette paire */
+            const unsigned long o = sous_table(t, l + u16(t, l + 6 + 2UL * k), genre);
+            const unsigned f1 = u16(t, o + 4), pas = 2 * (mots_de(f1) + mots_de(u16(t, o + 6))), avance = 2 * mots_de(f1 & 3);
+            const int c = o ? couvert(t, o + u16(t, o + 2), gauche) : -1;
+            if (c < 0) continue;
+            if (u16(t, o) == 1) {
+                const unsigned long e = o + u16(t, o + 10 + 2UL * (unsigned)c);
+                unsigned a = 0, b = u16(t, e), n = b;
+                while (a < b) {
+                    unsigned m = (a + b) / 2;
+                    if (u16(t, e + 2 + (unsigned long)(pas + 2) * m) < droite) a = m + 1;
+                    else b = m;
+                }
+                if (a == n || u16(t, e + 2 + (unsigned long)(pas + 2) * a) != droite) continue;
+                if (f1 & 4) somme += s16(t, e + 4 + (unsigned long)(pas + 2) * a + avance);
+            } else {
+                const unsigned c1 = classe(t, o + u16(t, o + 8), gauche), c2 = classe(t, o + u16(t, o + 10), droite), n2 = u16(t, o + 14);
+                if (c1 >= u16(t, o + 12) || c2 >= n2) continue;
+                if (f1 & 4) somme += s16(t, o + 16 + (unsigned long)pas * (n2 * c1 + c2) + avance);
+            }
+            break;
+        }
+    }
+    return somme;
+}
+
 static int bord_plat(const struct Tt *t, unsigned long point, int bas);
 static void trait_type(struct Tt *t);
 
@@ -57,6 +173,7 @@ int tt_ouvrir(struct Tt *t, const unsigned char *d, unsigned long n)
     t->glyf = table(t, "glyf", &t->n_glyf);
     t->hmtx = table(t, "hmtx", 0);
     t->kern = table(t, "kern", &t->n_kern);
+    paires_chercher(t);
     if (!head || !hhea || !maxp || !cmap || !t->loca || !t->glyf || !t->hmtx) return 0;
     t->unites = (int)u16(t, head + 18);
     t->loca_long = u16(t, head + 50) != 0;
@@ -148,22 +265,40 @@ static long mesure(const struct Tt *t, long v, int px10, int parts)
 
 long tt_avance(const struct Tt *t, int g, int px10)
 {
+    long plus = t->seule ? avance_seule(t, g) : 0;
     if (g >= t->nb_hm) g = t->nb_hm - 1;
-    return mesure(t, (long)u16(t, t->hmtx + 4UL * (unsigned long)g), px10, 64);
+    return mesure(t, (long)u16(t, t->hmtx + 4UL * (unsigned long)g) + plus, px10, 64);
 }
 
 long tt_echelle_fine(const struct Tt *t, long unites, int px10) { return mesure(t, unites, px10, 4096); }
 
 long tt_avance_fine(const struct Tt *t, int g, int px10)
 {
+    long plus = t->seule ? avance_seule(t, g) : 0;
     if (g >= t->nb_hm) g = t->nb_hm - 1;
-    return mesure(t, (long)u16(t, t->hmtx + 4UL * (unsigned long)g), px10, 4096);
+    return mesure(t, (long)u16(t, t->hmtx + 4UL * (unsigned long)g) + plus, px10, 4096);
 }
 
 void tt_crenes(const struct Tt *t, unsigned char *par_glyphe, int n)
 {
     unsigned long o = t->kern, a, nb, g;
     for (a = 0; a < (unsigned long)n; a++) par_glyphe[a] = 0;
+    if (t->nb_paires) {
+        for (a = 0; a < (unsigned long)t->nb_paires; a++) {
+            const unsigned long l = t->paires[a];
+            unsigned k, i, q;
+            for (k = 0; k < sous_tables(t, l); k++) {    /* tous ceux que ces listes couvrent */
+                unsigned long c = sous_table(t, l + u16(t, l + 6 + 2UL * k), u16(t, l));
+                if (!c) continue;
+                c += u16(t, c + 2);
+                for (i = 0; i < u16(t, c + 2) && c + 4 + 2UL * i < t->n; i++)
+                    if (u16(t, c) == 1) {
+                        if ((q = u16(t, c + 4 + 2UL * i)) < (unsigned)n) par_glyphe[q] = 1;
+                    } else for (q = u16(t, c + 4 + 6UL * i); q <= u16(t, c + 6 + 6UL * i) && q < (unsigned)n; q++) par_glyphe[q] = 1;
+            }
+        }
+        return;
+    }
     if (!o || t->n_kern < 18 || u16(t, o) || !u16(t, o + 2) || (u16(t, o + 8) & 0xFF01) != 1) return;
     nb = u16(t, o + 10);
     for (a = 0; a < nb; a++)
@@ -178,6 +313,7 @@ long tt_echelle(const struct Tt *t, long unites, int px10)
 long tt_paire(const struct Tt *t, int gauche, int droite)
 {
     unsigned long o = t->kern, cle = (unsigned long)gauche << 16 | (unsigned)droite, a = 0, b;
+    if (t->nb_paires) return paire_gpos(t, (unsigned)gauche, (unsigned)droite);
     if (!o || t->n_kern < 18 || u16(t, o) || !u16(t, o + 2) || (u16(t, o + 8) & 0xFF01) != 1) return 0;
     b = u16(t, o + 10);
     while (a < b) {
@@ -188,9 +324,13 @@ long tt_paire(const struct Tt *t, int gauche, int droite)
     return a < u16(t, o + 10) && u32(t, o + 18 + 6 * a) == cle ? s16(t, o + 22 + 6 * a) : 0;
 }
 
-void tt_crenages(const struct Tt *t, int gauche, short *rang)
+void tt_crenages(const struct Tt *t, int gauche, const unsigned short *droites, short *rang)
 {
     unsigned long o = t->kern, cle = (unsigned long)gauche << 16, a = 0, b, n;
+    if (t->nb_paires) {
+        for (a = 0; a < 256; a++) if (droites[a] && droites[a] < t->nb && !rang[droites[a]]) rang[droites[a]] = (short)paire_gpos(t, (unsigned)gauche, droites[a]);
+        return;
+    }
     if (!o || t->n_kern < 18 || u16(t, o) || !u16(t, o + 2) || (u16(t, o + 8) & 0xFF01) != 1) return;
     n = b = u16(t, o + 10);
     while (a < b) {                                      /* la première paire de ce glyphe */

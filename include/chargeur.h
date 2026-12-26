@@ -25,7 +25,7 @@
 #include "cookies.h"
 #include "icone.h"
 
-#define CARAVELLE_VERSION "0.4"   /* la même dans app.json */
+#define CARAVELLE_VERSION "0.5"   /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
@@ -41,6 +41,13 @@ struct Paquet {
     UBYTE donnees[PAQUET_OCTETS];
 };
 
+/* Ce qu'un script envoie avec sa demande (S184), dans un seul AllocVec : à qui le tient. */
+struct Envoi {
+    WORD poste, etranger;           /* par POST ; vers un autre site que celui de la page : sans cookies */
+    const char *champs;             /* ses en-têtes, « Nom: valeur\r\n » */
+    const UBYTE *corps;
+    ULONG corps_n;
+};
 struct Chargement {
     struct Message msg;             /* envoyé au chargeur, rendu quand il a fini */
     char hote[URL_HOTE];
@@ -55,7 +62,9 @@ struct Chargement {
     LONG erreur_lecture;            /* une lecture a échoué en cours de route (code RH_), 0 sinon */
     ULONG octets;
     /* Champs de la réponse, écrits par le chargeur avant le premier paquet (ou avant la fin s'il n'y en a pas). */
-    char type[96];                  /* Content-Type */
+    char type[128];                 /* Content-Type ; « multipart/mixed » y dit son séparateur */
+    char disposition[256];          /* Content-Disposition : un fichier à garder, et son nom ; vide sans */
+    LONG code;                      /* le code HTTP, dès le premier paquet */
     ULONG longueur;                 /* Content-Length (S68) ; 0 s'il manque ou n'est pas un seul nombre */
     LONG frais;                     /* brut (S178) : combien de secondes cette réponse peut resservir (fraicheur.h) */
     UBYTE a_garder;                 /* et si elle peut aller sur le disque */
@@ -121,6 +130,7 @@ struct Chargement {
     ULONG deposer_n, jusque, tics;   /* tics : ce que la lecture a pris */
     const char *adresse;
     UBYTE du_depot, fait;
+    struct Envoi *envoi;            /* NULL sans ; rendu par l'interface au retour */
     const UBYTE *donne;
     ULONG donne_n;
     UBYTE *fichier;

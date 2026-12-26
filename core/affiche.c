@@ -941,7 +941,10 @@ static void remplacee(struct Peint *q, const struct Boite *b, const struct Lieu 
     case R_COCHE:
         if ((o = op(q->a, OP_COCHE, u, pixel(x64), pixel(y64), pixel(b->l), pixel(b->h))) != 0) {
             const char *t = noeud_valeur(b->n, AT_TYPE);
-            o->n = (t && (t[0] == 'r' || t[0] == 'R')) | (noeud_attr(b->n, AT_CHECKED) ? 2 : 0);
+            unsigned lien = 0;
+            int n = q->a->champ ? q->a->champ(q->a->ctx, b->n, b, &lien) : 0;
+            o->n = (t && (t[0] == 'r' || t[0] == 'R')) | (noeud_attr(b->n, AT_CHECKED) ? 2 : 0) | n << 2;
+            o->lien = (unsigned short)lien;
         }
         break;
     case R_CHAMP: {

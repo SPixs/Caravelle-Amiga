@@ -4,9 +4,9 @@
  * sous-échantillonnages courants (4:4:4, 4:2:2, 4:2:0, 4:1:1), intervalles de reprise. L'image est réduite dans le
  * domaine DCT, à l'échelle 1/1, 1/2, 1/4 ou 1/8 : à 1/8, seule la composante continue de chaque bloc sert.
  * Les octets du fichier sont donnés d'un bloc ; l'image sort ligne par ligne, en RVB 8 bits, sans être gardée.
- * Aucune allocation : l'appelant fournit une zone de travail de jpeg_info().travail octets au plus.
+ * Aucune allocation : l'appelant fournit une zone de travail de jpeg_info().travail octets au plus, et une réserve s'il veut.
  * Progressif (RC3) : tous les balayages, approximations successives comprises ; ses coefficients sont gardés pour
- * toute l'image (64 entiers de 16 bits par bloc, dans la zone de travail), et un fichier tronqué rend ce que ses
+ * toute l'image (64 entiers de 16 bits par bloc, dans la zone de travail ; à l'échelle réduite, ceux qui servent), et un fichier tronqué rend ce que ses
  * balayages lus donnent, avec JPEG_ABIME.
  * Refusés proprement : arithmétique, sans perte, hiérarchique, 12 bits, plusieurs balayages d'un JPEG de base. */
 #ifndef JPEG_H
@@ -24,6 +24,7 @@ struct JpegInfo {
     int largeur, hauteur;        /* à l'échelle 1/1 */
     int composantes;             /* 1 ou 3 */
     unsigned long travail;       /* octets de travail nécessaires, pour l'échelle demandée à jpeg_info */
+    unsigned long coefs;         /* dont ceux des coefficients d'un progressif, qu'une réserve peut donner à la place */
 };
 
 /* Une ligne décodée : y de 0 à la hauteur réduite - 1, rvb sur largeur pixels ; rend non zéro pour arrêter. */
@@ -34,4 +35,8 @@ int jpeg_info(const unsigned char *octets, unsigned long n, int echelle, struct 
 /* Décode à l'échelle demandée ; la largeur rendue est (largeur + echelle - 1) / echelle, de même pour la hauteur. */
 int jpeg_decoder(const unsigned char *octets, unsigned long n, int echelle, void *travail, unsigned long taille,
                  JpegLigne ligne, void *ctx);
+/* De même, les coefficients pris rangée par rangée dans une réserve : une mémoire en miettes suffit. travail : le reste. */
+struct Reserve;
+int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echelle, void *travail, unsigned long taille,
+                         JpegLigne ligne, void *ctx, struct Reserve *coefs);
 #endif

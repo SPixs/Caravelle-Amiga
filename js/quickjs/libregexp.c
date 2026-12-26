@@ -3472,6 +3472,146 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
     }
 }
 
+/* Which characters can a match start with? set[0..255], and set[256] for all the others. FALSE if it can
+   start without any (or if nobody knows). */
+static BOOL lre_first_chars(const uint8_t *pc, uint8_t *set, BOOL is_unicode, int depth)
+{
+    int i, j, n, steps, op;
+    uint32_t c;
+
+    for(steps = 0; steps < 200; steps++) {
+        op = *pc;
+        switch(op) {
+        case REOP_char:
+            c = get_u16(pc + 1);
+            set[c < 256 ? c : 256] = 1;
+            return TRUE;
+        case REOP_char_i:
+            c = get_u16(pc + 1);
+            for(i = 0; i < 256; i++)
+                set[i] |= lre_canonicalize(i, is_unicode) == c;
+            set[256] = 1;
+            return TRUE;
+        case REOP_char32:
+        case REOP_char32_i:
+            set[256] = 1;
+            return TRUE;
+        case REOP_dot:
+        case REOP_any:
+        case REOP_space:
+        case REOP_not_space:
+            for(i = 0; i < 256; i++)
+                set[i] |= op == REOP_any || (op == REOP_dot ? i != '\n' && i != '\r' :
+                                             (lre_is_space(i) != 0) == (op == REOP_space));
+            set[256] = 1;
+            return TRUE;
+        case REOP_range:
+        case REOP_range_i:
+            n = get_u16(pc + 1);
+            pc += 3;
+            for(i = 0; i < 256; i++) {
+                c = op == REOP_range_i ? lre_canonicalize(i, is_unicode) : i;
+                for(j = 0; j < n && !set[i]; j++)
+                    set[i] = c >= get_u16(pc + j * 4) && c <= get_u16(pc + j * 4 + 2);
+            }
+            set[256] = 1;
+            return TRUE;
+        case REOP_goto:
+            pc += 5 + (int)get_u32(pc + 1);
+            break;
+        case REOP_split_goto_first:
+        case REOP_split_next_first:
+            if (depth >= 24 || !lre_first_chars(pc + 5 + (int)get_u32(pc + 1), set, is_unicode, depth + 1))
+                return FALSE;
+            pc += 5;
+            break;
+        case REOP_lookahead:
+        case REOP_negative_lookahead:
+            pc += 5 + (int)get_u32(pc + 1);
+            break;
+        case REOP_line_start:
+        case REOP_line_start_m:
+        case REOP_line_end:
+        case REOP_line_end_m:
+        case REOP_line_end_z:
+        case REOP_word_boundary:
+        case REOP_word_boundary_i:
+        case REOP_not_word_boundary:
+        case REOP_not_word_boundary_i:
+        case REOP_save_start:
+        case REOP_save_end:
+        case REOP_save_reset:
+        case REOP_set_i32:
+        case REOP_set_char_pos:
+            pc += reopcode_info[op].size;
+            break;
+        default:
+            return FALSE;
+        }
+    }
+    return FALSE;
+}
+
+/* From 'cptr' on, try each position. The compiled expression does it itself, with a loop in front of it
+   (lre_compile()), but far slower than looking for the characters a match can start with. */
+#define LRE_LOOP_LEN (5 + 1 + 5)
+#define LRE_LONG_TEXT 48
+
+static int lre_exec_search(REExecContext *s, uint8_t **capture, const uint8_t *pc, const uint8_t *cptr)
+{
+    const uint8_t *start = pc + LRE_LOOP_LEN, *end = s->cbuf_end;
+    uint8_t set[257];
+    int i, ret, single = -1;
+
+    if (pc[0] != REOP_split_goto_first || pc[5] != REOP_any || pc[6] != REOP_goto || s->cbuf_type == 2 ||
+        start[0] != REOP_save_start)
+        return lre_exec_backtrack(s, capture, pc, cptr);
+    if (start[2] == REOP_line_start)            /* /^.../: here or nowhere */
+        return cptr == s->cbuf ? lre_exec_backtrack(s, capture, start, cptr) : 0;
+    if (start[2] == REOP_char) {
+        single = get_u16(start + 3);
+        if (s->cbuf_type == 0 && single > 255)
+            return 0;
+    } else {
+        if (end - cptr < LRE_LONG_TEXT)
+            return lre_exec_backtrack(s, capture, pc, cptr);
+        memset(set, 0, sizeof(set));
+        if (!lre_first_chars(start + 2, set, s->is_unicode, 0))
+            return lre_exec_backtrack(s, capture, pc, cptr);
+    }
+    for(;;) {
+        if (s->cbuf_type == 0) {
+            if (single >= 0) {
+                while (cptr < end && *cptr != single)
+                    cptr++;
+            } else {
+                while (cptr < end && !set[*cptr])
+                    cptr++;
+            }
+        } else {
+            const uint16_t *p = (const uint16_t *)cptr, *p_end = (const uint16_t *)end;
+            if (single >= 0) {
+                while (p < p_end && *p != single)
+                    p++;
+            } else {
+                while (p < p_end && !set[*p < 256 ? *p : 256])
+                    p++;
+            }
+            cptr = (const uint8_t *)p;
+        }
+        if (cptr >= end)
+            return 0;
+        ret = lre_exec_backtrack(s, capture, start, cptr);
+        if (ret != 0)
+            return ret;
+        if (lre_poll_timeout(s))
+            return LRE_RET_TIMEOUT;
+        for(i = 0; i < s->capture_count * 2; i++)
+            capture[i] = NULL;
+        cptr += 1 << s->cbuf_type;
+    }
+}
+
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
@@ -3508,7 +3648,7 @@ int lre_exec(uint8_t **capture,
         }
     }
 
-    ret = lre_exec_backtrack(s, capture, bc_buf + RE_HEADER_LEN, cptr);
+    ret = lre_exec_search(s, capture, bc_buf + RE_HEADER_LEN, cptr);
 
     if (s->stack_buf != s->static_stack_buf)
         lre_realloc(s->opaque, s->stack_buf, 0);

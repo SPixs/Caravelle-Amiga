@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset=utf-8><title>Quels scripts posés dans la page s'exécutent</title><pre id=p>avant</pre><div id=d></div><template id=m><script>note("modele")</script></template><script>
+const r=[];globalThis.note=(x)=>r.push(x);const S=(x)=>'<i>a</i><scr'+'ipt>note("'+x+'")</scr'+'ipt>';const d=document.getElementById("d");
+d.innerHTML=S("innerHTML");d.insertAdjacentHTML("beforeend",S("insertAdjacentHTML"));
+{const x=document.createElement("div");x.innerHTML=S("deplace");d.append(...x.childNodes)}
+{const x=document.createElement("div");x.innerHTML=S("clone");d.append(x.cloneNode(true))}
+{const x=document.createElement("template");x.innerHTML=S("template");d.append(x.content.cloneNode(true));d.append(document.importNode(x.content,true));d.append(x.content)}
+d.append(document.getElementById("m").content.cloneNode(true));
+d.append(document.createRange().createContextualFragment(S("contextuel")));
+{const x=new DOMParser().parseFromString("<body>"+S("DOMParser"),"text/html");d.append(...x.body.childNodes)}
+{const x=document.createElement("div");x.innerHTML=S("refait");const v=x.querySelector("script"),n=document.createElement("script");n.textContent=v.textContent;v.replaceWith(n);d.append(x)}
+{const n=document.createElement("script");n.textContent='note("cree")';const c=n.cloneNode(true);d.append(n);d.append(c);d.append(n)}
+{const n=document.createElement("script");n.textContent='note("une fois")';d.append(n);d.append(n.cloneNode(true))}
+{const o=document.createElement("b");d.append(o);o.outerHTML=S("outerHTML")}
+{const n=document.createElement("script");n.innerHTML='if(1<2&&3>2)note("brut &amp;")';d.append(n);r.push(n.textContent,n.childNodes.length)}
+{const n=document.createElement("style");n.innerHTML='a>b{content:"<i>"}';r.push(n.innerHTML,n.firstChild.nodeType);n.innerHTML="";r.push(n.childNodes.length)}
+{const n=document.createElement("textarea");n.innerHTML='a<b>c</b> &lt;d&gt;';r.push(n.value,n.innerHTML,n.children.length)}
+{const n=document.createElement("div");n.innerHTML='<title>x &amp; <b>y</title><noscript><i>z</i></noscript>';r.push(n.firstChild.textContent,n.lastChild.childNodes.length,n.lastChild.firstChild.nodeType)}
+{const e=new Error("x");e.stack={a:1};r.push(typeof e.stack);const f=new Error("y");f.stack=undefined;r.push(typeof f.stack);const g=new Error("z");g.stack="t";r.push(g.stack)}
+document.getElementById("p").textContent=r.map((x)=>String(x)).join("\n");
+</script>

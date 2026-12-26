@@ -5,10 +5,12 @@
 #ifndef HOTE_H
 #define HOTE_H
 
+struct Passant;                      /* cascade.h */
 struct ReponseJs { int etat; const char *type; char *texte; unsigned long n; int compile; };   /* texte : à l'appelant, repris par rendre ; compile : ce qu'il a reçu de compile */
+/* Ce qu'un script demande. genre : "script" (il peut être rendu compilé), "module", "fetch" ou "xhr" ; champs : ses en-têtes, des lignes « Nom: valeur\r\n ». */
+struct DemandeJs { const char *adresse, *methode, *corps; unsigned long corps_n; const char *champs, *genre; };
 struct HoteJs {
-    /* Lit une adresse ; genre : "script" (il peut être rendu compilé), "module", "fetch" ou "xhr". Rend 0 si rien ne viendra. */
-    int (*lire)(void *ctx, const char *adresse, const char *methode, const char *corps, const char *genre, struct ReponseJs *r);
+    int (*lire)(void *ctx, const struct DemandeJs *d, struct ReponseJs *r);   /* rend 0 si rien ne viendra */
     void (*rendre)(void *ctx, struct ReponseJs *r);
     /* Un script de cette adresse, compilé : à garder à la place de son texte ; octets NULL : celui qui a été rendu ne vaut rien. NULL sans. */
     void (*compile)(void *ctx, const char *adresse, const unsigned char *octets, unsigned long n);
@@ -37,6 +39,8 @@ struct HoteJs {
     int bavard;                                          /* 1 : console.log aussi, 2 : la pile des erreurs */
     void (*lu)(void *ctx);                               /* le texte donné à js_charger ne sert plus ; NULL sans */
     double maintenant;                                   /* ms depuis 1970, UTC ; 0 : une date fixe, pour les essais */
+    int (*vise)(void *ctx, int prof, const struct Passant *p);   /* mesure_vise et mesure_porte (places.h) ; NULL sans */
+    int (*porte)(void *ctx, const char *nom, const struct Passant *e, int nb, unsigned char *qui);
 };
 void js_fuseau_dire(int minutes, int ete);
 int js_fuseau(long long s);                              /* minutes à l'est de Greenwich à cet instant (secondes depuis 1970) : celles de l'hiver, et une heure de plus aux dates d'été de l'Europe si ete ; pour l'Amiga, dont l'horloge n'a pas de fuseau */
@@ -48,7 +52,9 @@ int js_evenement(struct PageJs *p, const char *genre, int numero, const char *va
 void js_avancer(struct PageJs *p, long ms);              /* le temps des minuteries */
 /* La page, en UTF-8, sans scripts ; à rendre par js_liberer. NULL si elle n'a plus rien. */
 char *js_html(struct PageJs *p, unsigned long *n);
-char *js_html_dans(struct PageJs *p, unsigned long *n, void *(*prendre)(unsigned long));   /* dans la mémoire de l'appelant ; à lui de la rendre */
+/* La même, par morceaux de 32 Kio au plus : une page fait souvent un mégaoctet, rarement libre d'un seul tenant. recevoir rend 0 s'il n'a plus de place ;
+   0 : la page n'a pas pu être écrite en entier. */
+int js_html_morceaux(struct PageJs *p, int (*recevoir)(void *ctx, const char *t, unsigned long n), void *ctx);
 /* Une page demandée par un script ou un formulaire : « get ADRESSE », « post ADRESSE\nDONNÉES » ; NULL sans. À rendre par js_liberer. */
 char *js_aller(struct PageJs *p);
 void js_liberer(struct PageJs *p, char *t);

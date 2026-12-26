@@ -386,7 +386,11 @@ void disposer_grille(struct Disposition *d, struct Boite *b, int cl, int ch, int
         dy = haut - k->h - k->m[0] - k->m[2];
         dx = ag || ad ? dx <= 0 ? 0 : ag && ad ? dx / 2 : ag ? dx : 0 : j == A_CENTRE ? dx / 2 : j == A_FIN ? dx : 0;
         dy = ah || ab ? dy <= 0 ? 0 : ah && ab ? dy / 2 : ah ? dy : 0 : a == A_CENTRE ? dy / 2 : a == A_FIN ? dy : 0;
-        k->x = x0 + g.col[q->c0].x + dx + k->m[3];
+        if (s->de_droite) {                              /* les colonnes, et le côté du début, de droite à gauche */
+            if (!ag && !ad) dx = large - k->l - k->m[1] - k->m[3] - dx;
+            k->x = x0 + cl - g.col[q->c0].x - large + dx + k->m[3];
+        } else
+            k->x = x0 + g.col[q->c0].x + dx + k->m[3];
         k->y = y0 + g.rang[q->r0].x + dy + k->m[0];
         if (b->base < 0 && k->base >= 0) b->base = k->y + k->base;
     }

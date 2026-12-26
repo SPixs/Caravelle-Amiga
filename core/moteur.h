@@ -35,11 +35,22 @@ struct TailleVoulue { struct TailleVoulue *suivante; const char *src; int y; uns
 
 /* Une famille de lettres que la page apporte : ses fichiers par style (gras 1, italique 2). */
 enum { POLICE_RIEN, POLICE_VOULUE, POLICE_DEMANDEE, POLICE_LA, POLICE_ECHEC };
-struct PoliceMoteur { unsigned famille; const char *src[4]; unsigned char etat[4]; short poids[4]; };   /* poids : la graisse demandée, qu'une police variable prend */
+struct PoliceMoteur { unsigned famille; const char *src[4]; unsigned char etat[4], optique[4]; short poids[4], corps[4]; };   /* poids, corps : la graisse et la taille demandées, qu'une police variable prend ; optique : variable_optique */
 
 /* S173 : les règles de la même page, mise en page plusieurs fois (places.h) : lues une fois tant que ses feuilles sont les mêmes.
    Elles ont leur arbre, vide : ses mots durent autant qu'elles. Un signe hors du Latin-1 dans un « content » n'y a pas toujours sa largeur. */
-struct ReglesGardees { struct Reserve r; struct Arbre arbre; struct Cascade c; unsigned long cle; int pretes; };
+#define REGLES_FEUILLES 160
+struct FeuilleLue { unsigned long cle; unsigned de, a; unsigned char traits; };   /* ses règles : de + 1 à a ; traits : cascade_traits, et 64 ou 128 : un morceau en a apporté des polices, des couches */
+struct ReglesGardees {
+    struct Reserve r;
+    struct Arbre arbre;
+    struct Cascade c;
+    unsigned long cle, base;
+    unsigned ordre, navigateur;                          /* celui de la dernière règle, avant celles du dernier morceau ; de la dernière du navigateur */
+    int pretes;
+    struct FeuilleLue lues[REGLES_FEUILLES];             /* dans leur ordre ; nb_lues -1 : trop, on ne les suit plus */
+    int nb_lues;
+};
 
 struct Moteur {
     struct Reserve doc, boites, liste;   /* le document, ses styles, ses images ; la mise en page ; la liste d'affichage : refaites */
@@ -51,7 +62,7 @@ struct Moteur {
     struct Page *page;               /* ses champs et ses formulaires */
     struct FeuilleMoteur *feuilles;
     struct ImageMoteur **images;     /* par numéro */
-    unsigned nb_images, places_images;
+    unsigned nb_images, places_images, images_d_avant;   /* d_avant : celles des listes précédentes */
     struct ImageMoteur *par_src[256];
     struct TailleVoulue *tailles;
     const char *sites[MOTEUR_SITES]; /* où la page ira chercher ses images : « //hote/… », un par site */
@@ -62,6 +73,8 @@ struct Moteur {
     void *ctx;
     const struct Noeud *noeuds_champs[PAGE_CHAMPS];
     const struct Noeud *formulaires[PAGE_FORMULAIRES];
+    int places_seules;              /* une mesure : la liste de ce qui se peint ne sert pas */
+    int partie;                     /* un morceau de page (AT_BOITE) : les règles gardées, et à leur suite celles des feuilles qu'il contient */
     struct ReglesGardees *gardees;   /* NULL : la page lit ses feuilles elle-même, au fil de leur arrivée */
     int pret;                        /* une mise en page est faite */
     int a_styler, finie;
@@ -93,6 +106,9 @@ int moteur_disposer(struct Moteur *m);
 long moteur_ancre(const struct Moteur *m, const char *nom);
 /* Le numéro de data-cvl du champ k de la page, 0 sans (S173). */
 long moteur_champ_script(const struct Moteur *m, int k);
+/* L'option de ce rang du menu déroulant k : 1 et son texte, 0 après la dernière. moteur_choisir la prend : 1 si le choix a changé. */
+int moteur_option(struct Moteur *m, int k, int rang, const char **texte);
+int moteur_choisir(struct Moteur *m, int k, int rang);
 /* Combien de lettres la page montre : blancs, lettres transparentes et lettres hors de leur découpe ne comptent pas (S173). */
 unsigned long moteur_lettres(const struct Moteur *m);
 /* Un repère de lecture (S173) : le premier texte assez long à partir de l'ordonnée y ; puis où il est dans la même page, refaite. */

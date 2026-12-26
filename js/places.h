@@ -23,15 +23,22 @@ struct Mesure;
 struct Mesure *mesure_ouvrir(const struct FichiersMesure *f, const char *adresse, int largeur, int hauteur);
 /* La géométrie (geometrie.h) d'une page en UTF-8, donnée par morceaux. debut : son adresse et sa taille ; une autre adresse que celle de
    mesure_ouvrir est la page d'un cadre. fin : nombre, son plus grand data-cvl, ou -1 pour y renoncer ; le texte est bon jusqu'au prochain appel,
-   NULL si la mémoire manque. */
+   NULL si la mémoire manque. Une hauteur négative : un morceau de la page de la dernière mesure (arbre.h, AT_BOITE), avec ses règles. */
 int mesure_debut(struct Mesure *m, const char *adresse, int largeur, int hauteur);
 void mesure_suite(struct Mesure *m, const char *html, unsigned long n);
 const char *mesure_fin(struct Mesure *m, int nombre, unsigned long *l);
 void mesure_taille(struct Mesure *m, int largeur, int hauteur);   /* la fenêtre a changé */
-/* Une feuille de la dernière mesure de cette page nomme-t-elle « .classe » ou « [attribut » ? 1 dans le doute. */
+/* Une feuille de la dernière mesure de cette page nomme-t-elle « .classe » ou « [attribut » ? 1 dans le doute. Précédé de « + » ou de « ^ », « .classe »,
+   « #identifiant » ou « [attribut=valeur » : le style d'un de ses frères en dépend-il, ou celui de n'importe quel élément (:has) ? */
 int mesure_nomme(const struct Mesure *m, const char *adresse, const char *nom);
+/* Les feuilles arrivées avec le dernier morceau visent-elles cet élément ? Montrés dans l'ordre du document, prof : sous combien d'autres. p NULL : 0 s'il n'y
+   a pas de règle neuve, -1 si elles visent tout. */
+int mesure_vise(struct Mesure *m, int prof, const struct Passant *p);
+int mesure_porte(const struct Mesure *m, const char *nom, const struct Passant *e, int nb, unsigned char *qui);   /* cascade_portent ; -1 sans règles */
 /* Les lettres que cette page montre (moteur_lettres), et ses feuilles demandées ; 0 si la mémoire a manqué. */
 unsigned long mesure_lettres(struct Mesure *m, const char *html, unsigned long n);
+void mesure_lettres_debut(struct Mesure *m);              /* la page venant par morceaux : mesure_suite, puis fin */
+unsigned long mesure_lettres_fin(struct Mesure *m);
 void mesure_alleger(struct Mesure *m);                    /* rend les règles gardées d'une mise en page à l'autre : la prochaine les relira */
 void mesure_fermer(struct Mesure *m);
 #endif

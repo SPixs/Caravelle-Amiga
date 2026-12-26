@@ -31,7 +31,7 @@ void *reserve_prendre(struct Reserve *r, unsigned long taille)
     }
     taille = (taille + ALIGNEMENT - 1) & ~(ALIGNEMENT - 1);
     struct BlocReserve *b = r->blocs;
-    if (!b || b->libre + taille > RESERVE_BLOC) {
+    if (!b || b->libre + taille > b->taille) {            /* en tête, un grand morceau est plein */
         if (r->pris + RESERVE_BLOC > r->budget) {
             r->epuisee = 1;
             return 0;

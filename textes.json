@@ -104,8 +104,8 @@
     },
     "ACCUEIL": {
       "id": 22,
-      "en": "Caravelle is a web browser for the Amiga. It shows pages as their server sends them, with their styles and images, without JavaScript.",
-      "fr": "Caravelle est un navigateur web pour l'Amiga. Elle montre les pages telles que leur serveur les envoie, avec leurs styles et leurs images, sans JavaScript."
+      "en": "Caravelle is a web browser for the Amiga. It shows pages as their server sends them, with their styles and images; on a fast Amiga with a graphics card, their scripts run too.",
+      "fr": "Caravelle est un navigateur web pour l'Amiga. Elle montre les pages telles que leur serveur les envoie, avec leurs styles et leurs images ; sur un Amiga rapide à carte graphique, leurs scripts aussi."
     },
     "AIDE": {
       "id": 23,
@@ -159,8 +159,8 @@
     },
     "FORMULAIRE": {
       "id": 33,
-      "en": "Form not sent (POST, or a field outside a form)",
-      "fr": "Formulaire non envoyé (POST, ou champ hors formulaire)"
+      "en": "Form not sent (a field outside a form, or not enough memory)",
+      "fr": "Formulaire non envoyé (champ hors formulaire, ou mémoire insuffisante)"
     },
     "MISE_EN_FORME": {
       "id": 34,
@@ -341,6 +341,321 @@
       "id": 69,
       "en": "Empty",
       "fr": "Vider"
+    },
+    "ENVOI_ANCIEN": {
+      "id": 70,
+      "en": "This form needs rivagehttp.library 2.6 or later",
+      "fr": "Ce formulaire demande rivagehttp.library 2.6 ou plus"
+    },
+    "SIGNETS": {
+      "id": 71,
+      "en": "Bookmarks",
+      "fr": "Signets"
+    },
+    "HISTORIQUE": {
+      "id": 72,
+      "en": "History",
+      "fr": "Historique"
+    },
+    "SIGNET_AJOUTER": {
+      "id": 73,
+      "en": "Add this page to the bookmarks",
+      "fr": "Ajouter cette page aux signets"
+    },
+    "SIGNET_RETIRER": {
+      "id": 74,
+      "en": "Remove this page from the bookmarks",
+      "fr": "Retirer cette page des signets"
+    },
+    "RETIRER": {
+      "id": 75,
+      "en": "Remove",
+      "fr": "Retirer"
+    },
+    "SIGNETS_VIDE": {
+      "id": 76,
+      "en": "No bookmarks yet. Ctrl-D adds the page you are reading.",
+      "fr": "Aucun signet pour l'instant. Ctrl-D ajoute la page que vous lisez."
+    },
+    "HISTORIQUE_VIDE": {
+      "id": 77,
+      "en": "No pages yet.",
+      "fr": "Aucune page pour l'instant."
+    },
+    "HISTORIQUE_VIDER": {
+      "id": 78,
+      "en": "Clear the history",
+      "fr": "Effacer l'historique"
+    },
+    "SIGNET_AJOUTE": {
+      "id": 79,
+      "en": "Added to the bookmarks",
+      "fr": "Ajoutée aux signets"
+    },
+    "SIGNET_RETIRE": {
+      "id": 80,
+      "en": "Removed from the bookmarks",
+      "fr": "Retirée des signets"
+    },
+    "SIGNETS_PLEINS": {
+      "id": 81,
+      "en": "The bookmark list is full",
+      "fr": "La liste des signets est pleine"
+    },
+    "ENREGISTRER_SOUS": {
+      "id": 82,
+      "en": "Save as",
+      "fr": "Enregistrer sous"
+    },
+    "EXISTE_DEJA": {
+      "id": 83,
+      "en": "A file of this name already exists.",
+      "fr": "Un fichier de ce nom existe déjà."
+    },
+    "REMPLACER": {
+      "id": 84,
+      "en": "Replace it",
+      "fr": "Le remplacer"
+    },
+    "AUTRE_NOM": {
+      "id": 85,
+      "en": "Choose another name",
+      "fr": "Choisir un autre nom"
+    },
+    "ENREGISTRER_PAGE": {
+      "id": 86,
+      "en": "Save this page as...",
+      "fr": "Enregistrer cette page sous..."
+    },
+    "TELE_ARRETER": {
+      "id": 87,
+      "en": "Stop the download",
+      "fr": "Arrêter le téléchargement"
+    },
+    "TELE_EN_COURS": {
+      "id": 88,
+      "en": "Downloading",
+      "fr": "Téléchargement de"
+    },
+    "TELE_SUR": {
+      "id": 89,
+      "en": "of",
+      "fr": "sur"
+    },
+    "TELE_FAIT": {
+      "id": 90,
+      "en": "Saved:",
+      "fr": "Enregistré :"
+    },
+    "TELE_ARRETE": {
+      "id": 91,
+      "en": "Download stopped, nothing was kept",
+      "fr": "Téléchargement arrêté, rien n'a été gardé"
+    },
+    "TELE_COUPE": {
+      "id": 92,
+      "en": "Download cut short, nothing was kept",
+      "fr": "Téléchargement coupé, rien n'a été gardé"
+    },
+    "TELE_REFUSE": {
+      "id": 93,
+      "en": "This file could not be downloaded",
+      "fr": "Ce fichier n'a pas pu être téléchargé"
+    },
+    "TELE_DISQUE": {
+      "id": 94,
+      "en": "The file could not be written: disk full or write-protected",
+      "fr": "Le fichier n'a pas pu être écrit : disque plein ou protégé"
+    },
+    "TELE_DEJA": {
+      "id": 95,
+      "en": "Another download is running: wait for it to finish",
+      "fr": "Un autre téléchargement est en cours : attendez qu'il se termine"
+    },
+    "TELE_QUITTER": {
+      "id": 96,
+      "en": "A download is running. Quit anyway?",
+      "fr": "Un téléchargement est en cours. Quitter quand même ?"
+    },
+    "QUITTER": {
+      "id": 97,
+      "en": "Quit",
+      "fr": "Quitter"
+    },
+    "RESTER": {
+      "id": 98,
+      "en": "Stay",
+      "fr": "Rester"
+    },
+    "MOT_CHERCHER": {
+      "id": 99,
+      "en": "Find in this page",
+      "fr": "Chercher dans la page"
+    },
+    "MOT_INVITE": {
+      "id": 100,
+      "en": "Find in this page: type a word, then press Return.",
+      "fr": "Chercher dans la page : tapez un mot, puis Entrée."
+    },
+    "MOT_ABSENT": {
+      "id": 101,
+      "en": "This word is not in the page.",
+      "fr": "Ce mot n'est pas dans la page."
+    },
+    "MOT_TOUCHES": {
+      "id": 102,
+      "en": "Ctrl-G: next. Esc: close.",
+      "fr": "Ctrl-G : suivant. Échap : fermer."
+    },
+    "ONGLET_NOUVEAU": {
+      "id": 103,
+      "en": "New tab",
+      "fr": "Nouvel onglet"
+    },
+    "ONGLET_FERMER": {
+      "id": 104,
+      "en": "Close this tab",
+      "fr": "Fermer cet onglet"
+    },
+    "ONGLET_OUVERT": {
+      "id": 105,
+      "en": "Opened in a new tab. Ctrl-N: next tab.",
+      "fr": "Ouvert dans un nouvel onglet. Ctrl-N : onglet suivant."
+    },
+    "ONGLET_PLEIN": {
+      "id": 106,
+      "en": "No room for one more tab: close one first.",
+      "fr": "Plus de place pour un onglet : fermez-en un."
+    },
+    "ONGLET_VIDE": {
+      "id": 107,
+      "en": "Home page",
+      "fr": "Page d'accueil"
+    },
+    "COPIER_CHOIX": {
+      "id": 108,
+      "en": "Copy the selected text",
+      "fr": "Copier le texte choisi"
+    },
+    "COPIER_ADRESSE": {
+      "id": 109,
+      "en": "Copy the address of this page",
+      "fr": "Copier l'adresse de cette page"
+    },
+    "COPIE_FAITE": {
+      "id": 110,
+      "en": "Text copied.",
+      "fr": "Texte copié."
+    },
+    "COPIE_ADRESSE": {
+      "id": 111,
+      "en": "Address copied.",
+      "fr": "Adresse copiée."
+    },
+    "COPIE_ECHEC": {
+      "id": 112,
+      "en": "The clipboard does not answer.",
+      "fr": "Le presse-papiers ne répond pas."
+    },
+    "REGLAGES": {
+      "id": 113,
+      "en": "Settings",
+      "fr": "Réglages"
+    },
+    "REGLAGE_RECHERCHE": {
+      "id": 114,
+      "en": "Words typed in the address field are searched with",
+      "fr": "Les mots tapés dans le champ d'adresse sont cherchés avec"
+    },
+    "REGLAGE_SCRIPTS": {
+      "id": 115,
+      "en": "Scripts of the pages",
+      "fr": "Scripts des pages"
+    },
+    "REGLAGE_AUTO": {
+      "id": 116,
+      "en": "on a fast Amiga",
+      "fr": "sur un Amiga rapide"
+    },
+    "REGLAGE_TOUJOURS": {
+      "id": 117,
+      "en": "always",
+      "fr": "toujours"
+    },
+    "REGLAGE_JAMAIS": {
+      "id": 118,
+      "en": "never",
+      "fr": "jamais"
+    },
+    "REGLAGE_COOKIES": {
+      "id": 119,
+      "en": "Cookies: signed-in accounts, choices made on sites",
+      "fr": "Cookies : comptes ouverts, choix faits sur les sites"
+    },
+    "REGLAGE_GARDER": {
+      "id": 120,
+      "en": "keep",
+      "fr": "garder"
+    },
+    "REGLAGE_OUBLIER": {
+      "id": 121,
+      "en": "forget when quitting",
+      "fr": "oublier en quittant"
+    },
+    "REGLAGE_HISTORIQUE": {
+      "id": 122,
+      "en": "History of the pages seen",
+      "fr": "Historique des pages vues"
+    },
+    "REGLAGE_CACHE": {
+      "id": 123,
+      "en": "Files kept on the disk, to open pages faster",
+      "fr": "Fichiers gardés sur le disque, pour rouvrir les pages plus vite"
+    },
+    "REGLAGE_AUCUN": {
+      "id": 124,
+      "en": "none",
+      "fr": "aucun"
+    },
+    "REGLAGE_AUTRE": {
+      "id": 125,
+      "en": "another value",
+      "fr": "une autre valeur"
+    },
+    "REGLAGE_PLUS_TARD": {
+      "id": 126,
+      "en": "Takes effect the next time Caravelle is started.",
+      "fr": "Pris en compte au prochain démarrage de Caravelle."
+    },
+    "REGLAGE_ECHEC": {
+      "id": 127,
+      "en": "The setting could not be saved.",
+      "fr": "Le réglage n'a pas pu être enregistré."
+    },
+    "COOKIES_VIDER": {
+      "id": 128,
+      "en": "Delete all cookies",
+      "fr": "Effacer tous les cookies"
+    },
+    "CACHE_VIDER": {
+      "id": 129,
+      "en": "Delete the files kept on the disk",
+      "fr": "Effacer les fichiers gardés sur le disque"
+    },
+    "COOKIES_EFFACES": {
+      "id": 130,
+      "en": "Cookies deleted.",
+      "fr": "Cookies effacés."
+    },
+    "AIDE_TOUCHES": {
+      "id": 131,
+      "en": "Ctrl-D adds a bookmark, Ctrl-B shows them. Ctrl-T opens a tab, Ctrl-N shows the next one, Ctrl-W closes it. Ctrl-F finds a word in the page, Ctrl-G the next one. Drag the mouse to choose text, Ctrl-C copies it, Ctrl-V pastes. With a click on a link: Ctrl opens it in a tab, Alt saves it, Shift copies its address. F10: the menu.",
+      "fr": "Ctrl-D ajoute un signet, Ctrl-B les montre. Ctrl-T ouvre un onglet, Ctrl-N montre le suivant, Ctrl-W le ferme. Ctrl-F cherche un mot dans la page, Ctrl-G le suivant. Glisser la souris choisit du texte, Ctrl-C le copie, Ctrl-V colle. Avec un clic sur un lien : Ctrl l'ouvre dans un onglet, Alt l'enregistre, Maj copie son adresse. F10 : le menu."
+    },
+    "REGLAGE_RIEN": {
+      "id": 132,
+      "en": "don't keep",
+      "fr": "ne pas garder"
     }
   }
 }

@@ -24,6 +24,7 @@
  * (h_couleur de src/vue.c), même quand la vue (celle d'une autre page) donne ses propres couleurs aux mêmes numéros.
  * --mots (S160) : la place de chaque mot (« MOT x y largeur hauteur taille×10 couleur texte », en 10es de pixel, sa boîte de lettres comme
  * celle d'un Range de Chrome, en UTF-8) et de chaque image (« IMG x y largeur hauteur adresse »), pour comparer à chrome.mjs.
+ * --chaine MOT : pour la première boîte de lignes dont le texte commence par MOT, elle et ses ancêtres : balise, id, classes, place et taille.
  * --feuilles (S90, RF1) : l'index des feuilles de styles externes d'un relevé, une ligne « adresse<TAB>fichier »
  * chacune (fichier relatif au dossier de l'index) ; la page les reçoit à la place du réseau, adresses résolues sur
  * --adresse (celle de la page) puis sur celle de la feuille qui importe. RENDU_FEUILLES=1 signale les absentes. */
@@ -663,7 +664,7 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
     }
     int moteur = v->p->moteur != 0;
     const struct Partie *cadre = moteur ? &((const struct ImageMoteur *)im)->cadre : NULL;
-    unsigned long t = icone.point ? icone_travail(im->largeur, im->hauteur) : moteur ? image_travail_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, &erreur) : image_travail(octets, (unsigned long)n, im->largeur, im->hauteur, &erreur);
+    unsigned long t = icone.point ? icone_travail(im->largeur, im->hauteur) : moteur ? image_travail_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, &erreur, NULL) : image_travail(octets, (unsigned long)n, im->largeur, im->hauteur, &erreur);
     void *travail = t ? malloc(t) : NULL;
     size_t taille_px = (size_t)IMAGE_RANGEE_RVB(im->largeur) * (size_t)im->hauteur;
     unsigned char *px = t ? calloc(taille_px + IMAGE_CLE + (size_t)im->largeur * (size_t)im->hauteur, 1) : NULL;
@@ -679,16 +680,16 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
     if (px) image_cle(px + taille_px, icone.point ? 2 : image_transparente(octets, (unsigned long)n), fond);
     int r = travail && px && icone.point ? icone_dessiner(octets, np, &icone, im->largeur, im->hauteur, fond, travail, px,
                                                           IMAGE_RANGEE_RVB(im->largeur)) ? JPEG_OK : -1
-            : travail && px && moteur ? image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, px, IMAGE_RANGEE_RVB(im->largeur), fond)
+            : travail && px && moteur ? image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, px, IMAGE_RANGEE_RVB(im->largeur), fond, NULL)
             : travail && px ? image_preparer(octets, (unsigned long)n, im->largeur, im->hauteur, NULL, travail, t, px,
                                            IMAGE_RANGEE_RVB(im->largeur), fond) : -1;
-    if (r == JPEG_OK && v->p->moteur && (((const struct ImageMoteur *)im)->fond & SUR_IMAGE) && (icone.point || image_transparente(octets, (unsigned long)n) == 2)) {   /* S160 */
+    if (r == JPEG_OK && v->p->moteur && (((const struct ImageMoteur *)im)->fond & SUR_IMAGE) && (icone.point || image_transparente(octets, (unsigned long)n))) {   /* S160 */
         unsigned char noir[3] = {0, 0, 0}, blanc[3] = {255, 255, 255}, *b = calloc(taille_px, 1);
         int k;
         for (k = 0; k < 2 && b; k++) {
             unsigned char *f = k ? blanc : noir, *d = k ? b : px;
             if (icone.point) icone_dessiner(octets, np, &icone, im->largeur, im->hauteur, f, travail, d, IMAGE_RANGEE_RVB(im->largeur));
-            else image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, d, IMAGE_RANGEE_RVB(im->largeur), f);
+            else image_preparer_fin(octets, (unsigned long)n, im->largeur, im->hauteur, cadre, travail, t, d, IMAGE_RANGEE_RVB(im->largeur), f, NULL);
         }
         if (b) {
             image_opacite(px, b, (long)im->largeur * im->hauteur, px + taille_px + IMAGE_CLE);
@@ -882,8 +883,43 @@ static int peindre_vers(const char *fichier_vue, const char **dossiers, int nb, 
     return 0;
 }
 
+/* --chaine */
+static const struct Boite *chaine[256];
+static int chaine_de(const struct Boite *b, const char *mot, int prof)
+{
+    const struct Boite *k;
+    const struct Item *i;
+    if (prof >= 255) return 0;
+    chaine[prof] = b;
+    chaine[prof + 1] = 0;
+    if (b->genre == G_LIGNES)
+        for (i = b->u.f.items; i; i = i->suivant) {
+            if (i->genre == I_TEXTE && !strncmp(i->t, mot, strlen(mot))) return 1;
+            if (i->b && chaine_de(i->b, mot, prof + 1)) return 1;
+        }
+    for (k = b->premiere; k; k = k->suivante) if (chaine_de(k, mot, prof + 1)) return 1;
+    chaine[prof] = 0;
+    return 0;
+}
+static void chaine_ecrire(const char *mot)
+{
+    static const char *const genres[] = {"bloc", "lignes", "flex", "grille", "table", "rangee", "remplace"};
+    int k = 0;
+    if (!moteur.d.racine || !chaine_de(moteur.d.racine, mot, 0)) return;
+    while (chaine[k]) k++;
+    while (k--) {
+        const struct Boite *b = chaine[k];
+        const struct Attr *a;
+        printf("%-9s %7.1f %7.1f %7.1f x %7.1f  affiche %d h %d/%d min %d", genres[b->genre], b->x / 64., b->y / 64., b->l / 64., b->h / 64., b->s->affiche, b->s->h.px / 64, b->s->h.pc >> 10, b->s->h_min.px / 64);
+        if (!b->n) printf(" (anonyme)");
+        else for (a = b->n->u.e.attrs; a; a = a->suivant) if (a->id == AT_ID || a->id == AT_CLASS) printf(" %s%.90s", a->id == AT_ID ? "#" : ".", a->valeur);
+        printf("\n");
+    }
+}
+
 int main(int argc, char **argv)
 {
+    const char *mot_chaine = "";
     static struct Gabarit g;
     static struct Page page;
     const char *nom = NULL, *gabarit = NULL, *type = NULL, *racine = NULL, *peindre = NULL, *vue = NULL;
@@ -900,6 +936,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--texte")) texte = 1;
         else if (!strcmp(argv[i], "--mots")) texte = 2;
         else if (!strcmp(argv[i], "--geometrie")) texte = 3;   /* S173 */
+        else if (!strcmp(argv[i], "--chaine") && i + 1 < argc) texte = 4, mot_chaine = argv[++i];
         else if (!strcmp(argv[i], "--horizon")) horizon = 1;   /* S160 */
         else if (!strcmp(argv[i], "--type") && i + 1 < argc) type = argv[++i];
         else if (!strcmp(argv[i], "--racine") && i + 1 < argc) racine = argv[++i];
@@ -977,6 +1014,8 @@ int main(int argc, char **argv)
     if (peindre) {
         if (!vue || peindre_vers(vue, dossiers, nb_dossiers, peindre, &page, &g, dossier, racine ? racine : dossier))
             return 1;
+    } else if (texte == 4) {
+        chaine_ecrire(mot_chaine);
     } else if (texte == 3) {
         int *table = calloc(5 * 200001, sizeof(int));
         geometrie_ecrire(&moteur.d, 200000, table, ecrire, stdout);

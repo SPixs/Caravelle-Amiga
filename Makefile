@@ -1,5 +1,6 @@
 # Caravelle. Sur le PC, sans rien de l'Amiga :   make test   make porter   make rendu   make polices
 # Pour l'Amiga, avec m68k-amigaos-gcc :           make amiga   make paquet
+.DELETE_ON_ERROR:
 OUT := build
 PROG := $(OUT)/Caravelle
 PYTHON ?= python3
@@ -103,7 +104,12 @@ $(PROG): $(OBJETS)
 SCRIPTS := $(OUT)/Caravelle.js
 # La bibliothèque mathématique livrée avec le compilateur, avant celle du système (voir js/doubles.c)
 MATHS = $(dir $(shell command -v "$(CC_AMIGA)"))../m68k-amigaos/lib/libm020/libm.a
-OBJETS_JS := $(patsubst js/%.c,$(OUT)/js/%.o,$(wildcard js/*.c)) $(patsubst %,$(OUT)/js/qjs-%.o,$(QUICKJS)) $(patsubst core/%.c,$(OUT)/core/%.o,$(COEUR))
+OBJETS_JS := $(patsubst js/%.c,$(OUT)/js/%.o,$(wildcard js/*.c)) $(patsubst %,$(OUT)/js/qjs-%.o,$(QUICKJS))
+# Le cœur en archive : seuls les fichiers qui servent entrent (ni images, ni moteur en flux)
+$(OUT)/js/coeur.a: $(patsubst core/%.c,$(OUT)/core/%.o,$(COEUR))
+	mkdir -p $(OUT)/js
+	rm -f $@
+	$(patsubst %gcc,%ar,$(CC_AMIGA)) rcs $@ $^
 $(OUT)/js/hote.o: $(OUT)/js/dom.inc
 $(OUT)/js/%.o: js/%.c Makefile $(TEXTES)
 	mkdir -p $(OUT)/js
@@ -112,7 +118,7 @@ $(OUT)/js/qjs-%.o: js/quickjs/%.c Makefile
 	mkdir -p $(OUT)/js
 	$(CC_AMIGA) -m68020 -mnobitfield -noixemul -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -fomit-frame-pointer -D_GNU_SOURCE \
 	    -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -w -fpermissive -Wno-incompatible-pointer-types -c $< -o $@
-$(SCRIPTS): $(OBJETS_JS)
+$(SCRIPTS): $(OBJETS_JS) $(OUT)/js/coeur.a
 	$(CC_AMIGA) $(CFLAGS) -s -o $@ $^ "$(MATHS)" -lm
 amiga: $(PROG) $(SCRIPTS)
 

@@ -9,6 +9,7 @@
 #ifndef PEINTURE_H
 #define PEINTURE_H
 #include "page.h"
+#include "chercher.h"
 
 struct Surface {
     unsigned char *pixels;
@@ -53,6 +54,8 @@ struct Peintre {
     struct Rvb fond, encre, lien, titre, trait, choix_fond, choix_texte, champ_fond;
     int couleurs_page;           /* les couleurs de la page (S27) plutôt que celles de Rivage */
     unsigned lien_choisi;        /* le lien choisi au clavier (I4), 0 sans */
+    const struct Part *marques;  /* le mot trouvé dans la page, ou le texte choisi à la souris */
+    int nb_marques;
     unsigned saisie_lien;        /* S160 : le champ en cours de saisie, 0 sans : son texte, et ce qui y est choisi, de debut à curseur */
     const char *saisie;
     int saisie_debut, saisie_curseur;

@@ -190,8 +190,9 @@ static inline JSValue __JS_NewFloat64(JSContext *ctx, double d)
     } u;
     JSValue v;
     u.d = d;
-    /* normalize NaN */
-    if (js_unlikely(d != d))
+    /* normalize NaN; tested on its bits: without an FPU, d != d is a call */
+    if (js_unlikely((uint32_t)(u.u64 >> 32) << 1 >= 0xffe00000 &&
+                    ((uint32_t)(u.u64 >> 32) << 1 != 0xffe00000 || (uint32_t)u.u64)))
         v = JS_NAN;
     else
         v = u.u64 - JS_FLOAT64_ADDEND;
@@ -398,7 +399,13 @@ size_t JS_MallocSize(JSRuntime *rt);
 size_t JS_StringToUTF8(JSValueConst val, char *buf);
 JSValue JS_WalkNodes(JSContext *ctx, const JSAtom *a, JSValueConst root, JSValueConst after, JSValueConst sel, int one);
 JSValue JS_MatchNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel);
+JSValue JS_ClosestNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel);
+JSValue JS_WriteNodes(JSContext *ctx, const JSAtom *a, JSValueConst node, int mode);
 JSValueConst JS_OwnField(JSValueConst obj, JSAtom name);
+JSValue JS_ChildNodes(JSContext *ctx, const JSAtom *a, JSValueConst node);
+const char *JS_AtomText8(JSContext *ctx, JSAtom atom);
+const void *JS_FlatText(JSValueConst val, size_t *len, int *wide);
+JSAtom JS_NextField(JSValueConst obj, uint32_t *pos, JSValueConst *val);
 const void *JS_PrototypeOf(JSValueConst obj);
 JSValue JS_ReadTag(JSContext *ctx, JSValueConst text, uint32_t pos, int svg, JSValueConst out);
 JS_BOOL JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
@@ -629,21 +636,35 @@ static js_force_inline JSValue JS_NewUint32(JSContext *ctx, uint32_t val)
 JSValue JS_NewBigInt64(JSContext *ctx, int64_t v);
 JSValue JS_NewBigUint64(JSContext *ctx, uint64_t v);
 
+/* An integer is kept as an integer (but not -0). On the bits of the number, with 32 bit operations only: without an FPU, each comparison or
+   conversion would be a call. */
 static js_force_inline JSValue JS_NewFloat64(JSContext *ctx, double d)
 {
-    int32_t val;
     union {
         double d;
         uint64_t u;
-    } u, t;
-    if (d >= INT32_MIN && d <= INT32_MAX) {
-        u.d = d;
-        val = (int32_t)d;
-        t.d = val;
-        /* -0 cannot be represented as integer, so we compare the bit
-           representation */
-        if (u.u == t.u)
-            return JS_MKVAL(JS_TAG_INT, val);
+    } u;
+    uint32_t h, l, m;
+    int e;
+    u.d = d;
+    h = u.u >> 32;
+    l = u.u;
+    e = (int)((h >> 20) & 0x7ff) - 1023;
+    if (e >= 0 && e <= 30) {
+        m = (h & 0xfffff) | 0x100000;
+        if (e <= 20) {
+            if (!l && !(m & ((1U << (20 - e)) - 1))) {
+                m >>= 20 - e;
+                return JS_MKVAL(JS_TAG_INT, h >> 31 ? -(int32_t)m : (int32_t)m);
+            }
+        } else if (!(l << (e - 20))) {
+            m = m << (e - 20) | l >> (52 - e);
+            return JS_MKVAL(JS_TAG_INT, h >> 31 ? -(int32_t)m : (int32_t)m);
+        }
+    } else if (!(h | l)) {
+        return JS_MKVAL(JS_TAG_INT, 0);
+    } else if (h == 0xc1e00000 && !l) {
+        return JS_MKVAL(JS_TAG_INT, INT32_MIN);
     }
     return __JS_NewFloat64(ctx, d);
 }

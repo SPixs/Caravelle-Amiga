@@ -189,6 +189,7 @@ static int poser_ligne(struct Mise *m, int x, int g, int dispo, int forcee, int 
     /* L'alignement */
     if (x < dispo) {
         int a = bs->aligne;
+        if (bs->de_droite) a = a == AL_DEBUT || (a == AL_JUSTIFIE && (forcee || derniere)) ? AL_DROITE : a == AL_FIN ? AL_GAUCHE : a;
         if (a == AL_CENTRE || a == AL_CENTRE_BLOCS) glisse = (dispo - x) / 2;
         else if (a == AL_DROITE || a == AL_FIN || a == AL_DROITE_BLOCS) glisse = dispo - x;
         else if (a == AL_JUSTIFIE && !forcee && !derniere) {
@@ -390,7 +391,7 @@ static int abreger(struct Mise *m, int dispo)
     return dispo;
 }
 
-void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, struct Flux *f, int fx, int fy, int *hauteur)
+void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, int ch, struct Flux *f, int fx, int fy, int *hauteur)
 {
     struct Mise m;
     const struct Item *i;
@@ -414,7 +415,7 @@ void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, struct Flux
         if (it->genre == I_ATOME || it->genre == I_FLOTTANT) {
             struct Espace e;
             e.l = cl;
-            e.h = LG_SPECIALE(b->s->h) || b->s->h.pc ? -1 : lg(b->s->h, 0);
+            e.h = ch;
             e.fl = e.fh = -1;
             e.incertaine = 0;
             e.flux = 0;
@@ -431,7 +432,7 @@ void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, struct Flux
         struct Reprise op;
         int avant = 0;                                   /* le caractère d'avant, pour le crénage */
         const struct Item *item_avant = 0;
-        for (k = 0; k < nr; k++) flottant_placer(d, reportes[k]->b, f, fx, fx + cl, fy + m.y, -1, fx - m.x0, fy - m.y0);
+        for (k = 0; k < nr; k++) flottant_placer(d, reportes[k]->b, f, fx, fx + cl, fy + m.y, ch, fx - m.x0, fy - m.y0);
         nr = 0;
         if (!i) break;
 #define BORDS() do { g = fx; dr = fx + cl; flux_bords(f, fy + m.y, hl > PX ? hl : PX, &g, &dr, &suite); dispo = dr - g; } while (0)
@@ -501,7 +502,7 @@ void disposer_lignes(struct Disposition *d, struct Boite *b, int cl, struct Flux
                 int w = i->b->l + i->b->m[1] + i->b->m[3];
                 if (!fi->l) {
                     if (!contenu || xs + w <= dispo) {
-                        flottant_placer(d, i->b, f, fx, fx + cl, fy + m.y, -1, fx - m.x0, fy - m.y0);
+                        flottant_placer(d, i->b, f, fx, fx + cl, fy + m.y, ch, fx - m.x0, fy - m.y0);
                         BORDS();
                     } else if (nr < 16) {
                         reportes[nr++] = i;

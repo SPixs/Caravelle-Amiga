@@ -13,6 +13,8 @@ complet et le cas du Macintosh 68k.
 ## Ce qu'il fait
 
 - **HTTPS** (TLS 1.2) et HTTP, redirections, cookies, connexions gardées ouvertes.
+- **Usage de tous les jours** : onglets, signets, historique, recherche dans la page, téléchargements, copier et coller.
+- **Comptes** : formulaires envoyés en POST, mot de passe masqué, cookies gardés d'une séance à l'autre si le site le permet.
 - **HTML et CSS** : feuilles externes, sélecteurs, variables, colonnes, tableaux, grilles, formulaires.
 - **Images** JPEG, PNG, GIF, WebP et SVG simples, tramées vers les couleurs de l'écran.
 - **Polices des sites** : TTF, WOFF et WOFF 2, variables comprises, sur l'écran d'une carte graphique.
@@ -23,8 +25,8 @@ complet et le cas du Macintosh 68k.
 - **Mémoire bornée** : une page trop grosse est coupée et le dit ; elle n'emporte pas la machine.
 - En français et en anglais.
 
-Ce qu'il ne fait pas : les vidéos ; les formulaires envoyés en POST, donc pas de connexion à un compte ni de webmail ; les téléchargements ; les signets. Sans carte graphique
-ou sur une machine lente, pas de JavaScript non plus.
+Ce qu'il ne fait pas : les vidéos ; l'envoi de fichiers ; les sites qui demandent une épreuve contre les robots. Sans carte graphique ou sur une machine lente, pas de
+JavaScript non plus.
 
 ## Deux moteurs, à savoir avant d'essayer
 
@@ -45,8 +47,8 @@ Vous pouvez aussi voir le premier à l'œuvre sur un PC. Voici la page « Amiga 
 Il faut un 68020 ou mieux, AmigaOS 3.0, 4 Mio de mémoire Fast, une pile TCP/IP (`bsdsocket.library` 4) et une horloge à l'heure.
 
 1. Prenez l'archive dans les [publications](https://github.com/SPixs/Caravelle-Amiga/releases) et décompressez-la.
-2. Copiez `Libs/rivagehttp.library` dans `LIBS:`. C'est elle qui parle au réseau.
-3. Copiez le tiroir `Caravelle` où vous voulez, puis ouvrez-le et cliquez deux fois sur l'icône.
+2. Copiez le tiroir `Caravelle` où vous voulez, avec tout son contenu, au besoin par-dessus une version plus ancienne : signets et réglages restent.
+3. Ouvrez-le et cliquez deux fois sur l'icône. Rien n'est à copier dans `LIBS:` : `rivagehttp.library`, qui parle au réseau, est dans le tiroir.
 
 La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle a été mis au point dans un émulateur : **vos retours sur de vraies machines comptent beaucoup.**
 

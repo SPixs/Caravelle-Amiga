@@ -21,14 +21,15 @@ struct Entree {
     struct Entree *suivante;
     const struct Selecteur *s;
     const struct Bloc *b;
-    unsigned ordre;
-    unsigned char origine, couche, cadre;                /* couche : 255 hors de tout @layer ; cadre : elle ne vaut que pour lui */
+    unsigned ordre, cle;                                 /* cle : l'identifiant, la classe, la balise ou l'attribut qui l'a rangée ; 0 dans toutes */
+    unsigned short filtre;                               /* un ancêtre qu'il lui faut (Cascade.filtre) : ce qui l'écarte le plus souvent, sans lire son sélecteur */
+    unsigned char origine, couche, cadre, condition;     /* couche : 255 hors de tout @layer ; cadre : elle ne vaut que pour lui ; condition : son @container, 0 sans */
 };
 struct Partage { struct Partage *suivant; unsigned e; const struct Style *s; const void *cle[2]; const void **liste; int nb; };
 
 /* --- les feuilles --- */
 
-struct Feuille { struct Cascade *c; const char *t; int n; const char *adresse; int couche; };
+struct Feuille { struct Cascade *c; const char *t; int n; const char *adresse; int couche, condition; };
 #define BLOC_PETIT 512
 struct Recolte { struct Decl *d; int nb, places; };     /* un bloc de 1 300 déclarations se voit : les variables d'un thème */
 
@@ -140,28 +141,38 @@ static struct Bloc *lire_bloc(struct Cascade *c, const char *t, int n)
     return b;
 }
 
-static void ranger(struct Cascade *c, const struct Selecteur *s, const struct Bloc *b, int couche)
+/* Ce qu'un élément doit porter pour convenir : un identifiant, une classe, une balise, un attribut. */
+static void cles_de(const struct Selecteur *s, unsigned *cle)
 {
-    struct Entree *e = (struct Entree *)prendre(c, sizeof(*e)), **tete;
+    static const unsigned char genres[4] = {T_ID, T_CLASSE, T_BALISE, T_ATTR};
     const struct Compose *p = &s->c[s->nb_c - 1];
-    unsigned id = 0, classe = 0, balise = 0;
-    int k;
-    if (!e) return;
+    const struct Selecteur *q;
+    int k, i;
     for (k = 0; k < p->nb; k++) {
         const struct Test *x = s->t + p->debut + k;
-        if (x->genre == T_ID) id = x->nom;
-        else if (x->genre == T_CLASSE) classe = x->nom;
-        else if (x->genre == T_BALISE) balise = x->nom;
+        for (i = 0; i < 4; i++) if (x->genre == genres[i] && !(i == 3 && x->op == '|')) cle[i] = x->nom;   /* :lang() vaut aussi pour ce que l'élément contient */
+        if ((q = seule(x)) != 0) cles_de(q, cle);
     }
-    tete = id ? &c->par_id[id % CASCADE_ALVEOLES] : classe ? &c->par_classe[classe % CASCADE_ALVEOLES] :
-           balise ? &c->par_balise[balise % CASCADE_ALVEOLES] : &c->toutes;
+}
+
+static void ranger(struct Cascade *c, const struct Selecteur *s, const struct Bloc *b, int couche, int condition)
+{
+    struct Entree *e = (struct Entree *)prendre(c, sizeof(*e)), **tete;
+    unsigned cle[4] = {0, 0, 0, 0};
+    if (!e) return;
+    cles_de(s, cle);
+    tete = cle[0] ? &c->par_id[cle[0] % CASCADE_ALVEOLES] : cle[1] ? &c->par_classe[cle[1] % CASCADE_ALVEOLES] :
+           cle[2] ? &c->par_balise[cle[2] % CASCADE_ALVEOLES] : cle[3] ? &c->par_attribut[cle[3] % CASCADE_ATTRIBUTS] : &c->toutes;
     e->suivante = *tete;
     e->s = s;
     e->b = b;
     e->ordre = c->ordre;
+    e->filtre = (unsigned short)(s->nb_f ? s->filtres[0] & 1023 : 1024);
+    e->cle = cle[0] ? cle[0] : cle[1] ? cle[1] : cle[2] ? cle[2] : cle[3];
     e->origine = (unsigned char)c->origine;
     e->couche = (unsigned char)couche;
     e->cadre = (unsigned char)c->cadre;
+    e->condition = (unsigned char)condition;
     *tete = e;
 }
 
@@ -411,6 +422,7 @@ static void face_vue(struct Cascade *c, const char *adresse, const char *t, int 
     v->n = fin - d;
     v->adresse = adresse;
     v->famille = famille;
+    v->ordre = c->ordre;
     q = &c->dernieres_faces[famille % CASCADE_FACES];
     if (*q) (*q)->suivantes = v;
     else c->faces[famille % CASCADE_FACES] = v;
@@ -478,6 +490,7 @@ static void animation(struct Cascade *c, const char *nom, int m, const char *t, 
     if (!b || !m || !(a = (struct Animation *)prendre(c, sizeof(*a)))) return;
     a->nom = css_empreinte(nom, m);
     a->fin = b;
+    a->ordre = c->ordre;
     a->suivant = c->animations;
     c->animations = a;
 }
@@ -490,6 +503,7 @@ static void declarer(struct Cascade *c, const char *nom, int m, const char *t, i
     rogner(&nom, &m);
     if (m < 3 || nom[0] != '-' || !(p = (struct Declaree *)prendre(c, sizeof(*p)))) return;
     p->nom = empreinte(nom, m);
+    p->ordre = c->ordre;
     p->t = 0;
     p->n = 0;
     p->herite = 1;
@@ -533,6 +547,29 @@ static int media_va(struct Cascade *c, const char *t, int n)
     }
     if (c->nb_medias <= CASCADE_MEDIAS) c->nb_medias++;
     return va;
+}
+
+/* « nom (min-width: 400px) » ; rend son numéro, 0 si la table est pleine. */
+static int condition_nouvelle(struct Cascade *c, const char *t, int n, int dans)
+{
+    struct Condition *q;
+    int k = 0;
+    if (!c->conditions && !(c->conditions = (struct Condition *)prendre(c, CASCADE_CONDITIONS * sizeof(struct Condition)))) return 0;
+    if (c->nb_conditions >= CASCADE_CONDITIONS - 1) return 0;
+    q = &c->conditions[++c->nb_conditions];
+    rogner(&t, &n);
+    while (k < n && ident(t[k])) k++;
+    q->nom = 0;
+    if (k && (k >= n || t[k] != '(') && !est(t, k, "not")) {   /* « style( » et « not » ne sont pas des noms */
+        q->nom = empreinte(t, k);
+        t += k;
+        n -= k;
+        rogner(&t, &n);
+    }
+    q->t = t;
+    q->n = n;
+    q->dans = (unsigned char)dans;
+    return c->nb_conditions;
 }
 
 static void lire_regles(const struct Feuille *f, int i, int n, int prof)
@@ -609,9 +646,9 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
                 rogner(&q, &m);
                 g.couche = couche_nommee(c, q, m, f->couche + 1);
                 lire_regles(&g, corps, fin, prof + 1);
-            } else if (est(t + d, e - d, "@container")) {   /* la largeur de la fenêtre, faute de celle du conteneur */
-                while (m && *q != '(') q++, m--;
-                if (!m || media_va(c, q, m)) lire_regles(f, corps, fin, prof + 1);
+            } else if (est(t + d, e - d, "@container")) {   /* jugée élément par élément (condition_va) */
+                struct Feuille g = *f;
+                if ((g.condition = condition_nouvelle(c, q, m, f->condition)) != 0) lire_regles(&g, corps, fin, prof + 1);
             }
             continue;
         }
@@ -628,7 +665,7 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
                     b->d[k].a = -1;
                     b->d[k].b = liste;
                 }
-            for (; s; s = (struct Selecteur *)s->suivant) if (!s->jamais && s->pseudo < 3) ranger(c, s, b, f->couche < 0 ? 255 : f->couche);
+            for (; s; s = (struct Selecteur *)s->suivant) if (!s->jamais && s->pseudo < 3) ranger(c, s, b, f->couche < 0 ? 255 : f->couche, f->condition);
         }
     }
 }
@@ -699,6 +736,7 @@ void cascade_feuille(struct Cascade *c, const char *texte, unsigned long n, cons
     f.c = c;
     f.adresse = adresse;
     f.couche = -1;
+    f.condition = 0;
     f.t = texte;                                         /* l'appelant le garde ; la copie seulement s'il le faut */
     f.n = (int)n;
     if (commentaires_dedans(texte, n)) f.t = sans_commentaires(c, texte, n, &f.n);
@@ -786,13 +824,13 @@ static const struct { unsigned short o, n; } champs[P_LONGUES] = {
     CH(P_FILL, remplit), CH(P_CAPTION_SIDE, legende_bas), CH(P_COUNTER_RESET, remet), CH(P_COUNTER_INCREMENT, compte), CH(P_COLUMN_COUNT, colonnes_nb), CH(P_COLUMN_WIDTH, colonnes_l),
     CH(P_BOX_SHADOW, ombres), CH(P_OBJECT_POSITION_X, cadrage[0]), CH(P_OBJECT_POSITION_Y, cadrage[1]), CH(P_ANIMATION_NAME, anime), CH(P_ANIMATION_FILL_MODE, anime_garde),
     CH(P_C_POSITION, suite[2]), CH(P_C_REPEAT, suite[3]), CH(P_BACKGROUND_CLIP, fond_lettres), CH(P_BACKGROUND_ATTACHMENT, fond_fixe), CH(P_WEBKIT_TEXT_FILL_COLOR, encre),
-    CH(P_TEXT_SHADOW, ombres_texte), CH(P_FILTER, filtre)
+    CH(P_TEXT_SHADOW, ombres_texte), CH(P_FILTER, filtre), CH(P_CONTAINER_TYPE, conteneur), CH(P_CONTAINER_NAME, conteneur_noms), CH(P_DIRECTION, de_droite)
 };
 
 static int herite(int p)
 {
     return p == P_COLOR || (p >= P_FONT_SIZE && p <= P_TEXT_TRANSFORM) || p == P_WHITE_SPACE || p == P_LIST_STYLE_TYPE || p == P_LIST_STYLE_POSITION || p == P_VISIBILITY ||
-           p == P_BORDER_COLLAPSE || p == P_BORDER_SPACING || p == P_OVERFLOW_WRAP || p == P_CAPTION_SIDE || p == P_FILL || p == P_TEXT_SHADOW || p == P_WEBKIT_TEXT_FILL_COLOR;
+           p == P_BORDER_COLLAPSE || p == P_BORDER_SPACING || p == P_OVERFLOW_WRAP || p == P_CAPTION_SIDE || p == P_FILL || p == P_TEXT_SHADOW || p == P_WEBKIT_TEXT_FILL_COLOR || p == P_DIRECTION;
 }
 
 struct Application {
@@ -1654,8 +1692,14 @@ static void appliquer(struct Lecture *l, const struct Decl *d)
     case P_BREAK_INSIDE: s->entier = (unsigned char)i; return;
     case P_APPEARANCE: s->sans_apparence = (unsigned char)i; return;
     case P_ANIMATION_NAME: s->anime = (unsigned)d->a; return;
+    case P_CONTAINER_TYPE: s->conteneur = (unsigned char)i; return;
+    case P_CONTAINER_NAME:
+        s->conteneur_noms[0] = (unsigned)d->a;
+        s->conteneur_noms[1] = (unsigned)d->b;
+        return;
     case P_ANIMATION_FILL_MODE: s->anime_garde = (unsigned char)i; return;
     case P_CAPTION_SIDE: s->legende_bas = (unsigned char)i; return;
+    case P_DIRECTION: s->de_droite = (unsigned char)i; return;
     case P_COLUMN_COUNT: s->colonnes_nb = (unsigned char)(d->a > 0 && d->a < 200000 ? d->a / 1000 : 0); return;
     case P_COLUMN_WIDTH: s->colonnes_l = LG_SPECIALE(v) ? 0 : v.px; return;
     default: return;
@@ -1950,15 +1994,134 @@ static int passe_avant(const struct Entree *a, const struct Entree *b)   /* a es
     return a->ordre > b->ordre;
 }
 
-static void chercher(const struct Cascade *c, const struct Entree *e, const struct Noeud *n, struct Assorties *z)
+/* --- @container : jugé pour chaque élément, d'après ses ancêtres --- */
+
+static int condition_taille(struct Cascade *c, const struct Condition *q, const char *t, int n)   /* « min-width: 400px », sans ses parenthèses */
 {
+    const struct Conteneur *k;
+    char b[96];
+    int i, j = 0, haut = 0, v;
+    for (i = 0; i < n && j < (int)sizeof(b) - 1;) {      /* le vocabulaire de css_media : tout en width */
+        static const struct { const char *de, *a; int haut; } mots_taille[] = {{"inline-size", "width", 0}, {"block-size", "width", 1}, {"height", "width", 1}, {0, 0, 0}};
+        for (v = 0; mots_taille[v].de && !debute(t + i, n - i, mots_taille[v].de); v++) {}
+        if (mots_taille[v].de) {
+            const char *a = mots_taille[v].a;
+            haut |= mots_taille[v].haut;
+            while (*a && j < (int)sizeof(b) - 1) b[j++] = *a++;
+            for (a = mots_taille[v].de; *a; a++) i++;
+        } else
+            b[j++] = t[i++];
+    }
+    for (k = c->ici; k && (k->genre <= haut || (q->nom && k->noms[0] != q->nom && k->noms[1] != q->nom)); k = k->parent) {}
+    if (!k) return 0;                                    /* aucun conteneur de ce nom : jamais vraie */
+    c->conteneurs_lus = 1;
+    if (debute(b, j, "orientation")) {
+        for (i = 0; i < j && b[i] != ':'; i++) {}
+        for (i++; i < j && blanc((unsigned char)b[i]); i++) {}
+        return k->l > k->h ? debute(b + i, j - i, "landscape") : debute(b + i, j - i, "portrait");
+    }
+    v = haut ? k->h : k->l;
+    v = v >= 0 ? v / PX : haut ? c->vue_h : c->vue_l;
+    return css_condition(b, j, v);
+}
+
+static int condition_style(struct Cascade *c, const struct Noeud *n, const char *t, int m)   /* « --nom: valeur », ou « --nom » */
+{
+    const struct Vars *h = c->heritees;
+    const char *v;
+    int k = 0, nv = 0;
+    n = n->parent;
+    if (!n || !n->style || m < 3 || t[0] != '-' || t[1] != '-') return 0;
+    while (k < m && ident(t[k])) k++;
+    c->heritees = 0;
+    v = variable(c, n->style->vars, empreinte(t, k), &nv, 0);
+    c->heritees = h;
+    if (!v) return 0;
+    t += k, m -= k;
+    rogner(&t, &m);
+    if (!m) return 1;
+    if (*t++ != ':') return 0;
+    m--;
+    rogner(&t, &m);
+    rogner(&v, &nv);
+    return m == nv && memes_lettres(t, v, m);
+}
+
+static int condition_expr(struct Cascade *c, const struct Condition *q, const struct Noeud *n, const char *t, int m, int prof)
+{
+    int i = 0, non = 0, va = -1, ou = 0;
+    while (i < m && prof < 8) {
+        int d, f, r;
+        while (i < m && blanc((unsigned char)t[i])) i++;
+        for (d = i; i < m && ident(t[i]); i++) {}
+        if (est(t + d, i - d, "not")) {
+            non = !non;
+            continue;
+        }
+        if (est(t + d, i - d, "and") || est(t + d, i - d, "or")) {
+            ou = i - d == 2;
+            continue;
+        }
+        if (i >= m || t[i] != '(') return 0;             /* rien qui se comprenne : faux */
+        f = parenthese(t, m, i + 1);
+        {
+            const char *w = t + i + 1;
+            int l = f - i - 1;
+            rogner(&w, &l);
+            if (i > d) r = est(t + d, i - d, "style") && condition_style(c, n, w, l);
+            else if (l && (*w == '(' || debute(w, l, "not") || debute(w, l, "style("))) r = condition_expr(c, q, n, w, l, prof + 1);
+            else r = condition_taille(c, q, w, l);
+        }
+        if (non) r = !r, non = 0;
+        va = va < 0 ? r : ou ? va || r : va && r;
+        i = f + 1;
+    }
+    return va > 0;
+}
+
+static int condition_va(struct Cascade *c, int k, const struct Noeud *n)
+{
+    for (; k; k = c->conditions[k].dans) if (!condition_expr(c, &c->conditions[k], n, c->conditions[k].t, c->conditions[k].n, 0)) return 0;
+    return 1;
+}
+
+/* Ce que n contient a n pour conteneur ; s : son style. */
+static void conteneur_entrer(struct Cascade *c, const struct Noeud *n, const struct Style *s)
+{
+    struct Conteneur **t = &c->conteneurs[((unsigned long)n >> 4 ^ (unsigned long)n >> 9) & 31], *q;
+    int v[2];
+    for (q = *t; q && q->n != n; q = q->suivant) {}
+    if (!q) {
+        if (!(q = (struct Conteneur *)prendre(c, sizeof(*q)))) return;
+        q->suivant = *t;
+        q->n = n;
+        q->l = q->h = -1;
+        *t = q;
+    }
+    q->parent = c->ici;
+    q->genre = s->conteneur;
+    q->noms[0] = s->conteneur_noms[0];
+    q->noms[1] = s->conteneur_noms[1];
+    v[0] = q->l;
+    v[1] = q->genre == 2 ? q->h : q->genre;
+    q->cle = hacher(hacher(q->parent ? q->parent->cle : 7, v, sizeof(v)), q->noms, sizeof(q->noms));
+    c->ici = q;
+}
+static int est_conteneur(const struct Style *s) { return s->conteneur || s->conteneur_noms[0]; }
+
+static void chercher(struct Cascade *c, const struct Entree *e, const struct Noeud *n, struct Assorties *z, unsigned cle)
+{
+    const unsigned char *const filtre = c->filtre;
     for (; e; e = e->suivante) {
-        const struct Selecteur *s = e->s;
-        struct Assorties *q = &z[s->pseudo];
+        const struct Selecteur *s;
+        struct Assorties *q;
         int k;
+        if (e->cle != cle || !filtre[e->filtre]) continue;   /* une autre de la même alvéole, ou qui veut un ancêtre absent */
+        s = e->s;
+        q = &z[s->pseudo];
         if (e->cadre != n->cadre && e->origine) continue;
         for (k = 0; k < s->nb_f && c->filtre[s->filtres[k] & 1023]; k++) {}
-        if (k < s->nb_f || q->nb >= ASSORTIES || !va(s, s->nb_c - 1, n)) continue;
+        if (k < s->nb_f || q->nb >= ASSORTIES || !va(s, s->nb_c - 1, n) || (e->condition && !condition_va(c, e->condition, n))) continue;
         for (k = q->nb++; k > 0 && passe_avant(q->e[k - 1], e); k--) q->e[k] = q->e[k - 1];   /* de la plus faible à la plus forte */
         q->e[k] = e;
     }
@@ -2119,33 +2282,77 @@ static void filtrer(struct Cascade *c, const struct Noeud *n, int d)
     for (k = 0; k < n->nb_classes; k++) f = &c->filtre[n->u.e.classes[k] & 1023], *f = (unsigned char)(*f + d);
 }
 
+/* Un morceau de page mesuré seul (AT_BOITE) : ses ancêtres ne servent plus qu'à lui donner leurs lettres et une largeur ; un tableau qui n'a pas
+   changé n'est plus qu'un bloc de sa largeur. */
+static void morceau_placer(struct Style *s, const char *v)
+{
+    int l = 0, k;
+    const char genre = *v++;
+    if (genre != 'c' && genre != 't') return;
+    for (; chiffre(*v); v++) l = l < 10000000 ? l * 10 + *v - '0' : l;
+    if (genre == 't') {
+        s->affiche = D_BLOC;
+        s->bord_compris = 1;
+        s->l = initial.l, s->l_min = initial.l_min, s->l_max = initial.l_max;
+        s->l.px = l;
+        return;
+    }
+    if (s->position != POS_STATIQUE) s->position = POS_RELATIVE;
+    s->flotte = 0;
+    s->l = initial.l;
+    s->l.px = l;
+    s->l_min = initial.l_min;
+    s->l_max = initial.l_max;
+    for (k = 0; k < 4; k++) s->marge[k] = initial.marge[k], s->cote[k] = initial.cote[k];
+    s->transforme = 0;
+    s->tx = initial.tx, s->ty = initial.ty;
+    s->bord_compris = 0;
+    s->affiche = D_BLOC;
+    s->h = initial.h, s->h_min = initial.h_min, s->h_max = initial.h_max;
+    for (k = 0; k < 4; k++) s->remb[k] = initial.remb[k], s->bord[k] = 0;
+    s->deborde_x = s->deborde_y = 0;
+    s->colonnes_nb = 0, s->colonnes_l = 0;
+    s->ratio_l = s->ratio_h = 0;
+    s->lignes_max = 0;
+    s->avant = s->apres = 0;
+}
+
 static void styler(struct Cascade *c, struct Noeud *n)
 {
     static struct Assorties z[3];
     static struct Indices in;
     static struct Style s, t;
     const struct Style *p = n->parent && n->parent->style && n->parent->cadre == n->cadre ? n->parent->style : &initial;
-    const char *attr = noeud_valeur(n, AT_STYLE);
+    const char *attr = noeud_valeur(n, AT_STYLE), *boite = noeud_valeur(n, AT_BOITE);
     const struct Bloc *style = attr && attr[0] ? bloc_de_style(c, attr) : 0;
     struct Partage *q = 0;
     unsigned h = 0;
+    const struct Conteneur *ici = c->ici;
     int k, i, e, propre = 0;
     z[0].nb = z[1].nb = z[2].nb = 0;
-    if (n->u.e.id) chercher(c, c->par_id[n->u.e.id % CASCADE_ALVEOLES], n, z);
+    if (n->u.e.id) chercher(c, c->par_id[n->u.e.id % CASCADE_ALVEOLES], n, z, n->u.e.id);
     for (k = 0; k < n->nb_classes; k++) {
-        for (i = 0; i < k && n->u.e.classes[i] % CASCADE_ALVEOLES != n->u.e.classes[k] % CASCADE_ALVEOLES; i++) {}
-        if (i == k) chercher(c, c->par_classe[n->u.e.classes[k] % CASCADE_ALVEOLES], n, z);
+        for (i = 0; i < k && n->u.e.classes[i] != n->u.e.classes[k]; i++) {}
+        if (i == k) chercher(c, c->par_classe[n->u.e.classes[k] % CASCADE_ALVEOLES], n, z, n->u.e.classes[k]);
     }
-    chercher(c, c->par_balise[n->u.e.nom % CASCADE_ALVEOLES], n, z);
-    chercher(c, c->toutes, n, z);
+    chercher(c, c->par_balise[n->u.e.nom % CASCADE_ALVEOLES], n, z, n->u.e.nom);
+    if (n->u.e.attrs) {
+        const struct Attr *a;
+        for (a = n->u.e.attrs; a; a = a->suivant) {
+            const unsigned j = a->nom % CASCADE_ATTRIBUTS;
+            if (c->par_attribut[j]) chercher(c, c->par_attribut[j], n, z, a->nom);
+        }
+    }
+    chercher(c, c->toutes, n, z, 0);
     in.nb = 0;
     indices(c, n, &in);
-    if (!in.nb && z[0].nb + z[1].nb + z[2].nb < 200 && n->balise != B_TABLE && n->balise != B_HTML && n->balise != B_IFRAME) {   /* mêmes règles, même parent : même style */
-        const void *l[204];
+    if (!in.nb && !boite && z[0].nb + z[1].nb + z[2].nb < 200 && n->balise != B_TABLE && n->balise != B_HTML && n->balise != B_IFRAME) {   /* mêmes règles, même parent : même style */
+        const void *l[205];
         for (i = 0, k = 0; k < 3; k++) {
             for (e = 0; e < z[k].nb; e++) l[i++] = z[k].e[e];
             l[i++] = &z[k];
         }
+        if (c->ici) l[i++] = (const void *)(size_t)c->ici->cle;   /* une largeur en cqw dépend de lui */
         h = hacher(hacher(5381 + (unsigned)i, &p, sizeof(p)), l, (unsigned long)i * sizeof(l[0]));
         h = hacher(h, &style, sizeof(style));
         for (q = c->assortis[h & 1023]; q; q = q->suivant)
@@ -2172,8 +2379,10 @@ static void styler(struct Cascade *c, struct Noeud *n)
         if (LG_SPECIALE(s.l) && s.l.px == LG_AUTO) s.l.px = 300 * PX;
         if (LG_SPECIALE(s.h) && s.h.px == LG_AUTO) s.h.px = 150 * PX;
     }
+    if (boite) morceau_placer(&s, boite);
     if (n->balise == B_HTML) c->racine = s.corps_fin;
-    for (k = 1; k < 3; k++) {                            /* ::before, ::after : seulement avec un content */
+    if (est_conteneur(&s) && z[1].nb + z[2].nb) conteneur_entrer(c, n, &s);   /* celui de ses ::before et ::after */
+    for (k = 1; k < 3 && !boite; k++) {   /* ::before, ::after : seulement avec un content */
         const struct Decl *contenu = 0;
         for (i = 0; i < z[k].nb; i++) for (e = 0; e < z[k].e[i]->b->nb; e++) if (z[k].e[i]->b->d[e].prop == P_CONTENT) contenu = &z[k].e[i]->b->d[e];
         if (!contenu) continue;
@@ -2184,6 +2393,7 @@ static void styler(struct Cascade *c, struct Noeud *n)
         if (k == 1) s.avant = partager(c, &t);
         else s.apres = partager(c, &t);
     }
+    c->ici = ici;
     n->style = partager(c, &s);
     if (q && !propre) {
         q->s = n->style;
@@ -2197,10 +2407,13 @@ void cascade_styler(struct Cascade *c)
     struct Noeud *n = c->arbre->racine;
     int k;
     for (k = 0; k < 1024; k++) c->filtre[k] = 0;
+    c->filtre[1024] = 1;
     const int l = c->vue_l, h = c->vue_h;
     c->racine = 16 * FIN;
     if (!n) return;
     n->rang = 1;
+    c->ici = 0;
+    c->conteneurs_lus = 0;
     while (n && !c->plein) {
         if (n->genre == N_ELEMENT) {
             c->vue_l = n->cadre ? c->arbre->cadres[n->cadre].l : l;   /* vw, vh */
@@ -2211,6 +2424,7 @@ void cascade_styler(struct Cascade *c)
                 int r = 0;
                 for (e = n->premier; e; e = e->suivant) if (e->genre == N_ELEMENT) e->rang = (unsigned short)(r < 65000 ? ++r : r);
                 filtrer(c, n, 1);
+                if (est_conteneur(n->style)) conteneur_entrer(c, n, n->style);
                 n = n->premier;
                 continue;
             }
@@ -2218,6 +2432,7 @@ void cascade_styler(struct Cascade *c)
         while (n && !n->suivant) {
             n = n->parent;
             if (n) filtrer(c, n, -1);
+            if (c->ici && c->ici->n == n) c->ici = c->ici->parent;
         }
         if (n) n = n->suivant;
     }
@@ -2267,7 +2482,7 @@ static const char navigateur[] =
     "summary{display:block}details>summary:first-of-type{display:list-item;list-style:disc inside}details:not([open])>:not(summary){display:none}"
     "iframe{border:2px inset}audio:not([controls]){display:none}dialog:not([open]){display:none}"
     "dialog{position:absolute;margin:auto;border:solid;padding:1em;background-color:#fff;color:#000}q:before{content:open-quote}q:after{content:close-quote}"
-    "ruby>rt{display:none}svg{overflow:hidden}table>form{display:none}";
+    "[dir=rtl i]{direction:rtl}[dir=ltr i]{direction:ltr}ruby>rt{display:none}svg{overflow:hidden}table>form{display:none}";
 static const char bizarre[] =                            /* sans <!DOCTYPE>, ou presque : le mode « quirks » */
     "form{margin-bottom:1em}input,textarea{box-sizing:border-box}img[align=left i]{margin-right:3px}img[align=right i]{margin-left:3px}";
 
@@ -2296,6 +2511,172 @@ int cascade_nomme(const unsigned noms[64], const char *t)
     e = attribut ? empreinte_min(t + 1, n) : empreinte(t + 1, n);
     e = (e ^ e >> 11 ^ e >> 22) + (attribut ? 977U : 0U);
     return (noms[e >> 5 & 63] >> (e & 31) & 1) != 0;
+}
+
+int cascade_engage(const struct Cascade *c, const char *t, int partout)
+{
+    int n = 0, k, i, attribut = t[0] == '[';
+    unsigned nom, e;
+    while (t[n + 1] && !(attribut && t[n + 1] == '=')) n++;
+    nom = attribut ? empreinte_min(t + 1, n) : empreinte(t + 1, n);
+    e = (nom ^ nom >> 11 ^ nom >> 22) + (attribut ? 977U : t[0] == '#' ? 1961U : 0U);
+    if (c->autres[partout][e >> 5 & 63] >> (e & 31) & 1) return 1;
+    if (!attribut || !t[n + 1]) return 0;
+    for (t += n + 2, k = 0; k < c->nb_mots; k++) {
+        const struct MotAttribut *m = &c->mots[k];
+        if (m->nom != nom || m->partout != partout) continue;
+        for (i = 0; t[i]; i++) if (debute(t + i, m->n, m->t)) return 1;
+    }
+    return 0;
+}
+
+void cascade_passant(struct Passant *p, const char *balise)
+{
+    int n = 0;
+    while (balise[n]) n++;
+    p->nom = empreinte_min(balise, n);
+    p->id = 0;
+    p->nb_classes = p->nb_attrs = 0;
+}
+void cascade_passant_mot(struct Passant *p, int genre, const char *t, int n)
+{
+    if (genre == '#') p->id = empreinte(t, n);
+    else if (genre == '.' && p->nb_classes < 24) p->classes[p->nb_classes++] = empreinte(t, n);
+    else if (genre == '[' && p->nb_attrs < 16) p->attrs[p->nb_attrs++] = empreinte_min(t, n);
+}
+
+static int passe(const struct Test *x, int nb, const struct Passant *p)   /* peut-il porter tout cela ? 1 dans le doute */
+{
+    int i;
+    for (; nb-- > 0; x++) {
+        if (x->genre == T_BALISE && x->nom != p->nom) return 0;
+        if (x->genre == T_ID && x->nom != p->id) return 0;
+        if (x->genre == T_RACINE && p->nom != empreinte("html", 4)) return 0;
+        if (x->genre == T_ATTR && x->op != '|' && p->nb_attrs < 16) {
+            for (i = 0; i < p->nb_attrs && p->attrs[i] != x->nom; i++) {}
+            if (i == p->nb_attrs) return 0;
+        }
+        if (x->genre != T_CLASSE || p->nb_classes == 24) continue;
+        for (i = 0; i < p->nb_classes && p->classes[i] != x->nom; i++) {}
+        if (i == p->nb_classes) return 0;
+    }
+    return 1;
+}
+
+static int nomme_test(const struct Test *x, int nb, int genre, unsigned nom)
+{
+    const struct Selecteur *s;
+    for (; nb-- > 0; x++) {
+        if (x->genre == genre && x->nom == nom) return 1;
+        for (s = x->genre == T_NON || x->genre == T_EST ? x->liste : 0; s; s = s->suivant) if (nomme_test(s->t, s->c[s->nb_c - 1].debut + s->c[s->nb_c - 1].nb, genre, nom)) return 1;
+    }
+    return 0;
+}
+
+int cascade_portent(const struct Cascade *c, const char *t, const struct Passant *e, int nb, unsigned char *qui)
+{
+    const int genre = t[0] == '[' ? T_ATTR : t[0] == '#' ? T_ID : T_CLASSE;
+    const struct Engage *g;
+    unsigned nom;
+    int n = 0, k, i, r = 0;
+    while (t[n + 1] && !(genre == T_ATTR && t[n + 1] == '=')) n++;
+    nom = genre == T_ATTR ? empreinte_min(t + 1, n) : empreinte(t + 1, n);
+    for (g = c->engages; g; g = g->suivant) {
+        const struct Compose *q = g->s->c + g->k;
+        if (!nomme_test(g->s->t + q->debut, q->nb, genre, nom) || !passe(g->s->t + q->debut, q->nb, e)) continue;
+        for (i = g->k; i > 0; i--) {                     /* ce que le sélecteur demande au-dessus de lui */
+            if (q[i - g->k].combi == '+' || q[i - g->k].combi == '~') continue;
+            for (k = 1; k < nb && !passe(g->s->t + g->s->c[i - 1].debut, g->s->c[i - 1].nb, e + k); k++) {}
+            if (k == nb) break;
+        }
+        if (i > 0) continue;
+        if (!g->x) qui[0] = 1, r = 1;
+        else if (g->op == '+' || g->op == '~') return -1;
+        else for (k = 1; k < nb; k++) if (passe(g->x, g->nb_x, e + k)) qui[k] = 1, r = 1;
+    }
+    return r;
+}
+
+int cascade_neuves(const struct Cascade *c, unsigned ordre, struct RegleNeuve *t, int places)
+{
+    const struct Entree *const *l[5];
+    int g, k, i, nb = 0;
+    const struct Entree *e;
+    l[0] = (const struct Entree *const *)c->par_id, l[1] = (const struct Entree *const *)c->par_classe;
+    l[2] = (const struct Entree *const *)c->par_balise, l[3] = (const struct Entree *const *)c->par_attribut;
+    l[4] = (const struct Entree *const *)&c->toutes;
+    for (g = 0; g < 5; g++)
+        for (k = 0; k < (g == 4 ? 1 : g == 3 ? CASCADE_ATTRIBUTS : CASCADE_ALVEOLES); k++)
+            for (e = l[g][k]; e && e->ordre > ordre; e = e->suivante) {   /* la dernière lue d'abord */
+                unsigned cle[4] = {0, 0, 0, 0};
+                cles_de(e->s, cle);
+                if (nb == places || (g == 4 && !e->s->nb_f)) return -1;
+                t[nb].cle = g == 4 ? CASCADE_TOUT : cle[g] * 4 + (unsigned)g;   /* « .a * » : tout ce que contient .a */
+                t[nb].nb = e->s->nb_f;
+                for (i = 0; i < e->s->nb_f; i++) t[nb].f[i] = (unsigned short)(e->s->filtres[i] & 1023);
+                nb++;
+            }
+    return nb;
+}
+
+static const struct RangRegles *rang_de(const struct RangRegles *p, int nb, unsigned ordre)
+{
+    int a = 0, b = nb;
+    while (b - a > 1) {
+        int q = (a + b) / 2;
+        if (p[q].de < ordre) a = q;
+        else b = q;
+    }
+    return p + a;
+}
+
+/* Une liste de choses numérotées de même (ordre) : renumérotée, triée ; la dernière d'abord (AVANT est >=), ou la première (<=). */
+#define RANGER_LISTE(genre, tete, lien, AVANT) \
+    do { \
+        struct genre *s_, *liste_ = 0, **r_; \
+        while ((s_ = (tete)) != 0) { \
+            const struct RangRegles *z_ = rang_de(p, nb, s_->ordre); \
+            (tete) = s_->lien; \
+            if (z_->vers == CASCADE_OTER) continue; \
+            s_->ordre += z_->vers - z_->de; \
+            for (r_ = &liste_; *r_ && (*r_)->ordre AVANT s_->ordre; r_ = &(*r_)->lien) {} \
+            s_->lien = *r_; \
+            *r_ = s_; \
+        } \
+        (tete) = liste_; \
+    } while (0)
+
+void cascade_ranger(struct Cascade *c, const struct RangRegles *p, int nb)
+{
+    struct Entree **l[5], **q, *e;
+    int g, k;
+    if (!nb) return;
+    l[0] = c->par_id, l[1] = c->par_classe, l[2] = c->par_balise, l[3] = c->par_attribut, l[4] = &c->toutes;
+    for (g = 0; g < 5; g++)
+        for (k = 0; k < (g == 4 ? 1 : g == 3 ? CASCADE_ATTRIBUTS : CASCADE_ALVEOLES); k++)
+            for (q = &l[g][k]; (e = *q) != 0;) {
+                const struct RangRegles *z = rang_de(p, nb, e->ordre);
+                if (z->vers == CASCADE_OTER) *q = e->suivante;
+                else e->ordre += z->vers - z->de, q = &e->suivante;
+            }
+    RANGER_LISTE(Animation, c->animations, suivant, >=);
+    for (k = 0; k < 64; k++) RANGER_LISTE(Declaree, c->declarees[k], suivante, >=);
+    for (k = 0; k < CASCADE_FACES; k++) {
+        struct FacesVues *v;
+        RANGER_LISTE(FacesVues, c->faces[k], suivantes, <=);
+        for (v = c->faces[k]; v && v->suivantes; v = v->suivantes) {}
+        c->dernieres_faces[k] = v;
+    }
+    c->derniere_face = 0;
+}
+
+int cascade_traits(const char *t, unsigned long n)
+{
+    unsigned long i;
+    int r = 0;
+    for (i = 0; i + 6 < n; i++)
+        if (t[i] == '@') r |= debute(t + i, (int)(n - i), "@font-face") ? 1 : debute(t + i, (int)(n - i), "@layer") ? 2 : 0;
+    return r;
 }
 
 /* Un @media, et la réponse retenue : une autre largeur ne demandera de relire les feuilles que si l'une d'elles change. */

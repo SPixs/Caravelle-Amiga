@@ -12,8 +12,11 @@
  * JPEG progressif (RC3) : chaque balayage (composante continue ou bande de fréquences, premier passage ou
  * raffinement d'un bit) complète les coefficients quantifiés de toute l'image, gardés en mémoire ; après le dernier,
  * les blocs passent par la même transformée et la même sortie qu'un JPEG de base. Un fichier tronqué rend ce que ses
- * balayages complets donnent, avec le code JPEG_ABIME. */
+ * balayages complets donnent, avec le code JPEG_ABIME. Aux échelles réduites, seules les fréquences que la transformée lit
+ * sont gardées, et pour chacune des 63 autres un bit, « déjà non nulle », que les raffinements demandent ; un balayage dont
+ * rien ne servira est sauté. Les pixels sont les mêmes, pour jusqu'à soixante-quatre fois moins de mémoire. */
 #include "jpeg.h"
+#include "reserve.h"
 
 #define COMPOSANTES 3
 
@@ -36,7 +39,9 @@ struct Composante {
     unsigned char *dessus;       /* dernière ligne de la rangée de MCU qui précède celle qu'on rend */
     /* Progressif : les coefficients quantifiés (ordre naturel) de blocs_l × blocs_h blocs, MCU entiers ; un balayage
        d'une seule composante ne parcourt que ses vrais_l × vrais_h blocs. */
-    short *coefs;
+    short **coefs;               /* une rangée de blocs chacun */
+    int pas;                     /* entiers par bloc : 64 ; réduit, cx × cy puis les 64 bits « non nul » ; 1, la composante continue seule */
+    signed char rang[64];        /* réduit : la place du k-ième coefficient (ordre du fichier), -1 s'il n'est pas gardé */
     int blocs_l, blocs_h, vrais_l, vrais_h;
 };
 
@@ -315,20 +320,28 @@ static int geometrie(struct Decodeur *d, int echelle)
         c->utile_h = (c->utile_h * c->cy + 7) / 8;
         c->blocs_l = d->mcus_x * c->h;
         c->blocs_h = d->mcus_y * c->v;
+        c->pas = c->cx * c->cy == 64 ? 64 : c->cx * c->cy == 1 ? 1 : c->cx * c->cy + 4;
+        for (int k = 0; k < 64; k++) {
+            int u = zigzag[k] & 7, v = zigzag[k] >> 3;
+            c->rang[k] = (signed char)(u < c->cx && v < c->cy ? v * c->cx + u : -1);
+        }
     }
     return JPEG_OK;
 }
 
 static unsigned long arrondi(unsigned long n) { return (n + 7) & ~7UL; }
 
-static unsigned long besoin(const struct Decodeur *d)
+static unsigned long besoin(const struct Decodeur *d, unsigned long *coefs)
 {
     unsigned long n = arrondi(sizeof(struct Decodeur)), ow = (unsigned long)(d->largeur + d->echelle - 1) / d->echelle;
     int i;
+    *coefs = 0;
     for (i = 0; i < d->nc; i++) {
         n += 2 * arrondi((unsigned long)d->c[i].largeur * d->c[i].v * d->c[i].cy) +
              arrondi((unsigned long)d->c[i].largeur) + arrondi(ow + 2);
-        if (d->progressif) n += arrondi((unsigned long)d->c[i].blocs_l * d->c[i].blocs_h * 64 * sizeof(short));
+        if (!d->progressif) continue;
+        n += arrondi(d->c[i].blocs_h * sizeof(short *));
+        *coefs += arrondi((unsigned long)d->c[i].blocs_l * d->c[i].pas * sizeof(short)) * d->c[i].blocs_h;
     }
     return n + arrondi(ow * 3);
 }
@@ -356,7 +369,8 @@ int jpeg_info(const unsigned char *octets, unsigned long n, int echelle, struct 
     info->largeur = d.largeur;
     info->hauteur = d.hauteur;
     info->composantes = d.nc;
-    info->travail = besoin(&d);
+    info->travail = besoin(&d, &info->coefs);
+    info->travail += info->coefs;
     return JPEG_OK;
 }
 
@@ -619,9 +633,84 @@ static int ac_raffiner(struct Decodeur *d, struct Composante *c, short *coef)
     return JPEG_OK;
 }
 
+/* Les deux mêmes, quand le bloc ne garde que ses basses fréquences : le fichier se lit pareil. */
+static int ac_premier_reduit(struct Decodeur *d, struct Composante *c, short *coef)
+{
+    unsigned short *vus = (unsigned short *)coef + c->pas - 4;
+    int k;
+    if (d->eobrun) {
+        d->eobrun--;
+        return JPEG_OK;
+    }
+    for (k = d->ss; k <= d->se;) {
+        int rs = symbole(d, &d->ac[c->ta]);
+        if (rs < 0) return JPEG_ABIME;
+        int r = rs >> 4, s = rs & 15;
+        if (!s) {
+            if (r < 15) {
+                d->eobrun = (1L << r) - 1;
+                if (r) d->eobrun += bits_bruts(d, r);
+                break;
+            }
+            k += 16;
+        } else {
+            k += r;
+            if (k > 63 || s > 10) return JPEG_ABIME;
+            r = recevoir(d, s);
+            if (c->rang[k] >= 0) coef[c->rang[k]] = coef_court((long)r * (1L << d->al));
+            vus[k >> 4] |= (unsigned short)(1U << (k & 15));
+            k++;
+        }
+    }
+    return JPEG_OK;
+}
+
+static int ac_raffiner_reduit(struct Decodeur *d, struct Composante *c, short *coef)
+{
+    unsigned short *vus = (unsigned short *)coef + c->pas - 4;
+    int bit = 1 << d->al, k = d->ss, r = 64, nouveau = 0;
+    if (d->eobrun) d->eobrun--;
+    else r = -1;
+    do {
+        if (r < 0) {
+            int rs = symbole(d, &d->ac[c->ta]), s = rs & 15;
+            if (rs < 0) return JPEG_ABIME;
+            r = rs >> 4;
+            nouveau = 0;
+            if (!s) {
+                if (r < 15) {
+                    d->eobrun = (1L << r) - 1;
+                    if (r) d->eobrun += bits_bruts(d, r);
+                    r = 64;
+                }
+            } else {
+                if (s != 1) return JPEG_ABIME;
+                nouveau = un_bit(d) ? bit : -bit;
+            }
+        }
+        while (k <= d->se) {
+            int rang = c->rang[k];
+            unsigned short b = (unsigned short)(1U << (k & 15)), *m = &vus[k++ >> 4];
+            if (*m & b) {
+                if (un_bit(d) && rang >= 0 && !(coef[rang] & bit)) coef[rang] = coef_court(coef[rang] > 0 ? (long)coef[rang] + bit : (long)coef[rang] - bit);
+            } else {
+                if (!r) {
+                    if (nouveau) *m |= b;
+                    if (rang >= 0) coef[rang] = (short)nouveau;
+                    break;
+                }
+                r--;
+            }
+        }
+        r = -1;
+    } while (k <= d->se);
+    return JPEG_OK;
+}
+
 static int bloc_progressif(struct Decodeur *d, struct Composante *c, short *coef)
 {
     if (d->ss == 0) return dc_progressif(d, c, coef);
+    if (c->pas != 64) return d->ah ? ac_raffiner_reduit(d, c, coef) : ac_premier_reduit(d, c, coef);
     return d->ah ? ac_raffiner(d, c, coef) : ac_premier(d, c, coef);
 }
 
@@ -650,11 +739,12 @@ static int balayage(struct Decodeur *d)
     if (d->ns == 1) {
         struct Composante *c = d->scan[0];
         int bx, by;
+        if (d->ss && c->pas == 1) return JPEG_OK;        /* rien n'en servira : entetes ira au marqueur suivant */
         for (by = 0; by < c->vrais_h; by++)
             for (bx = 0; bx < c->vrais_l; bx++) {
                 if (d->reprise && compte && compte % d->reprise == 0 && (r = reprendre(d)) != JPEG_OK) return r;
                 compte++;
-                if ((r = bloc_progressif(d, c, c->coefs + ((long)by * c->blocs_l + bx) * 64)) != JPEG_OK) return r;
+                if ((r = bloc_progressif(d, c, c->coefs[by] + (long)bx * c->pas)) != JPEG_OK) return r;
             }
         return JPEG_OK;
     }
@@ -668,8 +758,8 @@ static int balayage(struct Decodeur *d)
                 int bx, by;
                 for (by = 0; by < c->v; by++)
                     for (bx = 0; bx < c->h; bx++) {
-                        long b = (long)(my * c->v + by) * c->blocs_l + mx * c->h + bx;
-                        if ((r = bloc_progressif(d, c, c->coefs + b * 64)) != JPEG_OK) return r;
+                        short *b = c->coefs[my * c->v + by] + (long)(mx * c->h + bx) * c->pas;
+                        if ((r = bloc_progressif(d, c, b)) != JPEG_OK) return r;
                     }
             }
         }
@@ -799,13 +889,20 @@ static int rendre(struct Decodeur *d, int k, int suiv, int ow, int oh, JpegLigne
 int jpeg_decoder(const unsigned char *octets, unsigned long n, int echelle, void *travail, unsigned long taille,
                  JpegLigne ligne, void *ctx)
 {
+    return jpeg_decoder_reserve(octets, n, echelle, travail, taille, ligne, ctx, 0);
+}
+
+int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echelle, void *travail, unsigned long taille,
+                         JpegLigne ligne, void *ctx, struct Reserve *reserve)
+{
+    unsigned long coefs;
     int r, i, mx, my;
     if (echelle != 1 && echelle != 2 && echelle != 4 && echelle != 8) return JPEG_NON_PRIS;
     if (!travail || taille < sizeof(struct Decodeur)) return JPEG_TRAVAIL;
     struct Decodeur *d = (struct Decodeur *)travail;
     ouvrir(d, octets, n);
     if ((r = entetes(d, 1)) != JPEG_OK || (r = geometrie(d, echelle)) != JPEG_OK) return r;
-    if (besoin(d) > taille) return JPEG_TRAVAIL;
+    if (besoin(d, &coefs) + (reserve ? 0 : coefs) > taille) return JPEG_TRAVAIL;
     int ow = (d->largeur + echelle - 1) / echelle, oh = (d->hauteur + echelle - 1) / echelle;
     unsigned char *place = (unsigned char *)travail + arrondi(sizeof(struct Decodeur));
     for (i = 0; i < d->nc; i++) {
@@ -824,10 +921,19 @@ int jpeg_decoder(const unsigned char *octets, unsigned long n, int echelle, void
     if (d->progressif) {
         for (i = 0; i < d->nc; i++) {
             struct Composante *c = &d->c[i];
-            unsigned long t = (unsigned long)c->blocs_l * c->blocs_h * 64, k;
-            c->coefs = (short *)place;
-            for (k = 0; k < t; k++) c->coefs[k] = 0;
-            place += arrondi(t * sizeof(short));
+            c->coefs = (short **)(void *)place;
+            place += arrondi(c->blocs_h * sizeof(short *));
+        }
+        for (i = 0; i < d->nc; i++) {
+            struct Composante *c = &d->c[i];
+            unsigned long t = (unsigned long)c->blocs_l * c->pas, k;
+            for (my = 0; my < c->blocs_h; my++) {
+                short *q = reserve ? (short *)reserve_grand(reserve, arrondi(t * sizeof(short))) : (short *)(void *)place;
+                if (!q) return JPEG_TRAVAIL;
+                if (!reserve) place += arrondi(t * sizeof(short));
+                for (k = 0; k < t; k++) q[k] = 0;
+                c->coefs[my] = q;
+            }
         }
         etat = balayages(d);
     }
@@ -850,9 +956,10 @@ int jpeg_decoder(const unsigned char *octets, unsigned long n, int echelle, void
                     int bx, by, k;
                     for (by = 0; by < c->v; by++)
                         for (bx = 0; bx < c->h; bx++) {
-                            const short *cf = c->coefs + ((long)(my * c->v + by) * c->blocs_l + mx * c->h + bx) * 64;
-                            int coef[64];
-                            for (k = 0; k < 64; k++) coef[k] = borne_coef((long)cf[k] * q[k]);
+                            const short *cf = c->coefs[my * c->v + by] + (long)(mx * c->h + bx) * c->pas;
+                            int coef[64], v;
+                            if (c->pas == 64) for (k = 0; k < 64; k++) coef[k] = borne_coef((long)cf[k] * q[k]);
+                            else for (v = 0; v < c->cy; v++) for (k = 0; k < c->cx; k++) coef[8 * v + k] = borne_coef((long)*cf++ * q[8 * v + k]);
                             transformer(c, coef,
                                         c->tampon[b] + (long)by * c->cy * c->largeur + (mx * c->h + bx) * c->cx);
                         }
