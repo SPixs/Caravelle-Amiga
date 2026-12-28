@@ -8,7 +8,7 @@ machine with a graphics card, it also runs their JavaScript.
 **Do you have another old machine?** The core of Caravelle is portable C that depends on nothing: see [Porting Caravelle to another machine](docs/PORTER.md) (in French), with a complete
 example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
 
-![Aminet in Caravelle, on a 16-colour Workbench](docs/images/aminet-workbench.png)
+![OpenStreetMap in Caravelle, on a Workbench with a graphics card](docs/images/openstreetmap.png)
 
 ## What it does
 
@@ -21,6 +21,7 @@ example, [`outils/porter.c`](outils/porter.c), and notes for the 68k Macintosh.
 - **JavaScript**, on a fast machine with a graphics card: menus, tabs, carousels, content loaded later.
 - **Caches** in memory and on disk: a page seen before opens faster.
 - **Search**: words typed in the address bar go to DuckDuckGo.
+- **Pages on a disk**, without any network: HTML with its styles and pictures, texts, the contents of a drawer (Ctrl-O, or `Work:Docs/page.html`).
 - **Bounded memory**: a page that is too large is cut, and says so. It does not take the machine down.
 - English and French.
 
@@ -30,13 +31,17 @@ What it does not do: video; sending files; sites that ask you to prove you are n
 
 1. **The tree engine** runs on the screens of a graphics card (Picasso96 or CyberGraphX) with 16 bits or more: PiStorm, THEA1200, RTG cards. It follows Chrome, to the pixel on
    most pages. It needs about 7 MiB of free Fast RAM at 1280 × 720, and a fast processor. With 16 MiB free it also runs scripts; 64 MiB in all are enough for almost every
-   site we tried, 128 for the heaviest.
+   site we tried, and with 128 the heaviest are faster.
 2. **The streaming engine** runs everywhere else: AGA or ECS screens, 256 colours or fewer, little memory. It shows the page while it arrives, and it simplifies: three text
    sizes, margins rounded to whole lines.
 
-You can also see the first one at work on a PC. This is Wikipedia's French page about the Amiga, computed by the code in this repository:
+The first one, on a 1024 × 720 Workbench with a graphics card:
 
-![Wikipedia's Amiga page by the tree engine](docs/images/wikipedia-moteur.png)
+![Wikipedia's Amiga page by the tree engine](docs/images/wikipedia.png)
+
+The second one, on a 16-colour Workbench without a graphics card:
+
+![Aminet by the streaming engine](docs/images/aminet-workbench.png)
 
 ## Try it on an Amiga
 
@@ -73,7 +78,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle st
 ```
 
 `make paquet` then puts Caravelle, `Caravelle.js` (the program that runs the scripts), their fonts, catalogue and icon in `build/paquet/Caravelle/`. `rivagehttp.library` is not built here: it comes with the release archive, and
-its interface is in [kit/rivagehttp.h](kit/rivagehttp.h). The code that makes its HTTPS connections fast is in [https/](https/LISEZMOI.md) (in French), with an example for other machines.
+its interface is in [kit/rivagehttp.h](kit/rivagehttp.h). The code that makes its HTTPS connections fast (key exchange, signatures, AES) is in [https/](https/LISEZMOI.md) (in French), with an example for other machines.
 
 The code is described in [docs/CODE.md](docs/CODE.md), in French, like the names and comments. Issues and pull requests in English are welcome.
 
@@ -89,5 +94,6 @@ Caravelle is free software under the **GNU GPL version 3** ([LICENSE](LICENSE)),
 distribute it together with `rivagehttp.library`, whose source code is only published in part, in `https/`. Third-party material keeps its own licence:
 [LICENCES-TIERCES.md](LICENCES-TIERCES.md).
 
-The screenshots show pages from Wikipedia (text under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)) and Aminet. Amiga is a trademark of its owner; this
-project is not affiliated with them.
+The screenshots show pages from OpenStreetMap (map © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)), Wikipedia (text under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), photograph by Bill Bertram under CC BY-SA 2.5) and Aminet. Amiga is a trademark of its owner; this project is not
+affiliated with them.

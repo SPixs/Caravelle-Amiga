@@ -135,7 +135,7 @@ def main():
             more.write_bytes(b"".join(rsa_vectors(max(400, len(out)), random.Random())))
             subprocess.run(["cc", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-DSIGMEMO_HOST", "-I",
                             str(o.bearssl / "inc"), "-o", str(memo), str(HERE / "test_sigmemo.c"), str(HERE / "sigmemo.c"),
-                            str(HERE / "ecfast.c"), str(o.bearssl / "build" / "libbearssl.a")], check=True)
+                            str(HERE / "ecfast.c"), str(HERE / "fastrsa.c"), str(o.bearssl / "build" / "libbearssl.a")], check=True)
             sys.exit(code or subprocess.run([str(memo), str(o.vectors), str(more)]).returncode)
 
 

@@ -1,7 +1,7 @@
 # Porter Caravelle sur une autre machine
 
 Vous voulez un navigateur pour un vieux Macintosh, un Atari, une console, autre chose ? Prenez `core/`. Il fait le plus long : lire le HTML et le CSS, placer le texte, décoder les
-images, dessiner les lettres. Il ne connaît aucune machine : ses 48 fichiers C n'incluent que `<stddef.h>`, et n'appellent aucune fonction de la bibliothèque C ni du système.
+images, dessiner les lettres. Il ne connaît aucune machine : ses 53 fichiers C n'appellent rien du système, et de la bibliothèque C seulement `memcpy`, `memmove` et `memset`.
 
 Cette page dit ce qu'il vous reste à écrire, et dans quel ordre.
 
@@ -88,8 +88,8 @@ build/hote/https https://aminet.net/ > page.html && build/hote/porter page.html
 Sur un processeur de 25 à 30 MHz, tout se joue à l'ouverture de la connexion. Avec BearSSL seul, elle peut demander plus d'une minute de calcul, et beaucoup de serveurs raccrochent bien
 avant. L'exemple fait ce qu'il faut pour l'éviter :
 
-- proposer d'abord les courbes X25519 et P-256 seulement : un échange P-384 coûte près de vingt fois plus, et certains serveurs le choisissent si on le leur offre ;
-- vérifier les signatures avec `ecfast.c`, et retenir avec `sigmemo.c` celles des certificats déjà vues ;
+- proposer d'abord les courbes X25519 et P-256 seulement : un échange P-384 coûte près de vingt fois plus, et certains serveurs le choisissent si on le leur offre. `https/x25519_d_abord.py` corrige BearSSL, qui met P-256 devant ;
+- faire l'échange X25519 avec `fast25519.c`, vérifier les signatures avec `ecfast.c` et `fastrsa.c`, et retenir avec `sigmemo.c` celles des certificats déjà vues ;
 - reprendre la session quand on revient sur un serveur : il ne reste presque rien à calculer. Garder aussi la connexion ouverte entre deux demandes.
 
 Deux choses ne se négligent pas : une horloge juste, sans quoi tous les certificats semblent périmés, et 32 octets vraiment imprévisibles pour le générateur.

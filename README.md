@@ -8,7 +8,7 @@ images. Sur une machine rapide à carte graphique, il exécute aussi leur JavaSc
 **Vous avez une autre vieille machine ?** Le cœur de Caravelle est du C portable qui ne dépend de rien : voir [Porter Caravelle sur une autre machine](docs/PORTER.md), avec un exemple
 complet et le cas du Macintosh 68k.
 
-![Aminet dans Caravelle, sur un Workbench de 16 couleurs](docs/images/aminet-workbench.png)
+![OpenStreetMap dans Caravelle, sur un Workbench à carte graphique](docs/images/openstreetmap.png)
 
 ## Ce qu'il fait
 
@@ -34,13 +34,17 @@ Caravelle a deux façons de mettre une page en forme :
 
 1. **Le moteur en arbre** sert sur les écrans d'une carte graphique (Picasso96 ou CyberGraphX) en 16 bits ou plus : PiStorm, THEA1200, carte RTG. Il suit Chrome, au pixel
    près sur la plupart des pages. Il lui faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et un processeur rapide. Avec 16 Mio libres, il exécute aussi les scripts ;
-   64 Mio en tout suffisent à presque tous les sites essayés, 128 aux plus lourds.
+   64 Mio en tout suffisent à presque tous les sites essayés, et avec 128 les plus lourds vont plus vite.
 2. **Le moteur en flux** sert partout ailleurs : écrans AGA ou ECS, 256 couleurs ou moins, peu de mémoire. Il affiche la page pendant qu'elle arrive, et il simplifie : trois
    tailles de texte, des marges arrondies à la ligne.
 
-Vous pouvez aussi voir le premier à l'œuvre sur un PC. Voici la page « Amiga » de Wikipédia, calculée par le code de ce dépôt :
+Le premier, sur un Workbench de 1024 × 720 à carte graphique :
 
-![La page Amiga de Wikipédia par le moteur en arbre](docs/images/wikipedia-moteur.png)
+![La page Amiga de Wikipédia par le moteur en arbre](docs/images/wikipedia.png)
+
+Le second, sur un Workbench de 16 couleurs, sans carte graphique :
+
+![Aminet par le moteur en flux](docs/images/aminet-workbench.png)
 
 ## L'essayer sur un Amiga
 
@@ -79,7 +83,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle st
 `make paquet` range ensuite Caravelle, `Caravelle.js` (le programme des scripts), leurs polices, son catalogue et son icône dans `build/paquet/Caravelle/`.
 
 `rivagehttp.library` n'est pas compilée ici : elle est fournie dans l'archive, et son interface est décrite dans [kit/rivagehttp.h](kit/rivagehttp.h).
-Le code qui rend ses connexions HTTPS rapides est dans [https/](https/LISEZMOI.md), avec un exemple pour d'autres machines.
+Le code qui rend ses connexions HTTPS rapides (échange de clés, signatures, AES) est dans [https/](https/LISEZMOI.md), avec un exemple pour d'autres machines.
 
 ## Le code
 
@@ -107,5 +111,6 @@ Caravelle est un logiciel libre, sous **licence GNU GPL version 3** ([LICENSE](L
 pouvez l'employer et le distribuer avec `rivagehttp.library`, dont le code source n'est publié qu'en partie, dans `https/`. Les éléments venus d'ailleurs ont leur
 propre licence : [LICENCES-TIERCES.md](LICENCES-TIERCES.md).
 
-Les captures montrent des pages de Wikipédia (textes sous [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.fr)) et d'Aminet. Amiga est une marque de son
-propriétaire ; ce projet n'a pas de lien avec lui.
+Les captures montrent des pages d'OpenStreetMap (carte © les [contributeurs d'OpenStreetMap](https://www.openstreetmap.org/copyright)), de Wikipédia (textes sous
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.fr), photo de Bill Bertram sous CC BY-SA 2.5) et d'Aminet. Amiga est une marque de son propriétaire ; ce projet
+n'a pas de lien avec lui.

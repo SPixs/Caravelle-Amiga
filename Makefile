@@ -79,10 +79,16 @@ $(BEARSSL)/build/libbearssl.a:
 	$(MAKE) -C "$(BEARSSL)" lib
 https: $(BEARSSL)/build/libbearssl.a
 	mkdir -p $(OUT)/hote
-	$(CC_HOTE) -std=c99 -O2 -g -Wall -Wextra -DSIGMEMO_HOST -Icore -Ihttps -I"$(BEARSSL)/inc" -o $(OUT)/hote/https https/https.c https/ecfast.c https/sigmemo.c core/url.c $<
+	$(CC_HOTE) -std=c99 -O2 -g -Wall -Wextra -DSIGMEMO_HOST -Icore -Ihttps -I"$(BEARSSL)/inc" $(if $(GCMFAST),-DGCMFAST) \
+	    -o $(OUT)/hote/https https/https.c https/ecfast.c https/fast25519.c https/fastrsa.c https/gcmfast.c https/sigmemo.c core/url.c $<
 test-https: $(BEARSSL)/build/libbearssl.a
 	mkdir -p $(OUT)/hote
 	"$(PYTHON)" https/test_ecfast.py $(OUT)/hote/vecteurs --per 20 --bearssl "$(BEARSSL)"
+	"$(PYTHON)" https/test_fastrsa.py $(OUT)/hote/vecteurs-rsa --bearssl "$(BEARSSL)"
+	$(CC_HOTE) -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ihttps -I"$(BEARSSL)/inc" -o $(OUT)/hote/test_fast25519 https/test_fast25519.c https/fast25519.c https/ecfast.c $<
+	$(OUT)/hote/test_fast25519
+	$(CC_HOTE) -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ihttps -I"$(BEARSSL)/inc" -o $(OUT)/hote/test_gcmfast https/test_gcmfast.c https/gcmfast.c $<
+	$(OUT)/hote/test_gcmfast
 
 # --- Pour l'Amiga : 68020 sans coprocesseur, AmigaOS 3.0 ---
 CFLAGS := -m68020 -mnobitfield -noixemul -std=gnu99 -Os -Wall -Wno-pointer-sign -finput-charset=UTF-8 -fexec-charset=ISO-8859-1 $(PLUS)

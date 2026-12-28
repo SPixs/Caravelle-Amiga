@@ -4,11 +4,11 @@ Caravelle est un navigateur web pour l'Amiga. Il ouvre des pages en HTTP et en H
 
 ## Ce qu'il faut
 
-- Un processeur 68020 ou mieux ; pas besoin de coprocesseur.
+- Un processeur 68020 ou mieux ; pas besoin de coprocesseur. Un 68882 n'accélère rien : Caravelle calcule presque tout en nombres entiers.
 - AmigaOS 3.0 ou plus récent.
 - 4 Mio de mémoire Fast. Une page peut prendre jusqu'à 1 Mio, ses feuilles de styles et ses images 768 Kio chacune.
 - Une pile TCP/IP qui fournit `bsdsocket.library` version 4 : Roadshow, AmiTCP, Miami…
-- `rivagehttp.library` : rien à installer. Caravelle apporte la version 2.6 dans son tiroir `Libs`, et s'en sert si celle du système manque ou est plus ancienne.
+- `rivagehttp.library` : rien à installer. Caravelle apporte la version 2.7 dans son tiroir `Libs`, et s'en sert si celle du système manque ou est plus ancienne.
   Sans ce tiroir, une version 2 plus ancienne suffit pour lire, mais pas pour se connecter à un compte ni envoyer un message.
 - **Une horloge à l'heure.** HTTPS vérifie des dates : si l'Amiga se croit en 1978, tous les sites sécurisés sont refusés.
 

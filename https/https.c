@@ -2,8 +2,9 @@
  *
  *   https ADRESSE [AUTORITES] > page.html          AUTORITES : ressources/Caravelle.ancres par défaut
  *
- * Tout ce qui rend l'ouverture supportable sur un 68020 ou un 68030 est dans ouvrir() : des courbes légères d'abord, la vérification rapide des signatures
- * (ecfast.c), la mémoire de celles déjà vérifiées (sigmemo.c). Les fonctions de la partie « À remplacer » changent d'une machine à l'autre.
+ * Tout ce qui rend l'ouverture supportable sur un 68020 ou un 68030 est dans essayer() et ouvrir() : des courbes légères d'abord, l'échange de clés et la
+ * vérification rapides (fast25519.c, ecfast.c, fastrsa.c), la mémoire des signatures déjà vérifiées (sigmemo.c), et AES avec des tables si GCMFAST est défini
+ * (gcmfast.c, pour un 68020 seulement). Les fonctions de la partie « À remplacer » changent d'une machine à l'autre.
  * La reprise de session, qui évite presque tout le calcul à la deuxième connexion, est montrée par reprendre et garder. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -11,6 +12,11 @@
 #include <string.h>
 #include "bearssl.h"
 #include "ecfast.h"
+#include "fast25519.h"
+#include "fastrsa.h"
+#ifdef GCMFAST
+#include "gcmfast.h"
+#endif
 #include "sigmemo.h"
 #include "url.h"
 
@@ -125,6 +131,15 @@ static uint32_t echange(const br_ec_impl *ec, const void *h, size_t n, const br_
     return ecfast_vrfy_asn1(br_ec_get_default(), h, n, cle, s, m);
 }
 
+#ifdef GCMFAST
+/* Les multiples d'une clé de GHASH prennent 4 Kio : ceux de la dernière sont gardés. Avec plusieurs connexions à la fois, donnez à chacune les siens. */
+static void ghash(void *y, const void *h, const void *o, size_t n)
+{
+    static struct GcmfastKey cle;
+    gcmfast_ghash(&cle, y, h, o, n);
+}
+#endif
+
 /* Rend 0, ou une erreur de BearSSL (-1 : pas de connexion). tout : 0 au premier essai. garde : une session précédente du même serveur, ou NULL. */
 static int essayer(struct Https *t, const char *hote, int port, int tout, const br_ssl_session_parameters *garde)
 {
@@ -140,11 +155,16 @@ static int essayer(struct Https *t, const char *hote, int port, int tout, const 
     br_x509_minimal_set_ecdsa(&t->certificats, br_ec_get_default(), sigmemo_ecdsa);    /* 35 s par signature P-384 avec BearSSL seul, 2 s ainsi, à 28 MHz */
     br_x509_minimal_set_rsa(&t->certificats, sigmemo_rsa);
     br_ssl_engine_set_ecdsa(moteur, echange);
-    if (!tout) {                                         /* un échange P-384 prend 35 s à 28 MHz ; X25519, 2 s */
-        t->courbes = *br_ec_get_default();
-        t->courbes.supported_curves &= (uint32_t)1 << BR_EC_secp256r1 | (uint32_t)1 << BR_EC_curve25519;
-        br_ssl_engine_set_ec(moteur, &t->courbes);
-    }
+    br_ssl_engine_set_rsavrfy(moteur, fastrsa_vrfy);     /* un serveur à clé RSA de 2 048 bits : 0,4 s au lieu de 2,2 */
+#ifdef GCMFAST
+    br_ssl_engine_set_aes_ctr(moteur, &gcmfast_ctr_vtable);
+    br_ssl_engine_set_ghash(moteur, ghash);
+#endif
+    t->courbes = *br_ec_get_default();
+    t->courbes.mul = fast25519_mul;                      /* X25519 : 0,64 s l'échange au lieu de 1,8 ; les autres courbes vont à BearSSL */
+    t->courbes.mulgen = fast25519_mulgen;
+    if (!tout) t->courbes.supported_curves &= (uint32_t)1 << BR_EC_secp256r1 | (uint32_t)1 << BR_EC_curve25519;   /* un échange P-384 prend 35 s à 28 MHz */
+    br_ssl_engine_set_ec(moteur, &t->courbes);
     br_x509_minimal_set_time(&t->certificats, (uint32_t)(heure / 86400 + 719528), (uint32_t)(heure % 86400));
     br_ssl_engine_set_versions(moteur, BR_TLS12, BR_TLS12);
     br_ssl_engine_set_suites(moteur, chiffres, tout ? 6 : 4);

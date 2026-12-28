@@ -7,6 +7,7 @@
 #include <string.h>
 #include "bearssl.h"
 #include "ecfast.h"
+#include "fastrsa.h"
 #include "sigmemo.h"
 #ifdef SIGMEMO_HOST
 #define Forbid() ((void)0)
@@ -83,7 +84,7 @@ uint32_t sigmemo_rsa(const unsigned char *x, size_t xlen, const unsigned char *h
     add(&c, x, xlen);
     br_sha256_out(&c, key);
     if (kept && find(key, hash_out, hash_len)) return 1;
-    if (br_rsa_pkcs1_vrfy_get_default()(x, xlen, hash_oid, hash_len, pk, hash_out) != 1) return 0;
+    if (fastrsa_vrfy(x, xlen, hash_oid, hash_len, pk, hash_out) != 1) return 0;
     if (kept) keep(key, hash_out, hash_len);
     return 1;
 }

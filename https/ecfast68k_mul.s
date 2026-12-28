@@ -4,8 +4,8 @@
 | void ecfast_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, int nw);   r (2 nw words) = a b
 | void ecfast_sqr(uint32_t *r, const uint32_t *a, int nw);                      r (2 nw words) = a^2
 | Product scanning (Comba) with a 96-bit accumulator in D5/D6/D7, whose roles rotate from one column to the next
-| (no moves): MULU.L 32x32->64 then ADD/ADDX/ADDX, one memory access per operand. nw = 8 and 12 are fully
-| unrolled; other sizes use a loop (mul), and the square then calls mul(r, a, a, nw). Square: each cross product
+| (no moves): MULU.L 32x32->64 then ADD/ADDX/ADDX. nw = 8 and 12 are fully unrolled, the product as three products of
+| half the size (Karatsuba); other sizes use a loop (mul), and the square then calls mul(r, a, a, nw). Square: each cross product
 | once, added twice, then a[k/2]^2 on even columns. Arguments on the stack; D2-D7 and A2-A6 preserved.
     .text
     .even
@@ -22,1126 +22,1416 @@ _ecfast_mul:
     beq.w .Lmul12
     bra.w .Lmulg
 .Lmul8:
-    movem.l %d2-%d7/%a2,-(%sp)
-    movem.l 32(%sp),%a0-%a2
+    movem.l %d2-%d7/%a2-%a6,-(%sp)
+    lea -64(%sp),%sp
     moveq #0,%d3
-    move.l (%a1),%d5
+    movem.l 112(%sp),%a0-%a2
+    movem.l (%a1),%a3/%a4/%a5/%a6
+    move.l %a3,%d5
     mulu.l (%a2),%d6:%d5
     moveq #0,%d7
-    move.l %d5,0(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
+    move.l %a3,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 4(%a1),%d0
+    move.l %a4,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,4(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
+    move.l %a3,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 4(%a1),%d0
+    move.l %a4,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 8(%a1),%d0
+    move.l %a5,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,8(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 0(%a1),%d0
+    move.l %a3,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 4(%a1),%d0
+    move.l %a4,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 8(%a1),%d0
+    move.l %a5,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 12(%a1),%d0
+    move.l %a6,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,12(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 4(%a1),%d0
+    move.l %a4,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 8(%a1),%d0
+    move.l %a5,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 12(%a1),%d0
+    move.l %a6,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 16(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l %d6,16(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 4(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 8(%a1),%d0
+    move.l %a5,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 12(%a1),%d0
+    move.l %a6,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 16(%a1),%d0
-    mulu.l 4(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 20(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l %d7,20(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 0(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 4(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 8(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 12(%a1),%d0
+    move.l %a6,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 16(%a1),%d0
-    mulu.l 8(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 20(%a1),%d0
-    mulu.l 4(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l %d5,24(%a0)
+    move.l %d5,(%a0)+
+    move.l %d6,(%a0)+
+    movem.l 116(%sp),%a1-%a2
+    lea 16(%a1),%a1
+    lea 16(%a2),%a2
+    movem.l (%a1),%a3/%a4/%a5/%a6
+    move.l %a3,%d5
+    mulu.l (%a2),%d6:%d5
+    moveq #0,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 4(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 8(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 12(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 16(%a1),%d0
-    mulu.l 12(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 20(%a1),%d0
-    mulu.l 8(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 24(%a1),%d0
+    move.l %a3,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 28(%a1),%d0
+    move.l %a4,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,28(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 4(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 8(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 12(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 16(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 20(%a1),%d0
-    mulu.l 12(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 24(%a1),%d0
+    move.l %a3,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 28(%a1),%d0
+    move.l %a4,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,32(%a0)
+    move.l %a5,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 8(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 12(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 16(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 20(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 24(%a1),%d0
+    move.l %a3,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 28(%a1),%d0
+    move.l %a4,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,36(%a0)
+    move.l %a5,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a6,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 12(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 16(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 20(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 24(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 28(%a1),%d0
+    move.l %a4,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,40(%a0)
+    move.l %a5,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a6,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 16(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
+    move.l %a5,%d0
+    mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 20(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
+    move.l %a6,%d0
+    mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 24(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 28(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l %d7,44(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 20(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
+    move.l %a6,%d0
+    mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 28(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l %d5,48(%a0)
+    move.l %d5,(%a0)+
+    move.l %d6,(%a0)+
+    lea 32(%sp),%a0
+    move.l 116(%sp),%a1
+    lea 16(%a1),%a2
+    move.l (%a1)+,%d0
+    sub.l (%a2)+,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    subx.l %d1,%d1
+    lea -16(%a0),%a0
+    move.l %d1,%d2
+    add.l %d2,%d2
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l %d1,%d4
+    move.l 120(%sp),%a1
+    lea 16(%a1),%a2
+    exg %a1,%a2
+    move.l (%a1)+,%d0
+    sub.l (%a2)+,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    subx.l %d1,%d1
+    lea -16(%a0),%a0
+    move.l %d1,%d2
+    add.l %d2,%d2
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    eor.l %d1,%d4
+    move.l %sp,%a0
+    lea 32(%sp),%a1
+    lea 48(%sp),%a2
+    movem.l (%a1),%a3/%a4/%a5/%a6
+    move.l %a3,%d5
+    mulu.l (%a2),%d6:%d5
+    moveq #0,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 24(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
+    move.l %a3,%d0
+    mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 28(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
+    move.l %a4,%d0
+    mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,52(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 28(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
+    move.l %a3,%d0
+    mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
-    move.l %d7,56(%a0)
-    move.l %d5,60(%a0)
-    movem.l (%sp)+,%d2-%d7/%a2
+    addx.l %d3,%d6
+    move.l %a4,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a5,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
+    moveq #0,%d7
+    move.l %a3,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a4,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a5,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a6,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
+    moveq #0,%d5
+    move.l %a4,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a5,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a6,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
+    moveq #0,%d6
+    move.l %a5,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a6,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
+    moveq #0,%d7
+    move.l %a6,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    move.l %d5,(%a0)+
+    move.l %d6,(%a0)+
+    move.l 112(%sp),%a0
+    lea 16(%a0),%a1
+    lea 32(%a0),%a2
+    lea 48(%a0),%a3
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    add.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    subx.l %d5,%d5
+    neg.l %d5
+    move.l %d5,%d6
+    lea -16(%a1),%a1
+    lea -16(%a2),%a2
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    add.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    addx.l %d3,%d5
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    add.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    addx.l %d3,%d6
+    lea -16(%a1),%a1
+    lea -16(%a2),%a2
+    lea -16(%a3),%a3
+    move.l %sp,%a0
+    move.l %d4,%d0
+    add.l %d0,%d0
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    addx.l %d4,%d6
+    add.l %d5,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    addx.l %d3,%d6
+    add.l %d6,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    lea 64(%sp),%sp
+    movem.l (%sp)+,%d2-%d7/%a2-%a6
     rts
 .Lmul12:
-    movem.l %d2-%d7/%a2,-(%sp)
-    movem.l 32(%sp),%a0-%a2
+    movem.l %d2-%d7/%a2-%a6,-(%sp)
+    lea -96(%sp),%sp
     moveq #0,%d3
-    move.l (%a1),%d5
+    movem.l 144(%sp),%a0-%a2
+    movem.l (%a1),%d2/%a1/%a3/%a4/%a5/%a6
+    move.l %d2,%d5
     mulu.l (%a2),%d6:%d5
     moveq #0,%d7
-    move.l %d5,0(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
+    move.l %d2,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,4(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
+    move.l %d2,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,8(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 0(%a1),%d0
+    move.l %d2,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,12(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
+    move.l %d2,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,16(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
+    move.l %d2,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,20(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 0(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 4(%a1),%d0
+    move.l %a1,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l %d5,24(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 4(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 8(%a1),%d0
+    move.l %a3,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 24(%a1),%d0
-    mulu.l 4(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 28(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l %d6,28(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 4(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 8(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 12(%a1),%d0
+    move.l %a4,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 24(%a1),%d0
-    mulu.l 8(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 28(%a1),%d0
-    mulu.l 4(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 32(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l %d7,32(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 0(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 4(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 8(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 12(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 16(%a1),%d0
+    move.l %a5,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 12(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 28(%a1),%d0
-    mulu.l 8(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 32(%a1),%d0
-    mulu.l 4(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 36(%a1),%d0
-    mulu.l 0(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l %d5,36(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 0(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 4(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 8(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 12(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 16(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 20(%a1),%d0
+    move.l %a6,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 24(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 28(%a1),%d0
-    mulu.l 12(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 32(%a1),%d0
-    mulu.l 8(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 36(%a1),%d0
+    move.l %d6,(%a0)+
+    move.l %d7,(%a0)+
+    movem.l 148(%sp),%a1-%a2
+    lea 24(%a1),%a1
+    lea 24(%a2),%a2
+    movem.l (%a1),%d2/%a1/%a3/%a4/%a5/%a6
+    move.l %d2,%d5
+    mulu.l (%a2),%d6:%d5
+    moveq #0,%d7
+    move.l %d5,(%a0)+
+    moveq #0,%d5
+    move.l %d2,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,40(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 0(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 4(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 8(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 12(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 16(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 20(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 24(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 28(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 32(%a1),%d0
-    mulu.l 12(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 36(%a1),%d0
+    move.l %d2,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,44(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 4(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 8(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 12(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 16(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 20(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 28(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 32(%a1),%d0
-    mulu.l 16(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 36(%a1),%d0
+    move.l %d2,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,48(%a0)
+    move.l %a4,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 8(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 12(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 16(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 20(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 24(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 28(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 32(%a1),%d0
-    mulu.l 20(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 36(%a1),%d0
+    move.l %d2,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,52(%a0)
+    move.l %a4,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a5,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 12(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 16(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 20(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 24(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 28(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 32(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 36(%a1),%d0
+    move.l %d2,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,56(%a0)
+    move.l %a4,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a5,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a6,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 16(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 20(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 24(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 28(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 32(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 36(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 40(%a1),%d0
+    move.l %a1,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,60(%a0)
+    move.l %a4,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a5,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a6,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 20(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 24(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 28(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 32(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 36(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 40(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 44(%a1),%d0
+    move.l %a3,%d0
     mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l %d6,64(%a0)
+    move.l %a4,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a5,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a6,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 24(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %a4,%d0
+    mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 28(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
+    move.l %a5,%d0
+    mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 32(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
+    move.l %a6,%d0
+    mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 36(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 40(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l 44(%a1),%d0
-    mulu.l 24(%a2),%d1:%d0
-    add.l %d0,%d7
-    addx.l %d1,%d5
-    addx.l %d3,%d6
-    move.l %d7,68(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 28(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %a5,%d0
+    mulu.l 20(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 32(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
+    move.l %a6,%d0
+    mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 36(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 40(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l 44(%a1),%d0
-    mulu.l 28(%a2),%d1:%d0
-    add.l %d0,%d5
-    addx.l %d1,%d6
-    addx.l %d3,%d7
-    move.l %d5,72(%a0)
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 32(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %a6,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    move.l %d6,(%a0)+
+    move.l %d7,(%a0)+
+    lea 48(%sp),%a0
+    move.l 148(%sp),%a1
+    lea 24(%a1),%a2
+    move.l (%a1)+,%d0
+    sub.l (%a2)+,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    subx.l %d1,%d1
+    lea -24(%a0),%a0
+    move.l %d1,%d2
+    add.l %d2,%d2
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l %d1,%d4
+    move.l 152(%sp),%a1
+    lea 24(%a1),%a2
+    exg %a1,%a2
+    move.l (%a1)+,%d0
+    sub.l (%a2)+,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    move.l (%a1)+,%d0
+    move.l (%a2)+,%d1
+    subx.l %d1,%d0
+    move.l %d0,(%a0)+
+    subx.l %d1,%d1
+    lea -24(%a0),%a0
+    move.l %d1,%d2
+    add.l %d2,%d2
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    move.l (%a0),%d0
+    eor.l %d1,%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a0)+
+    eor.l %d1,%d4
+    move.l %sp,%a0
+    lea 48(%sp),%a1
+    lea 72(%sp),%a2
+    movem.l (%a1),%d2/%a1/%a3/%a4/%a5/%a6
+    move.l %d2,%d5
+    mulu.l (%a2),%d6:%d5
+    moveq #0,%d7
+    move.l %d5,(%a0)+
+    moveq #0,%d5
+    move.l %d2,%d0
+    mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 36(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
+    move.l %a1,%d0
+    mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
     addx.l %d3,%d5
-    move.l 40(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l 44(%a1),%d0
-    mulu.l 32(%a2),%d1:%d0
-    add.l %d0,%d6
-    addx.l %d1,%d7
-    addx.l %d3,%d5
-    move.l %d6,76(%a0)
+    move.l %d6,(%a0)+
     moveq #0,%d6
-    move.l 36(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %d2,%d0
+    mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 40(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
+    move.l %a1,%d0
+    mulu.l 4(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l 44(%a1),%d0
-    mulu.l 36(%a2),%d1:%d0
+    move.l %a3,%d0
+    mulu.l 0(%a2),%d1:%d0
     add.l %d0,%d7
     addx.l %d1,%d5
     addx.l %d3,%d6
-    move.l %d7,80(%a0)
+    move.l %d7,(%a0)+
     moveq #0,%d7
-    move.l 40(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %d2,%d0
+    mulu.l 12(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l 44(%a1),%d0
-    mulu.l 40(%a2),%d1:%d0
+    move.l %a1,%d0
+    mulu.l 8(%a2),%d1:%d0
     add.l %d0,%d5
     addx.l %d1,%d6
     addx.l %d3,%d7
-    move.l %d5,84(%a0)
+    move.l %a3,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a4,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
     moveq #0,%d5
-    move.l 44(%a1),%d0
-    mulu.l 44(%a2),%d1:%d0
+    move.l %d2,%d0
+    mulu.l 16(%a2),%d1:%d0
     add.l %d0,%d6
     addx.l %d1,%d7
-    move.l %d6,88(%a0)
-    move.l %d7,92(%a0)
-    movem.l (%sp)+,%d2-%d7/%a2
+    addx.l %d3,%d5
+    move.l %a1,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a3,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a4,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a5,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
+    moveq #0,%d6
+    move.l %d2,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a1,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a3,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a4,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a5,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a6,%d0
+    mulu.l 0(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
+    moveq #0,%d7
+    move.l %a1,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a3,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a4,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a5,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a6,%d0
+    mulu.l 4(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
+    moveq #0,%d5
+    move.l %a3,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a4,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a5,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %a6,%d0
+    mulu.l 8(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    addx.l %d3,%d5
+    move.l %d6,(%a0)+
+    moveq #0,%d6
+    move.l %a4,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a5,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %a6,%d0
+    mulu.l 12(%a2),%d1:%d0
+    add.l %d0,%d7
+    addx.l %d1,%d5
+    addx.l %d3,%d6
+    move.l %d7,(%a0)+
+    moveq #0,%d7
+    move.l %a5,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %a6,%d0
+    mulu.l 16(%a2),%d1:%d0
+    add.l %d0,%d5
+    addx.l %d1,%d6
+    addx.l %d3,%d7
+    move.l %d5,(%a0)+
+    moveq #0,%d5
+    move.l %a6,%d0
+    mulu.l 20(%a2),%d1:%d0
+    add.l %d0,%d6
+    addx.l %d1,%d7
+    move.l %d6,(%a0)+
+    move.l %d7,(%a0)+
+    move.l 144(%sp),%a0
+    lea 24(%a0),%a1
+    lea 48(%a0),%a2
+    lea 72(%a0),%a3
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    add.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    move.l (%a1),%d0
+    move.l (%a2),%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l %d0,(%a2)+
+    subx.l %d5,%d5
+    neg.l %d5
+    move.l %d5,%d6
+    lea -24(%a1),%a1
+    lea -24(%a2),%a2
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    add.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    move.l (%a1),%d0
+    move.l (%a0)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a1)+
+    addx.l %d3,%d5
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    add.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    move.l (%a3)+,%d1
+    addx.l %d1,%d0
+    move.l %d0,(%a2)+
+    addx.l %d3,%d6
+    lea -24(%a1),%a1
+    lea -24(%a2),%a2
+    lea -24(%a3),%a3
+    move.l %sp,%a0
+    move.l %d4,%d0
+    add.l %d0,%d0
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    move.l (%a0)+,%d0
+    eor.l %d4,%d0
+    move.l (%a1),%d1
+    addx.l %d0,%d1
+    move.l %d1,(%a1)+
+    addx.l %d4,%d6
+    add.l %d5,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    move.l (%a2),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a2)+
+    addx.l %d3,%d6
+    add.l %d6,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    move.l (%a3),%d0
+    addx.l %d3,%d0
+    move.l %d0,(%a3)+
+    lea 96(%sp),%sp
+    movem.l (%sp)+,%d2-%d7/%a2-%a6
     rts
 _ecfast_sqr:
     move.l 12(%sp),%d0
