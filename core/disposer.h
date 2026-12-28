@@ -63,6 +63,7 @@ struct Boite {
     unsigned char statique_ligne;    /* absolue : elle était dans une ligne */
     unsigned char solide;            /* data-cvl-boite (arbre.h) : vide, elle se dispose comme si ce qu'elle contenait y était encore */
     unsigned char hauteur_auto;      /* height ne la dit pas (min-height peut-être) : les pour-cent de ses enfants n'ont pas de base */
+    unsigned char gene;              /* 1 : un flottant d'avant elle lui prend de la place ; 2 : un des siens dépasse d'elle, et gêne la suite */
     unsigned short lien, rang;       /* rang : le numéro d'un élément de liste */
     short colonne, etendue, rangs;   /* une case de tableau : sa place, colspan et rowspan */
     int dy_contenu;                  /* son contenu, descendu : le milieu d'une case, d'un bouton */

@@ -137,7 +137,7 @@ struct PoliceWeb { unsigned famille; const char *src; unsigned char gras, italiq
 /* Des @font-face de suite pour une même famille : lus quand la page la demande. Un hébergeur en déclare quinze mille pour en employer trois (S177). */
 struct FacesVues { struct FacesVues *suivantes; const char *t, *adresse; int n; unsigned famille, ordre; };
 struct Decl { unsigned char prop, genre, important; int a, b; const char *t; };
-struct Bloc { struct Decl *d; int nb; };
+struct Bloc { int nb; struct Decl d[1]; };               /* nb déclarations */
 struct Animation { struct Animation *suivant; unsigned nom, ordre; struct Bloc *fin; };   /* @keyframes : son dernier état */
 struct Entree;
 struct Partage;
@@ -171,6 +171,8 @@ struct Cascade {
     struct Entree *par_id[CASCADE_ALVEOLES], *par_classe[CASCADE_ALVEOLES], *par_balise[CASCADE_ALVEOLES], *par_attribut[CASCADE_ATTRIBUTS], *toutes;
     unsigned ordre;
     int origine;                                         /* 0 : la feuille du navigateur ; 1 : la page */
+    const char *lue, *lue_fin;                           /* le texte de la feuille en lecture (tenir) ; NULL : il reste */
+    int faces_lues;                                      /* elle a des @font-face */
     int cadre;                                           /* celui dont la feuille se lit (arbre.h, AT_CADRE), 0 : la page */
     unsigned noms[64];                                   /* un bit par classe et par attribut qu'un sélecteur nomme (cascade_nomme) */
     unsigned autres[2][64];                              /* et par ceux dont dépend un autre élément (cascade_engage) : un frère (« .a + .b ») ; n'importe lequel (:has) */
@@ -201,6 +203,7 @@ struct Cascade {
     unsigned char filtre[1025];                          /* les ancêtres de l'élément en cours ; la dernière place, toujours 1 : une règle sans ancêtre */
     unsigned long nb_styles, nb_calculs;
     int plein;
+    int passage;                                         /* le texte des feuilles ne reste pas, même quand cascade_tient le voudrait */
     int (*zero)(void *ctx, const struct Style *s);       /* la largeur du 0 dans la police de page de ce style, en dix-millièmes de cadratin ; 0 : pas encore là. NULL sans */
     void *zero_ctx;
     struct Condition *conditions;                        /* de 1 à nb_conditions ; NULL sans @container */
@@ -212,7 +215,11 @@ struct Cascade {
 };
 
 void cascade_ouvrir(struct Cascade *c, struct Arbre *a, int vue_l, int vue_h);
-/* Une feuille entière ; adresse : la sienne (ses url() y sont relatives), NULL pour <style>. import : appelée pour chaque @import. */
+/* Une feuille entière ; adresse : la sienne (ses url() y sont relatives), NULL pour <style>. import : appelée pour chaque @import.
+   Une fois lue, son texte ne sert plus : les règles en ont recopié ce qu'il leur faut. Sauf si cascade_tient : trop de polices, lues à la demande. */
+int cascade_tient(const char *texte, unsigned long n);
+/* Une feuille peut se lire par morceaux, en autant de cascade_feuille : de ces n octets, combien sont des règles entières ; la suite est à redonner avec ce qui vient. */
+unsigned long cascade_coupe(const char *texte, unsigned long n);
 void cascade_feuille(struct Cascade *c, const char *texte, unsigned long n, const char *adresse, const char *media);
 /* Les @import d'une feuille, dans l'ordre, à charger avant elle. */
 void cascade_imports(const char *texte, unsigned long n, void (*import)(void *ctx, const char *adresse, int n, const char *media, int nm), void *ctx);

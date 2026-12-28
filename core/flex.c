@@ -116,12 +116,16 @@ static struct Enfant *ranger(struct Disposition *d, struct Boite *b, int *nb)
     return t;
 }
 
+#define LIGNES 256                   /* d'un flex */
+struct Ligne { int debut, fin, haut, base; };
+
 void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *hauteur)
 {
     const struct Style *s = b->s;
     int colonne = s->sens >= 2, inverse = (s->sens & 1) ^ (s->sens < 2 && s->de_droite), nb, i, j, x0 = b->b[3] + b->r[3], y0 = b->b[0] + b->r[0];
     int place = colonne ? ch : cl, ecart = colonne ? lg(s->ecart_r, ch > 0 ? ch : 0) : lg(s->ecart_c, cl), ecart_l = colonne ? lg(s->ecart_c, cl) : lg(s->ecart_r, ch > 0 ? ch : 0);
-    int nl = 0, debut[256], fins[256], haut_l[256], total = 0, plus_long = 0, base_ligne[256];
+    int nl = 0, total = 0, plus_long = 0;
+    struct Ligne une, *lig = &une;                       /* une seule sans repli ; sinon à la réserve : des flex les uns dans les autres videraient la pile */
     int ph = b->hauteur_auto ? -1 : ch;                  /* la base des pour-cent */
     struct Enfant *t = ranger(d, b, &nb);
     struct Espace e;
@@ -129,6 +133,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
     *hauteur = 0;
     for (k = b->premiere; k; k = k->suivante) if (k->hors_flux) k->x = x0, k->y = y0;
     if (!nb) return;
+    if (s->repli && nb > 1 && !(lig = (struct Ligne *)d_prendre(d, (unsigned long)min2(nb, LIGNES) * sizeof(*lig)))) return;
     /* La taille de base de chacune */
     for (i = 0; i < nb; i++) {
         struct Enfant *f = &t[i];
@@ -204,24 +209,24 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
         f->hypo = max2(min2(f->base, f->maxi), f->mini);
     }
     /* Les lignes */
-    for (i = 0; i < nb && nl < 256;) {
+    for (i = 0; i < nb && nl < LIGNES;) {
         int somme = 0;
-        debut[nl] = i;
+        lig[nl].debut = i;
         for (j = i; j < nb; j++) {
             int plus = t[j].hypo + t[j].mm + (j > i ? ecart : 0);
             if (s->repli && place >= 0 && j > i && somme + plus > place) break;
             somme += plus;
         }
         plus_long = max2(plus_long, somme);
-        i = fins[nl++] = j;
+        i = lig[nl++].fin = j;
     }
     if (place < 0) place = plus_long;
     /* Les tailles, puis l'autre axe */
     for (j = 0; j < nl; j++) {
-        int n = fins[j] - debut[j], asc = 0, desc = 0;
-        struct Enfant *f = t + debut[j];
+        int n = lig[j].fin - lig[j].debut, asc = 0, desc = 0;
+        struct Enfant *f = t + lig[j].debut;
         etirer(f, n, place - (n - 1) * ecart);
-        haut_l[j] = 0;
+        lig[j].haut = 0;
         for (i = 0; i < n; i++) {
             k = f[i].b;
             if (!colonne) {
@@ -234,30 +239,30 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                     continue;
                 }
             }
-            haut_l[j] = max2(haut_l[j], f[i].croise + f[i].mc);
+            lig[j].haut = max2(lig[j].haut, f[i].croise + f[i].mc);
         }
-        haut_l[j] = max2(haut_l[j], asc + desc);
-        base_ligne[j] = asc;
-        total += haut_l[j] + (j ? ecart_l : 0);
+        lig[j].haut = max2(lig[j].haut, asc + desc);
+        lig[j].base = asc;
+        total += lig[j].haut + (j ? ecart_l : 0);
     }
     {                                                    /* align-content */
         int libre = (colonne ? cl : ch) - total, d0 = 0, entre = 0, mode = s->aligne_contenu, pos, croise = colonne ? cl : ch;
         if (croise >= 0) {
             if (!s->repli) {
-                haut_l[0] = croise;
+                lig[0].haut = croise;
             } else if (libre > 0 && (mode == A_NORMAL || mode == A_ETIRE)) {
-                for (j = 0; j < nl; j++) haut_l[j] += libre / nl;
+                for (j = 0; j < nl; j++) lig[j].haut += libre / nl;
             } else {
                 repartir(mode, libre, nl, &d0, &entre);
             }
         }
         pos = d0;
         for (j = 0; j < nl; j++) {
-            int n = fins[j] - debut[j], somme = 0, libre2, d1, e1, p, autos = 0, jl = s->repli == 2 ? nl - 1 - j : j;
-            struct Enfant *f = t + debut[j];
+            int n = lig[j].fin - lig[j].debut, somme = 0, libre2, d1, e1, p, autos = 0, jl = s->repli == 2 ? nl - 1 - j : j;
+            struct Enfant *f = t + lig[j].debut;
             if (s->repli == 2) {                         /* wrap-reverse : les lignes de bas en haut */
                 int q;
-                for (pos = d0, q = 0; q < jl; q++) pos += haut_l[nl - 1 - q] + ecart_l + entre;
+                for (pos = d0, q = 0; q < jl; q++) pos += lig[nl - 1 - q].haut + ecart_l + entre;
             }
             for (i = 0; i < n; i++) {
                 somme += f[i].taille + f[i].mm + (i ? ecart : 0);
@@ -268,7 +273,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
             p = d1;
             for (i = 0; i < n; i++) {
                 struct Enfant *g = &f[i];
-                int large = haut_l[j], dec, avant = 0, apres = 0, c0 = colonne ? 3 : 0, c1 = colonne ? 1 : 2, etire;
+                int large = lig[j].haut, dec, avant = 0, apres = 0, c0 = colonne ? 3 : 0, c1 = colonne ? 1 : 2, etire;
                 k = g->b;
                 if (autos && libre2 > 0) {
                     if (auto_marge(k, colonne ? inverse ? 2 : 0 : inverse ? 1 : 3)) avant = libre2 / autos;
@@ -291,7 +296,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                 dec = large - g->croise - g->mc;
                 if (auto_marge(k, c0) || auto_marge(k, c1)) dec = dec <= 0 ? 0 : auto_marge(k, c0) && auto_marge(k, c1) ? dec / 2 : auto_marge(k, c0) ? dec : 0;
                 else if (g->aligne == A_CENTRE) dec /= 2;
-                else if (g->aligne == A_BASE && !colonne && k->base >= 0) dec = base_ligne[j] - k->base - k->m[0];
+                else if (g->aligne == A_BASE && !colonne && k->base >= 0) dec = lig[j].base - k->base - k->m[0];
                 else if (g->aligne != A_FIN) dec = s->repli == 2 && g->aligne != A_ETIRE ? dec : 0;
                 {
                     int m = inverse ? place - p - g->taille - g->mm : p;
@@ -306,7 +311,7 @@ void disposer_flex(struct Disposition *d, struct Boite *b, int cl, int ch, int *
                 p += g->taille + g->mm + apres + ecart + e1;
                 if (b->base < 0 && k->base >= 0 && (j || i == 0 || g->aligne == A_BASE)) b->base = k->y + k->base;
             }
-            pos += haut_l[j] + ecart_l + entre;
+            pos += lig[j].haut + ecart_l + entre;
         }
         *hauteur = colonne ? plus_long : total;
         if (colonne && ch >= 0) *hauteur = max2(plus_long, 0);

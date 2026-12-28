@@ -125,6 +125,13 @@ void image_opacite(unsigned char *rvb, const unsigned char *blanc, long pixels, 
     }
 }
 
+int image_couvre(const struct ImageBandes *q, const unsigned long *sert)
+{
+    long k;
+    for (k = 0; k < q->nb; k++) if (!q->b[k] && (!sert || image_sert(sert, k << q->dec, (k + 1) << q->dec))) return 0;
+    return 1;
+}
+
 int image_transparente(const unsigned char *o, unsigned long n)
 {
     unsigned long i;
@@ -331,9 +338,11 @@ struct Fil { struct Fine *e; unsigned char *rvb; int largeur, hauteur; long rang
 static void sortie_fine(void *ctx, int y, const unsigned char *rvb)
 {
     struct Fil *c = (struct Fil *)ctx;
-    unsigned char *d = c->rvb + y * c->rangee;
+    unsigned char *d;
     long k, n = (long)c->largeur * 3;
-    if (y < c->hauteur) for (k = 0; k < n; k++) d[k] = rvb[k];
+    if (y >= c->hauteur) return;
+    d = image_ligne(c->rvb, c->rangee, y);
+    if (d) for (k = 0; k < n; k++) d[k] = rvb[k];
 }
 static int ligne_fine(void *ctx, int y, const unsigned char *rvb, int largeur)
 {
@@ -353,6 +362,7 @@ int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur
     if (largeur <= 0 || hauteur <= 0) return JPEG_ABIME;
     if (image_travail_fin(octets, n, largeur, hauteur, &k, &r, reserve ? &part : 0) > taille) return JPEG_TRAVAIL;
     if (r != JPEG_OK) return r;
+    if (format == IMAGE_SVG && rangee < 0) return JPEG_TRAVAIL;
     if (format == IMAGE_SVG) {
         int kl = (k.l + 32) / 64, kh = (k.h + 32) / 64, x, dx = (k.x + 32) / 64, dy = (k.y + 32) / 64;
         unsigned char *tout = (unsigned char *)travail + arrondi(svg_travail(kl, kh));
@@ -376,6 +386,9 @@ int image_preparer_fin(const unsigned char *octets, unsigned long n, int largeur
     else if (format == IMAGE_PNG) r = png_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);
     else if (format == IMAGE_WEBP) r = webp_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);
     else r = gif_decoder(octets, n, fond, travail, decodeur, ligne_fine, &c);
-    for (y = c.e->y_arr; y < hauteur; y++) for (s = 0; s < largeur * 3; s++) rvb[y * rangee + s] = 192;   /* tronquée : le reste en gris clair */
+    for (y = c.e->y_arr; y < hauteur; y++) {             /* tronquée : le reste en gris clair */
+        unsigned char *q = image_ligne(rvb, rangee, y);
+        for (s = 0; q && s < largeur * 3; s++) q[s] = 192;
+    }
     return r;
 }

@@ -114,6 +114,8 @@ int dbuf_claim(DynBuf *s, size_t len)
         size = s->allocated_size + (s->allocated_size / 2);
         if (size < s->allocated_size)
             return -1; /* overflow case */
+        if (size < 32)
+            size = 32; /* Caravelle: not one byte after the other */
         if (size > new_size)
             new_size = size;
         new_buf = s->realloc_func(s->opaque, s->buf, new_size);

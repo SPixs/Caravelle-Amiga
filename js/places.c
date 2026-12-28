@@ -16,8 +16,8 @@ struct Mesure {
     int nommes[2];
     char adresse_cadre[URL_HOTE + URL_CHEMIN + 32];
     int ouvert, largeur, hauteur, lettres;
-    char *texte;
-    unsigned long n, place;
+    struct TexteMesure *texte, *suite;   /* les morceaux, et celui qui se remplit */
+    unsigned long n, besoin, regles_n;
     int plein, manquee, partie;
     int polices;                     /* de quelles règles viennent celles que tient lisse : 1 + cadre ; 0 : aucune */
     char adresse[URL_HOTE + URL_CHEMIN + 32];
@@ -41,6 +41,8 @@ struct Mesure *mesure_ouvrir(const struct FichiersMesure *f, const char *adresse
     }
     reserve_ouvrir(&m->regles[0].r, f->allouer, f->liberer, f->ctx, f->budget);
     reserve_ouvrir(&m->regles[1].r, f->allouer, f->liberer, f->ctx, f->budget);
+    m->regles[0].r.trouer = m->regles[1].r.trouer = f->trouer;
+    m->regles[0].r.combler = m->regles[1].r.combler = f->combler;
     return m;
 }
 
@@ -107,18 +109,24 @@ static void commencer(struct Mesure *m, int liens)
     }
     m->page.nb_champs = m->page.nb_formulaires = 0;
     moteur_ouvrir(&m->moteur, &m->page, garde ? 0 : &m->lisse, m->cadre ? m->cadre_l : m->largeur, m->cadre ? m->cadre_h : m->hauteur, m->f.allouer, m->f.liberer, m->f.ctx, m->f.budget);
+    m->moteur.doc.trouer = m->moteur.styles.trouer = m->moteur.boites.trouer = m->moteur.liste.trouer = m->f.trouer;
+    m->moteur.doc.combler = m->moteur.styles.combler = m->moteur.boites.combler = m->moteur.liste.combler = m->f.combler;
     m->ouvert = 1;
     m->moteur.d.lisse = &m->lisse;
     for (k = 0; garde && k < LISSE_WEBS; k++) m->moteur.polices[k] = p[k];
     if (garde) m->moteur.nb_polices = nb;
     m->polices = m->cadre + 1;
     m->moteur.taille = m->f.taille;
+    m->moteur.relire = m->f.relire;
+    m->moteur.relire_morceaux = m->f.relire_morceaux;
     m->moteur.ctx = m->f.ctx;
     m->moteur.gardees = &m->regles[m->cadre];
     m->moteur.partie = m->partie;
     m->moteur.places_seules = !liens;
     m->moteur.d.sans_liens = !liens;
     arbre_codage(&m->moteur.arbre, CODAGE_UTF8);
+    m->moteur.arbre.partage = 1;
+    m->moteur.arbre.coupe = 0;                           /* ses styles se reconnaissent à leur texte entier (regles_reprendre) */
 }
 
 static int terminer(struct Mesure *m)
@@ -134,23 +142,42 @@ static int terminer(struct Mesure *m)
 static void sortie(void *ctx, const char *t, int n)
 {
     struct Mesure *m = (struct Mesure *)ctx;
+    struct TexteMesure *q = m->suite;
     int i;
     if (m->plein) return;
-    if (m->n + (unsigned long)n + 1 > m->place) {
-        unsigned long p = m->place ? m->place * 2 : 65536, k;
-        char *q = (char *)m->f.allouer(p, m->f.ctx);
-        if (!q) {
-            m->plein = 1;
-            return;
+    for (i = 0; i < n; i++) {
+        if (!q || q->n == q->place) {
+            struct TexteMesure **ou = q ? &q->suivant : &m->texte;
+            if (!*ou) {
+                unsigned long l = RESERVE_BLOC;
+                if (!(*ou = (struct TexteMesure *)m->f.allouer(l, m->f.ctx)) && !(*ou = (struct TexteMesure *)m->f.allouer(l = RESERVE_PETIT, m->f.ctx))) {
+                    m->plein = 1;
+                    return;
+                }
+                (*ou)->place = l - sizeof(**ou);
+                (*ou)->suivant = 0;
+                (*ou)->t = (char *)(*ou + 1);
+            }
+            q = m->suite = *ou;
+            q->n = 0;
         }
-        for (k = 0; k < m->n; k++) q[k] = m->texte[k];
-        if (m->texte) m->f.liberer(m->texte, m->place, m->f.ctx);
-        m->texte = q;
-        m->place = p;
+        q->t[q->n++] = t[i];
     }
-    for (i = 0; i < n; i++) m->texte[m->n++] = t[i];
-    m->texte[m->n] = 0;
+    m->n += (unsigned long)n;
 }
+
+static void texte_rendre(struct Mesure *m, struct TexteMesure **q)
+{
+    struct TexteMesure *x = *q, *s;
+    for (*q = 0; x; x = s) {
+        s = x->suivant;
+        m->f.liberer(x, x->place + sizeof(*x), m->f.ctx);
+    }
+    m->suite = 0;
+}
+void mesure_lue(struct Mesure *m) { if (m->texte) texte_rendre(m, &m->texte->suivant); }   /* le premier reste : un morceau de page n'en demande pas d'autre */
+int mesure_reglee(const struct Mesure *m) { return m->regles[0].pretes; }
+unsigned long mesure_besoin(const struct Mesure *m) { return m->besoin + (m->regles[0].pretes ? 0 : m->regles_n); }
 
 #define NEUVES 1500
 struct Neuves {                      /* les règles arrivées avec le dernier morceau, rangées par clé ; et les ancêtres de l'élément qu'on leur montre */
@@ -223,7 +250,7 @@ int mesure_porte(const struct Mesure *m, const char *nom, const struct Passant *
 }
 
 /* La mémoire a manqué : une partie de la page n'y est pas. */
-static int coupee(const struct Mesure *m) { return m->moteur.doc.epuisee || m->moteur.styles.epuisee || m->moteur.boites.epuisee || m->moteur.liste.epuisee || m->regles[m->cadre].r.epuisee; }
+static int coupee(const struct Mesure *m) { return m->moteur.doc.epuisee || m->moteur.styles.epuisee || m->moteur.boites.epuisee || m->moteur.liste.epuisee || m->regles[m->cadre].r.epuisee || m->regles[m->cadre].manque; }
 
 int mesure_debut(struct Mesure *m, const char *adresse, int largeur, int hauteur)
 {
@@ -241,27 +268,34 @@ int mesure_debut(struct Mesure *m, const char *adresse, int largeur, int hauteur
 
 void mesure_suite(struct Mesure *m, const char *html, unsigned long n) { if (m->ouvert) moteur_lire(&m->moteur, (const unsigned char *)html, n); }
 
-const char *mesure_fin(struct Mesure *m, int nb, unsigned long *l)
+const struct TexteMesure *mesure_fin(struct Mesure *m, int nb, unsigned long *l)
 {
-    int *table, k, bon = m->ouvert && nb >= 0 && nb <= 1000000 && terminer(m);
-    unsigned long t = 5UL * ((unsigned long)nb + 1) * sizeof(int);
+    static const struct TexteMesure rien = {0, 0, 0, 0};
+    struct Reserve r;
+    int k, bon = m->ouvert && nb >= 0 && nb <= 1000000 && terminer(m);
     m->n = 0;
     m->plein = 0;
+    m->suite = 0;
     *l = 0;
     m->manquee = bon && !m->manquee && coupee(m);        /* l'appelant fait de la place et recommence ; la seconde fois, ce qu'il y a */
     bon = bon && !m->manquee;
-    if (bon && (table = (int *)m->f.allouer(t, m->f.ctx)) != 0) {
-        geometrie_ecrire(&m->moteur.d, nb, table, sortie, m);
-        m->f.liberer(table, t, m->f.ctx);
+    if (bon) {
+        reserve_ouvrir(&r, m->f.allouer, m->f.liberer, m->f.ctx, m->f.budget);
+        if (geometrie_ecrire(&m->moteur.d, nb, &r, sortie, m) < 0) m->plein = 1;
+        reserve_vider(&r);
         for (k = 0; k < 64; k++) m->noms[m->cadre][k] = m->moteur.cascade.noms[k];
         m->nommes[m->cadre] = 1;
         if (m->n) sortie(m, "\n", 1);
     }
     if (m->partie) neuves_relever(m);
+    else if (bon && !m->plein && !m->cadre) {
+        m->besoin = m->moteur.doc.pris + m->moteur.styles.pris + m->moteur.boites.pris + m->moteur.liste.pris + 2 * m->n;
+        m->regles_n = m->regles[0].r.pris;
+    }
     refermer(m);
     k = m->partie && bon && !m->n;                       /* un morceau caché : rien à en dire, mais rien ne manque */
     m->cadre = m->partie = 0;
-    if (k) return "";
+    if (k) return &rien;
     if (m->plein || !m->n) return 0;
     *l = m->n;
     return m->texte;
@@ -303,11 +337,28 @@ unsigned long mesure_lettres_fin(struct Mesure *m)
     return nb;
 }
 
+static void import_vu(void *ctx, const char *adresse, int n, const char *media, int nm) { (void)adresse, (void)n, (void)media, (void)nm; *(int *)ctx = 1; }
+int mesure_feuille_sert(const char *t, unsigned long n)
+{
+    int importe = 0;
+    cascade_imports(t, n, import_vu, &importe);          /* à chaque mise en page, ce qu'elle importe */
+    return importe || cascade_tient(t, n);
+}
+
 void mesure_alleger(struct Mesure *m)
 {
     int k;
     refermer(m);
     for (k = 0; k < 2; k++) reserve_vider(&m->regles[k].r), m->regles[k].pretes = 0;
+}
+
+void mesure_taire(struct Mesure *m)
+{
+    mesure_alleger(m);
+    neuves_oublier(m);
+    lisse_vider(&m->lisse);
+    texte_rendre(m, &m->texte);
+    m->n = 0;
 }
 
 void mesure_fermer(struct Mesure *m)
@@ -319,6 +370,6 @@ void mesure_fermer(struct Mesure *m)
     reserve_vider(&m->regles[1].r);
     lisse_web_oublier(&m->lisse, 1);
     lisse_vider(&m->lisse);
-    if (m->texte) m->f.liberer(m->texte, m->place, m->f.ctx);
+    texte_rendre(m, &m->texte);
     m->f.liberer(m, sizeof(*m), m->f.ctx);
 }

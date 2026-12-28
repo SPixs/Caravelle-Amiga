@@ -29,6 +29,7 @@ struct Peint {
     struct Disposition *d;
     int avant, apres;                /* un élément en ligne coupé en morceaux : ce qui précède et suit celui-ci, en pixels ; son image de fond les compte bout à bout */
     int tout_x, tout_y, tout_l, tout_h;   /* alors, ce qu'ils couvrent ensemble */
+    int boite;                       /* le lien de la boîte dont on peint le fond */
 };
 
 static struct Op *op(struct Affiche *a, int genre, const struct Lieu *u, int x, int y, int l, int h)
@@ -464,6 +465,10 @@ static void fond_couche(struct Peint *q, const struct Style *s, const struct Fon
         y = g;
         h = dr - g;
     }
+    if (a->lignes) {                                     /* un morceau de planche d'icônes, bien souvent */
+        const int de = c->repete & 2 ? 0 : y - c->y;
+        a->lignes(a->ctx, n, de, l <= 0 || h <= 0 ? de : c->repete & 2 ? th : de + h);
+    }
     if (l <= 0 || h <= 0 || !(o = op(a, masque ? OP_MASQUE : OP_FOND_IMAGE, u, x, y, l, h))) return;
     o->n = (int)n;
     o->p = c;
@@ -595,6 +600,8 @@ static void peindre_fond(struct Peint *q, const struct Style *s, const struct Li
         o->alpha = (unsigned char)opacite(u->alpha, s->fond_a);
         o->p = c;
         o->lien = (unsigned short)lien;
+        o->n = q->boite;
+        o->style = 1;                                    /* celui d'une boîte entière, pas un bord : il cache ce qui est dessous (affiche_a) */
         *dessous = melange(*dessous, s->fond, o->alpha);
     }
     if (!sans_fond && s->f[0].image) {
@@ -948,6 +955,7 @@ static void remplacee(struct Peint *q, const struct Boite *b, const struct Lieu 
         }
         break;
     case R_CHAMP: {
+        struct Retrait *r;
         unsigned lien = 0;
         int n = q->a->champ ? q->a->champ(q->a->ctx, b->n, b, &lien) : 0;
         if (n && (o = op(q->a, OP_CHAMP, u, pixel(x64), pixel(y64), pixel(b->l), pixel(b->h))) != 0) {
@@ -956,7 +964,13 @@ static void remplacee(struct Peint *q, const struct Boite *b, const struct Lieu 
             o->sorte = (unsigned char)sorte_de(q->d, b->s);
             o->style = (unsigned char)((b->s->gras ? 1 : 0) | (b->s->italique ? 2 : 0));
             o->couleur = b->s->couleur;
-            o->p = b;
+            if ((r = (struct Retrait *)reserve_grand(q->a->r, sizeof(*r))) != 0) {
+                r->x = (short)((b->b[3] + b->r[3]) >> 6);
+                r->y = (short)((b->b[0] + b->r[0]) >> 6);
+                r->l = (short)((b->b[1] + b->b[3] + b->r[1] + b->r[3]) >> 6);
+                r->h = (short)((b->b[0] + b->b[2] + b->r[0] + b->r[2]) >> 6);
+            }
+            o->p = r;
         }
         break;
     }
@@ -1090,7 +1104,7 @@ static void lignes(struct Peint *q, const struct Boite *b, const struct Lieu *v,
 }
 
 /* Le fond d'une boîte de niveau bloc posée en u ; rend ce qui est derrière son contenu. */
-static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct Lieu *u)
+static unsigned fond_peint(struct Peint *q, const struct Boite *b, const struct Lieu *u)
 {
     unsigned dessous = u->dessous;
     struct Lieu ici;
@@ -1145,6 +1159,15 @@ static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct 
     peindre_fond(q, b->s, u, u->x + b->x, u->y + b->y, b->l, b->h, b->b, 1, 1, &dessous, 0, corps);
     if (b->marque) puce(q, b, u);
     return dessous;
+}
+
+static unsigned fond_boite(struct Peint *q, const struct Boite *b, const struct Lieu *u)
+{
+    unsigned r;
+    q->boite = b->lien;
+    r = fond_peint(q, b, u);
+    q->boite = 0;
+    return r;
 }
 
 /* Les fonds des blocs du flux dans b (phase 0), les flottants (1), les lignes et les éléments remplacés (2). v : le lieu du contenu de b. */
@@ -1264,6 +1287,7 @@ int affiche_faire(struct Affiche *a, struct Disposition *d, struct Reserve *r)
     a->largeur = pixel(max2(d->droite, d->vue_l));
     a->hauteur = pixel(d->bas);
     if (!b) return 0;
+    q.boite = 0;
     q.a = a;
     q.d = d;
     q.avant = q.apres = q.tout_l = 0;
@@ -1303,21 +1327,23 @@ void affiche_rect(const struct Affiche *a, const struct Op *o, int *x, int *y, i
 
 const struct Op *affiche_a(const struct Affiche *a, int x, int y)
 {
-    int p, k;
+    int p, k, voulu = 0;
     for (p = a->nb_paquets - 1; p >= 0; p--) {
         const struct PaquetOps *q = a->paquets[p];
         if (y < q->y0 || y >= q->y1) continue;
         for (k = q->nb - 1; k >= 0; k--) {
             const struct Op *o = &q->op[k];
             int ox, oy, l, h;
-            if (!o->lien) continue;
+            if (!o->lien && (voulu || o->genre != OP_FOND || !o->style || o->alpha < 255)) continue;
+            if (voulu && o->lien != voulu) continue;
             affiche_rect(a, o, &ox, &oy, &l, &h);
             if (x < ox || y < oy || x >= ox + l || y >= oy + h) continue;
             if (o->coupe) {
                 const struct Coupe *c = &a->coupes[o->coupe];
                 if (x < c->x0 || y < c->y0 || x >= c->x1 || y >= c->y1) continue;
             }
-            return o;
+            if (o->lien) return o;
+            if (!(voulu = o->n)) return 0;               /* un fond qui cache tout ce qui est dessous : ses propres liens seulement */
         }
     }
     return 0;

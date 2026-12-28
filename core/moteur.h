@@ -5,6 +5,7 @@
  * quel ordre, et refait la mise en page quand il veut (moteur_disposer) : rien n'est relu, seules les boîtes sont refaites. */
 #ifndef MOTEUR_H
 #define MOTEUR_H
+#include "image.h"
 #include "affiche.h"
 #include "page.h"
 
@@ -16,9 +17,17 @@ struct FeuilleMoteur {
     const char *depuis;              /* l'adresse absolue de la feuille qui l'importe ; NULL : la page */
     const char *absolue;             /* la sienne, une fois reçue */
     const char *media, *texte;
+    const char *jeton;               /* un <style> dont le contenu commence par l'octet 1 : ce contenu, qui nomme son texte ; Moteur.relire le donne s'il faut le lire. NULL sans */
     unsigned long n;
     unsigned char etat, importee, demandee, cadre;   /* cadre : arbre.h, AT_CADRE */
+    unsigned char essais;            /* à l'appelant */
+    unsigned char tient;             /* cascade_tient : ses règles lisent encore son texte */
+    unsigned char rendue;            /* son texte, une fois lu, a été rendu par l'appelant : à redemander s'il faut la relire */
 };
+
+/* Avec des règles gardées : le texte d'une feuille déjà lue que l'appelant n'a plus ; il le redonne par Moteur.relire s'il faut la relire. */
+extern const char feuille_absente[];
+unsigned long moteur_cle_texte(const char *t, unsigned long n);   /* d'un <style> ; son jeton est l'octet 1 puis cette clé, en hexadécimal, et un espace */
 
 struct PlaceImage { struct PlaceImage *suivante; int y; };
 struct ImageMoteur {
@@ -29,6 +38,8 @@ struct ImageMoteur {
     int y;                           /* AFFICHE_JAMAIS : aucun point ne s'en voit, elle n'est pas à charger */
     struct PlaceImage *places;       /* toutes ses places dans la page, dans la réserve de la liste */
     void *fichier;                   /* à l'appelant */
+    int entieres;                    /* S194 : combien de ses usages la montrent en entier ; sans aucun, seules les lignes de sert en sont à décoder (image.h) */
+    unsigned long sert[IMAGE_SERT];
 };
 struct TailleVoulue { struct TailleVoulue *suivante; const char *src; int y; unsigned char demandee, place, liste; int ratio; void *fichier; };
                                      /* place : celle des boîtes en dépend ; 2 : si ses proportions ne sont pas ratio ; liste : la liste en dépend ; fichier : à l'appelant */
@@ -47,11 +58,12 @@ struct ReglesGardees {
     struct Cascade c;
     unsigned long cle, base;
     unsigned ordre, navigateur;                          /* celui de la dernière règle, avant celles du dernier morceau ; de la dernière du navigateur */
-    int pretes;
+    int pretes, manque, essais;                          /* manque : la mémoire a refusé une feuille, ou un bout ; essais : combien de fois de suite */
     struct FeuilleLue lues[REGLES_FEUILLES];             /* dans leur ordre ; nb_lues -1 : trop, on ne les suit plus */
     int nb_lues;
 };
 
+struct AncreFigee { struct AncreFigee *suivante; const char *nom; long y; };
 struct Moteur {
     struct Reserve doc, boites, liste;   /* le document, ses styles, ses images ; la mise en page ; la liste d'affichage : refaites */
     struct Reserve styles;               /* les règles et les styles à part : une autre largeur les refait */
@@ -70,6 +82,10 @@ struct Moteur {
     struct PoliceMoteur polices[LISSE_WEBS];
     int nb_polices;
     int (*taille)(void *ctx, const char *src, int *l, int *h);
+    const char *(*relire)(void *ctx, const char *absolue, unsigned long *n);   /* feuille_absente ; NULL sans */
+    /* S194 : de même par morceaux, sans jamais la tenir entière, essayé d'abord : 1 : toute donnée ; 0 : pas ainsi ; -1 : arrêtée en chemin. recevoir rend ce qu'il en a lu ; le reste
+       revient en tête du morceau suivant ; fin : c'est le dernier. NULL sans. */
+    int (*relire_morceaux)(void *ctx, const char *absolue, long (*recevoir)(void *r, const char *t, unsigned long n, int fin), void *r);
     void *ctx;
     const struct Noeud *noeuds_champs[PAGE_CHAMPS];
     const struct Noeud *formulaires[PAGE_FORMULAIRES];
@@ -77,6 +93,8 @@ struct Moteur {
     int partie;                     /* un morceau de page (AT_BOITE) : les règles gardées, et à leur suite celles des feuilles qu'il contient */
     struct ReglesGardees *gardees;   /* NULL : la page lit ses feuilles elle-même, au fil de leur arrivée */
     int pret;                        /* une mise en page est faite */
+    int figee;                       /* moteur_figer */
+    struct AncreFigee *ancres;       /* et où mènent ses liens « #… » */
     int a_styler, finie;
     int restyles;                    /* de suite, sans relire les feuilles : leurs styles s'ajoutent */
     unsigned long octets;
@@ -96,14 +114,31 @@ struct FeuilleMoteur *moteur_feuille(struct Moteur *m);
 void moteur_feuille_venue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue);
 /* De même, sans copie : l'appelant garde ce texte tant que la page est là. */
 void moteur_feuille_tenue(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue);
+/* De même, par morceaux, sans jamais tenir la feuille entière : elle est à demander, et toutes celles d'avant sont lues. Rend combien de ces n octets sont lus ; le
+   reste est à redonner, en tête du suivant ; fin : il n'y en a plus. -1 : elle en importe d'autres, à lire d'abord ; la reprendre ensuite, au début. */
+long moteur_feuille_morceau(struct Moteur *m, struct FeuilleMoteur *f, const char *texte, unsigned long n, const char *absolue, int fin);
 /* La police voulue (polices[rang], style) est arrivée : ses octets, dépliés, doivent durer autant que la page (NULL : elle ne viendra pas). */
 void moteur_police_venue(struct Moteur *m, int rang, int style, const unsigned char *d, unsigned long n);
 /* Toutes les feuilles vues jusqu'ici sont-elles lues ? Chrome ne montre rien avant. */
 int moteur_feuilles_finies(struct Moteur *m);
 /* Styles, boîtes, liste d'affichage. Rend 0 si la mémoire manque. */
 int moteur_disposer(struct Moteur *m);
+/* À l'étroit : une page finie ne garde que son document et de quoi se peindre ; ses règles, ses styles et ses boîtes sont rendus. Elle se lit, défile et se clique
+   comme avant. Rend 0 si elle ne peut pas l'être.
+   moteur_degeler : la prochaine moteur_disposer refera tout ; les feuilles rendues sont de nouveau à demander. moteur_taille le fait aussi. */
+int moteur_figer(struct Moteur *m);
+void moteur_degeler(struct Moteur *m);
+/* Ses styles et ses boîtes, tout de suite, même si elle ne peut pas être figée : elle n'a plus rien à montrer jusqu'à la prochaine moteur_disposer. */
+void moteur_lacher(struct Moteur *m);
+/* Ce texte d'une feuille sert-il encore ? S'il ne sert plus, l'appelant peut le rendre, et le dit par moteur_feuille_rendue. */
+int moteur_feuille_sert(const struct Moteur *m, const char *texte);
+void moteur_feuille_rendue(struct Moteur *m, const char *texte);
 /* L'ordonnée, en pixels, de l'élément id=nom (ou <a name=nom>) ; -1 sans. */
 long moteur_ancre(const struct Moteur *m, const char *nom);
+/* Où est l'élément qui porte ce data-cvl, pour le retrouver dans la même page lue une autre fois (S190) : « @#id 3 2 », l'ancêtre le plus proche qui a un id à
+   lui seul (sans : <body>), puis le rang de chaque élément parmi ceux de son parent que les scripts laissent (ni script, ni noscript, ni template) ;
+   une tabulation, et le début de sa classe, sans blancs. Rend sa longueur ; 0 : introuvable, ou trop long. */
+int moteur_chemin_script(const struct Moteur *m, long numero, char *t, int taille);
 /* Le numéro de data-cvl du champ k de la page, 0 sans (S173). */
 long moteur_champ_script(const struct Moteur *m, int k);
 /* L'option de ce rang du menu déroulant k : 1 et son texte, 0 après la dernière. moteur_choisir la prend : 1 si le choix a changé. */

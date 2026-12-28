@@ -121,6 +121,21 @@ typedef unsigned short __attribute__((may_alias)) DeuxOctets;
 #define LIRE3(d) ((unsigned)(d)[0] << 16 | (unsigned)(d)[1] << 8 | (d)[2])
 #define ECRIRE3(d, v) ((d)[0] = (unsigned char)((v) >> 16), (d)[1] = (unsigned char)((v) >> 8), (d)[2] = (unsigned char)(v))
 #endif
+/* La même transparence sur n pixels : là où le fond est uni, il n'est mêlé qu'une fois. */
+static void voiler(unsigned char *d, int n, unsigned c, int a)
+{
+    unsigned vu = ~0U, m = 0;
+    for (; n > 0; n--, d += 3) {
+        const unsigned f = LIRE3(d);
+        if (f == vu) {
+            ECRIRE3(d, m);
+        } else {
+            fondre(d, c, a);
+            vu = f;
+            m = LIRE3(d);
+        }
+    }
+}
 static struct { unsigned tour, c; } melanges[256];       /* bons pour ce tour seulement : en changer les oublie tous */
 static unsigned melange_tour, melange_fond, melange_encre;
 static void melanger(unsigned char *d, const unsigned char *p, int n, unsigned c)   /* n pixels, p : leur part de la couleur c */
@@ -201,7 +216,7 @@ static void rectangle(const struct Cadre *k, const struct Affiche *a, const stru
         } else if (alpha == 255) {
             remplir(d, n, c);
         } else {
-            for (i = 0; i < n; i++, d += 3) fondre(d, c, alpha);
+            voiler(d, n, c, alpha);
         }
     }
 }
@@ -219,25 +234,33 @@ static int cumul(int d, int e)
     return d < 0 ? 256 - r : r;
 }
 
+/* L'ombre d'une boîte ne se voit qu'autour d'elle (dans elle, pour une ombre intérieure) : le reste d'une rangée, sa plus grande part, est sauté. */
 static void ombre(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
 {
     static short colonnes[LARGE];
     static unsigned char hors[LARGE];                    /* la part de la boîte, sur cette rangée */
     const struct OmbreOp *m = (const struct OmbreOp *)o->p;
     struct Fenetre z;
-    int i, j, n, e = m->flou / 2;
+    int i, j, n, e = m->flou / 2, gauche, droite, b0, b1, v0, v1, p0, p1;
     if (!o->alpha || !fenetre(k, a, o, o->x, o->y, o->l, o->h, &z)) return;
     n = z.x1 - z.x0;
     for (i = 0; i < n; i++) {
         int x = (z.x0 + i - k->ox) * 64 + 32, v = cumul(x - m->x0, e) + cumul(m->x1 - x, e) - 256;
         colonnes[i] = (short)max2(0, v);
     }
+    gauche = m->bx + k->ox - z.x0, droite = gauche + m->bl;   /* la boîte ; b0, b1 : ce qui s'en voit */
+    b0 = max2(gauche, 0), b1 = min2(droite, n);
+    for (v0 = 0; v0 < n && !colonnes[v0]; v0++) {}       /* de v0 à v1 : une ombre ; de p0 à p1 : elle est pleine */
+    for (v1 = n; v1 > v0 && !colonnes[v1 - 1]; v1--) {}
+    for (p0 = v0; p0 < v1 && colonnes[p0] != 256; p0++) {}
+    for (p1 = p0; p1 < v1 && colonnes[p1] == 256; p1++) {}
     for (j = z.y0; j < z.y1; j++) {
         int y = (j - k->oy) * 64 + 32, ly = cumul(y - m->y0, e) + cumul(m->y1 - y, e) - 256, dans = j - k->oy >= m->by && j - k->oy < m->by + m->bh, coupe, bas = 0;
-        int b0 = max2(m->bx + k->ox - z.x0, 0), b1 = min2(m->bx + m->bl + k->ox - z.x0, n), rg = 0, rd = 0, dy = 0;
-        unsigned char *d = RANGEE(k, z.x0, j);
+        int rg = 0, rd = 0, dy = 0, tourne, de = m->dedans ? b0 : v0, a_ = m->dedans ? b1 : v1, s0 = 0, s1 = 0, vu_p = 0;
+        unsigned vu = 0, mele = 0;
+        unsigned char *d;
         if (ly < 0) ly = 0;
-        if (!ly && !m->dedans) continue;
+        if (m->dedans ? !dans : !ly) continue;
         if (dans && dans_coin(m->r, m->by, m->by + m->bh, j - k->oy)) {   /* les coins de la boîte */
             for (i = 0; i < n; i++) masque[i] = 255;
             coins_rangee(m->r, m->bx + k->ox, m->by + k->oy, m->bx + m->bl + k->ox, m->by + m->bh + k->oy, j, z.x0, z.x1, z.x0);
@@ -251,23 +274,48 @@ static void ombre(const struct Cadre *k, const struct Affiche *a, const struct O
                 rd = (h < v ? m->rayon[1] : m->rayon[2]) * 64;
                 dy = min2(h, v);
             }
+            tourne = (rg > e && dy < rg) || (rd > e && dy < rd);
+        }
+        if (!m->dedans && dans) {                        /* sous la boîte, sauf ses coins */
+            s0 = bas ? max2(b0, gauche + max2(m->r[0], m->r[3])) : b0;
+            s1 = bas ? min2(b1, droite - max2(m->r[1], m->r[2])) : b1;
+        } else if (m->dedans && ly == 256 && !tourne) {  /* loin des bords, une ombre intérieure est nulle */
+            s0 = max2(p0, b0);
+            s1 = min2(p1, b1);
         }
         coupe = masquer(&z, 0, 0, 0, 0, 0, j);
-        for (i = 0; i < n; i++, d += 3) {
-            int p = colonnes[i] * ly >> 8, x = (z.x0 + i - k->ox) * 64 + 32;
-            int r = x - m->x0 < m->x1 - x ? rg : rd, dx = min2(x - m->x0, m->x1 - x);
-            if (r > e && dx < r && dy < r) {
-                long u = r - dx, w = r - dy;
-                p = min2(p, cumul(r - (int)racine((unsigned long)(u * u + w * w)), e));
+        d = RANGEE(k, z.x0 + de, j);
+        for (i = de; i < a_; i++, d += 3) {
+            int p;
+            unsigned f;
+            if (i >= s0 && i < s1) {
+                d += 3 * (s1 - i);
+                i = s1;
+                if (i >= a_) break;
+            }
+            p = colonnes[i] * ly >> 8;
+            if (tourne) {
+                int x = (z.x0 + i - k->ox) * 64 + 32, r = x - m->x0 < m->x1 - x ? rg : rd, dx = min2(x - m->x0, m->x1 - x);
+                if (r > e && dx < r && dy < r) {
+                    long u = r - dx, w = r - dy;
+                    p = min2(p, cumul(r - (int)racine((unsigned long)(u * u + w * w)), e));
+                }
             }
             if (m->dedans) p = 256 - p;
             if (dans && i >= b0 && i < b1) {
                 int c = bas ? hors[i] : 255;
                 p = p * (m->dedans ? c : 255 - c) / 255;
-            } else if (m->dedans) continue;
+            }
             if (coupe) p = p * masque[i] / 255;
             p = p * o->alpha >> 8;
-            if (p > 0) fondre(d, o->couleur, min2(p, 255));
+            if (p <= 0) continue;
+            f = LIRE3(d);
+            if (p == vu_p && f == vu) {                  /* comme le pixel d'avant */
+                ECRIRE3(d, mele);
+                continue;
+            }
+            fondre(d, o->couleur, min2(p, 255));
+            vu_p = p, vu = f, mele = LIRE3(d);
         }
     }
 }
@@ -319,18 +367,19 @@ static int pixels_de(const struct Cadre *k, unsigned n, const unsigned char **p,
 
 static void image(const struct Cadre *k, const struct Affiche *a, const struct Op *o)
 {
-    const unsigned char *p, *cle, *op;
+    const unsigned char *p, *cle;
     long pas = 0;
     struct Fenetre z;
-    int j;
+    int j, op;
     if (!fenetre(k, a, o, o->x, o->y, o->l, o->h, &z) || pixels_de(k, (unsigned)o->n, &p, &pas) != PEINTURE_IMAGE_PRETE) return;
-    cle = p + (long)o->h * pas;                          /* image.h */
-    op = cle[0] == IMAGE_AVEC_OPACITE ? cle + IMAGE_CLE : 0;
+    cle = image_cle_lue(p, pas, o->h);                   /* image.h */
+    op = cle[0] == IMAGE_AVEC_OPACITE;
     cle = cle[0] && !op ? cle + 1 : 0;
     for (j = z.y0; j < z.y1; j++) {
         const unsigned char *m = masquer(&z, 0, 0, 0, 0, 0, j) ? masque : 0;
-        copier(RANGEE(k, z.x0, j), p + (long)(j - k->oy - o->y) * pas + (long)(z.x0 - k->ox - o->x) * 3, z.x1 - z.x0, cle,
-               op ? op + (long)(j - k->oy - o->y) * o->l + (z.x0 - k->ox - o->x) : 0, m, o->alpha);
+        const int y = j - k->oy - o->y, x = z.x0 - k->ox - o->x;
+        const unsigned char *s = image_ligne(p, pas, y);
+        if (s) copier(RANGEE(k, z.x0, j), s + 3L * x, z.x1 - z.x0, cle, op ? image_opacites(p, pas, o->l, o->h, y) + x : 0, m, o->alpha);
     }
 }
 
@@ -339,21 +388,23 @@ static int reste(int a, int b) { return (a %= b) < 0 ? a + b : a; }
 static void carreaux(const struct Cadre *k, const struct Affiche *a, const struct Op *o)   /* un fond, ou un masque */
 {
     const struct Carreau *c = (const struct Carreau *)o->p;
-    const unsigned char *p, *cle, *op;
+    const unsigned char *p, *cle;
     long pas = 0;
     struct Fenetre z;
-    int j, x, n;
+    int j, x, n, op;
     if (!c || c->l <= 0 || c->h <= 0 || !fenetre(k, a, o, o->x, o->y, o->l, o->h, &z) || pixels_de(k, (unsigned)o->n, &p, &pas) != PEINTURE_IMAGE_PRETE) return;
-    cle = p + (long)c->h * pas;
-    op = cle[0] == IMAGE_AVEC_OPACITE ? cle + IMAGE_CLE : 0;
+    cle = image_cle_lue(p, pas, c->h);
+    op = cle[0] == IMAGE_AVEC_OPACITE;
     cle = cle[0] && !op ? cle + 1 : 0;
     for (j = z.y0; j < z.y1; j++) {
-        const unsigned char *s = p + (long)reste(j - k->oy - c->y, c->h) * pas, *m = masquer(&z, 0, 0, 0, 0, 0, j) ? masque : 0;
+        const int y = reste(j - k->oy - c->y, c->h);
+        const unsigned char *s = image_ligne(p, pas, y), *w0 = s && op ? image_opacites(p, pas, c->l, c->h, y) : 0, *m = masquer(&z, 0, 0, 0, 0, 0, j) ? masque : 0;
+        if (!s) continue;
         for (x = z.x0; x < z.x1; x += n) {
             int t = reste(x - k->ox - c->x, c->l);
             n = min2(c->l - t, z.x1 - x);
             if (o->genre == OP_MASQUE) {
-                const unsigned char *v = op ? op + (long)reste(j - k->oy - c->y, c->h) * c->l + t : 0, *w = s + 3L * t;
+                const unsigned char *v = w0 ? w0 + t : 0, *w = s + 3L * t;
                 unsigned char *d = RANGEE(k, x, j);
                 int i;
                 for (i = 0; i < n; i++, d += 3, w += 3) {
@@ -364,7 +415,7 @@ static void carreaux(const struct Cadre *k, const struct Affiche *a, const struc
                 }
                 continue;
             }
-            copier(RANGEE(k, x, j), s + 3L * t, n, cle, op ? op + (long)reste(j - k->oy - c->y, c->h) * c->l + t : 0, m ? m + (x - z.x0) : 0, o->alpha);
+            copier(RANGEE(k, x, j), s + 3L * t, n, cle, w0 ? w0 + t : 0, m ? m + (x - z.x0) : 0, o->alpha);
         }
     }
 }
@@ -474,7 +525,7 @@ static void degrade(const struct Cadre *k, const struct Affiche *a, const struct
     const struct Degrade *g = (const struct Degrade *)o->p;
     const short *r = g->coins ? g->coins->r : 0;
     struct Fenetre z;
-    int i, j, n;
+    int i, j, n, entiere = -1;                           /* une rangée opaque et sans masque : les autres sont les mêmes si tout va de gauche à droite */
     long long pas = 0;
     if (!fenetre(k, a, o, o->x, o->y, o->l, o->h, &z)) return;
     if (encre) {
@@ -490,7 +541,12 @@ static void degrade(const struct Cadre *k, const struct Affiche *a, const struct
         long y = j - k->oy - o->y, x = z.x0 - k->ox - o->x;
         int t = 0, q = 0, v = 0, dt = 0, vieux = -1, u = 0, reste_u = 0, pas_u = 0, pas_r = 0, dist = 0, carre = 0, vieille = -1;
         long ligne_v = 0;
+        int opaque = 1;
         unsigned c = 0;
+        if (entiere >= 0 && !m) {
+            memcpy(d, RANGEE(k, z.x0, entiere), (size_t)n * 3);
+            continue;
+        }
         if (g->rond) {
             long num = (2 * x + 1 - g->cx) * 1000;       /* en millièmes de rayon ; loin au-delà de lui, la dernière couleur */
             long vl = (2 * y + 1 - g->cy) * 1000 / g->dy;
@@ -514,7 +570,7 @@ static void degrade(const struct Cadre *k, const struct Affiche *a, const struct
                 c = teintes[t];
                 if (m) for (i = 0; i < n; i++, d += 3) fondre(d, c, m[i] * q / 255);
                 else if (q == 255) remplir(d, n, c);
-                else for (i = 0; i < n; i++, d += 3) fondre(d, c, q);
+                else voiler(d, n, c, q);
                 continue;
             }
             if (t0 > 0x3FFFFFFF) t0 = 0x3FFFFFFF;
@@ -543,10 +599,12 @@ static void degrade(const struct Cadre *k, const struct Affiche *a, const struct
             }
             {
                 int w = m ? m[i] * q / 255 : q;
+                opaque &= w == 255;
                 if (w == 255) d[0] = (unsigned char)(c >> 16), d[1] = (unsigned char)(c >> 8), d[2] = (unsigned char)c;
                 else if (w) fondre(d, c, w);
             }
         }
+        if (opaque && !m && !g->rond && !g->dy) entiere = j;
     }
 }
 
@@ -724,21 +782,23 @@ static void ombre_lettres(const struct Cadre *k, const struct Affiche *a, struct
 static void ombre_image(const struct Cadre *k, const struct Affiche *a, struct Lisse *l, const struct Op *o)
 {
     const struct Carreau *c = (const struct Carreau *)o->p;
-    const unsigned char *p, *cle, *op;
-    int loin = 3 * o->style + 1, i, j, x0, x1;
+    const unsigned char *p, *cle;
+    int loin = 3 * o->style + 1, i, j, x0, x1, op;
     long pas = 0;
     struct Fenetre z;
     struct Toile t;
     if (!o->alpha || !fenetre(k, a, o, o->x, o->y, o->l, o->h, &z) || pixels_de(k, (unsigned)o->n, &p, &pas) != PEINTURE_IMAGE_PRETE) return;
-    cle = p + (long)c->h * pas;
-    op = cle[0] == IMAGE_AVEC_OPACITE ? cle + IMAGE_CLE : 0;
+    cle = image_cle_lue(p, pas, c->h);
+    op = cle[0] == IMAGE_AVEC_OPACITE;
     cle = cle[0] && !op ? cle + 1 : 0;
     if (!toile_ouvrir(l, &t, z.x0 - loin, z.y0 - loin, z.x1 + loin, z.y1 + loin)) return;
     x0 = max2(0, t.x0 - k->ox - c->x);
     x1 = min2(c->l, t.x0 + t.l - k->ox - c->x);
     for (j = max2(0, t.y0 - k->oy - c->y); j < min2(c->h, t.y0 + t.h - k->oy - c->y); j++) {
         unsigned char *d = t.p + (long)(j + c->y + k->oy - t.y0) * t.l + (x0 + c->x + k->ox - t.x0);
-        const unsigned char *v = p + (long)j * pas + 3L * x0, *w = op ? op + (long)j * c->l + x0 : 0;
+        const unsigned char *v = image_ligne(p, pas, j), *w = v && op ? image_opacites(p, pas, c->l, c->h, j) + x0 : 0;
+        if (!v) continue;
+        v += 3L * x0;
         for (i = x0; i < x1; i++, v += 3) *d++ = (unsigned char)(w ? *w++ : cle && v[0] == cle[0] && v[1] == cle[1] && v[2] == cle[2] ? 0 : 255);
     }
     etaler(&t, o->style * 64);
@@ -813,10 +873,11 @@ static void zone(const struct Cadre *k, const struct Affiche *a, const struct Op
 
 static void champ(const struct Cadre *k, const struct Affiche *a_, const struct Op *o, const struct Champ *c, struct Lisse *l, int choisi)
 {
-    const struct Boite *b = (const struct Boite *)o->p;
+    static const struct Retrait aucun;
+    const struct Retrait *b = o->p ? (const struct Retrait *)o->p : &aucun;
     const struct LisseSorte *s = &l->sortes[o->sorte];
     struct Fenetre z;
-    int x = o->x + ((b->b[3] + b->r[3]) >> 6), y = o->y + ((b->b[0] + b->r[0]) >> 6), w = o->l - ((b->b[1] + b->b[3] + b->r[1] + b->r[3]) >> 6), h = o->h - ((b->b[0] + b->b[2] + b->r[0] + b->r[2]) >> 6);
+    int x = o->x + b->x, y = o->y + b->y, w = o->l - b->l, h = o->h - b->h;
     int n = 0, debut = 0, i, gris = 0, saisi = k->pt->saisie && o->lien && o->lien == k->pt->saisie_lien;
     const char *t;
     static char etoiles[CHAMP_MAX + 1];

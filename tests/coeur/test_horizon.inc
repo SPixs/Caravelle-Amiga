@@ -283,6 +283,86 @@ static int compter(int x0, int y0, int x1, int y1, int sorte)
     return n;
 }
 
+static void essais_horizon_figee(void)                   /* S187 : une page figée se peint, défile et se clique comme avant ; dégelée, elle se refait pareille */
+{
+    static unsigned char avant[2][800 * 600 * 3];
+    static char adresses[400][200];
+    static const char liens[] = "<!DOCTYPE html><style>#a::before{content:'avant '}#a{text-transform:uppercase;text-shadow:2px 2px red}.x{margin-top:900px}</style>"
+        "<p id=a>texte <a href=#bas>bas</a> <a href=#rien>rien</a> <a href='page.html#bas'>ailleurs</a><ol><li>un<li>deux</ol><form><input value=v size=9><input type=submit></form><p class=x id=bas>bas";
+    int k, j;
+    for (k = 0; k == 0 || pages_horizon[k - 1]; k++) {
+        char nom[128], *html = NULL;
+        long n = 0;
+        unsigned nb, i;
+        unsigned long avant_octets;
+        if (k) {
+            snprintf(nom, sizeof(nom), "tests/coeur/horizon/%s.html", pages_horizon[k - 1]);
+            if (!(html = lire_essai(nom, &n))) continue;
+        }
+        moteur_charger(html ? html : liens, html ? n : (long)sizeof(liens) - 1, 97);
+        for (j = 0; j < 2; j++) {
+            peindre_horizon(j * 500);
+            memcpy(avant[j], surface_horizon, sizeof(surface_horizon));
+        }
+        nb = moteur_essai.d.nb_liens;
+        for (i = 1; i <= nb && i < 400; i++) snprintf(adresses[i], sizeof(adresses[i]), "%s", page_lien(&page_essai, i) ? page_lien(&page_essai, i) : "");
+        if (!k) VERIFIER(moteur_ancre(&moteur_essai, "bas") > 900 && moteur_ancre(&moteur_essai, "rien") < 0);
+        j = k ? 0 : (int)moteur_ancre(&moteur_essai, "bas");
+        avant_octets = moteur_essai.styles.pris + moteur_essai.boites.pris + moteur_essai.liste.pris;
+        VERIFIER(moteur_figer(&moteur_essai) && !moteur_essai.boites.pris && !moteur_essai.styles.pris && moteur_essai.liste.pris < avant_octets / 2);
+        if (!k) VERIFIER(moteur_ancre(&moteur_essai, "bas") == j && moteur_ancre(&moteur_essai, "rien") < 0);
+        VERIFIER(!moteur_lister(&moteur_essai) && !moteur_disposer(&moteur_essai) && moteur_essai.pret);   /* rien ne se refait tant qu'elle est figée */
+        for (j = 0; j < 2; j++) {
+            peindre_horizon(j * 500);
+            VERIFIER(!memcmp(avant[j], surface_horizon, sizeof(surface_horizon)));
+        }
+        VERIFIER(moteur_essai.d.nb_liens == nb);
+        for (i = 1; i <= nb && i < 400; i++) VERIFIER(!strncmp(adresses[i], page_lien(&page_essai, i) ? page_lien(&page_essai, i) : "", sizeof(adresses[i]) - 1));
+        if (k % 2) {
+            moteur_degeler(&moteur_essai);
+        } else {                                         /* une autre fenêtre la dégèle aussi */
+            moteur_taille(&moteur_essai, 700, 600);
+            VERIFIER(!moteur_essai.figee && moteur_disposer(&moteur_essai));
+            moteur_taille(&moteur_essai, 800, 600);
+        }
+        VERIFIER(moteur_feuilles_finies(&moteur_essai) && moteur_disposer(&moteur_essai));
+        for (j = 0; j < 2; j++) {
+            peindre_horizon(j * 500);
+            VERIFIER(!memcmp(avant[j], surface_horizon, sizeof(surface_horizon)));
+        }
+        page_fermer(&page_essai);
+        free(html);
+    }
+}
+
+static void essais_horizon_rendues(void)                 /* S187 : le texte des feuilles rendu dès qu'il est lu ; la page figée, puis dégelée, les redemande */
+{
+    static const char page[] = "<!DOCTYPE html><link rel=stylesheet href=un.css><link rel=stylesheet href=deux.css><style>p{margin:3px}</style><p id=a>un</p><p class=b>deux</p>";
+    static const char *const textes[] = {"p{color:#ff0000;background:url(x.png);--v:calc(1px + 2px)}", "/* une */ .b{width:var(--v);height:50px;background:#00ff00} @media (min-width:100px){#a{height:40px;background:#0000ff}}"};
+    static unsigned char avant[800 * 600 * 3];
+    struct FeuilleMoteur *f;
+    int tour, k, nb;
+    moteur_charger(page, (long)sizeof(page) - 1, 97);
+    for (tour = 0; tour < 3; tour++) {
+        for (nb = 0; (f = moteur_feuille(&moteur_essai)) != NULL; nb++) {
+            char *t;
+            k = !strcmp(f->adresse, "deux.css");
+            t = strcpy(malloc(strlen(textes[k]) + 1), textes[k]);
+            moteur_feuille_tenue(&moteur_essai, f, t, strlen(t), f->adresse);
+            VERIFIER(moteur_feuille_sert(&moteur_essai, t) == (f->etat != FEUILLE_LUE));
+            if (f->etat == FEUILLE_LUE) moteur_feuille_rendue(&moteur_essai, t), free(t);
+        }
+        VERIFIER(nb == (tour == 1 ? 0 : 2) && moteur_feuilles_finies(&moteur_essai));
+        if (tour != 1) VERIFIER(moteur_disposer(&moteur_essai));
+        peindre_horizon(0);
+        if (!tour) memcpy(avant, surface_horizon, sizeof(avant));
+        VERIFIER(!memcmp(avant, surface_horizon, sizeof(avant)) && point(400, 20, 0, 0, 255, 0) && point(12, 70, 0, 255, 0, 0));
+        if (tour) moteur_degeler(&moteur_essai);
+        else VERIFIER(moteur_figer(&moteur_essai));
+    }
+    page_fermer(&page_essai);
+}
+
 static void essais_horizon_couches(void)                 /* S171 : les places et les couleurs sont celles de Chrome */
 {
     static const char page[] =
@@ -438,7 +518,6 @@ static void places_noter(void *ctx, const char *t, int n)
 }
 static void places_de(const char *page, struct ReglesGardees *g, char *d)
 {
-    static int table[5 * 41];
     memset(&page_essai, 0, sizeof(page_essai));
     moteur_ouvrir(&moteur_essai, &page_essai, g == &regles_suivies && g->pretes ? 0 : &lisse_essai, 800, 600, allouer, liberer, NULL, 64UL << 20);
     moteur_essai.d.lisse = &lisse_essai;
@@ -447,7 +526,7 @@ static void places_de(const char *page, struct ReglesGardees *g, char *d)
     moteur_terminer(&moteur_essai);
     places_n = 0;
     d[0] = 0;
-    if (moteur_disposer(&moteur_essai)) geometrie_ecrire(&moteur_essai.d, 40, table, places_noter, d);
+    if (moteur_disposer(&moteur_essai)) geometrie_ecrire(&moteur_essai.d, 40, &moteur_essai.boites, places_noter, d);
     moteur_fermer(&moteur_essai);
 }
 static void essais_horizon_feuilles(void)
@@ -492,6 +571,68 @@ static void essais_horizon_feuilles(void)
     reserve_vider(&regles_suivies.r);
 }
 
+/* S194 : une feuille lue par morceaux, coupée entre deux règles, met la page comme la feuille entière ; un long <style> de même. */
+static void essais_horizon_morceaux(void)
+{
+    static const char *const coupes[][2] = {
+        {"a{b:c}d{e:f", "a{b:c}"}, {"a{b:c}  d{e:f}", "a{b:c}  d{e:f}"}, {"@media x{a{b:c}d{e:f}", ""}, {"@media x{a{b:c}}d{", "@media x{a{b:c}}"},
+        {"a{b:\"}\"}c", "a{b:\"}\"}"}, {"a{b:\"}\" ", ""}, {"/* } */a{b:c}/* {", "/* } */a{b:c}"}, {"a{b:c/* } */}d", "a{b:c/* } */}"}, {"@import 'x';a", "@import 'x';"},
+        {"a:not(b;c){d:e}f", "a:not(b;c){d:e}"}, {"a\\{b{c:d}e", "a\\{b{c:d}"}, {"", ""}, {"a", ""}, {"a{b:url(x)}/", "a{b:url(x)}"},
+    };
+    static char css[60000], page[70000], places[2][20000];
+    unsigned k, n = 0;
+    int j, pas;
+    for (k = 0; k < sizeof(coupes) / sizeof(coupes[0]); k++) {
+        const unsigned long l = cascade_coupe(coupes[k][0], strlen(coupes[k][0]));
+        if (l != strlen(coupes[k][1])) fprintf(stderr, "cascade_coupe(%s) : %lu\n", coupes[k][0], l);
+        VERIFIER(l == strlen(coupes[k][1]));
+    }
+    for (k = 0; k < 400; k++)
+        n += (unsigned)sprintf(css + n, "%s.c%u{width:%upx;content:\"}{\"}/* { */@media (min-width:%upx){.c%u{height:%upx}#p%u>.c%u:not([x=\"}\"]){margin-left:%upx}}\n", k % 7 ? "" : "@layer u{.c1{top:0}}", k, 20 + k,
+                               k % 3 ? 100 : 9000, k, 3 + k % 11, k, k, k % 13);
+    for (j = 0; j < 2; j++) {                            /* 0 : une feuille liée ; 1 : un <style> */
+        n = (unsigned)sprintf(page, "<!DOCTYPE html>%s%s%s<body>", j ? "<style>" : "<link rel=stylesheet href=x.css>", j ? css : "", j ? "</style>" : "");
+        for (k = 0; k < 400; k += 9) n += (unsigned)sprintf(page + n, "<div id=p%u><div id=e%u class=c%u>a</div></div>", k, k, k);
+        for (pas = 0; pas < 4; pas++) {
+            static const int tailles[4] = {0, 1, 97, 5000};
+            struct FeuilleMoteur *f;
+            unsigned m = 0;
+            char id[12];
+            moteur_charger(page, (long)n, j && pas ? tailles[pas] * 3 : (long)n);
+            while (!j && (f = moteur_feuille(&moteur_essai)) != NULL) {
+                unsigned long de = 0, a, fin = strlen(css);
+                if (!pas) {
+                    moteur_feuille_venue(&moteur_essai, f, css, fin, "http://h/x.css");
+                    continue;
+                }
+                for (a = 0; a < fin;) {
+                    long lu;
+                    char *q;
+                    a = a + (unsigned long)tailles[pas] < fin ? a + (unsigned long)tailles[pas] : fin;
+                    q = malloc(a - de + 1);              /* un bloc à elle : rien ne doit y rester */
+                    memcpy(q, css + de, a - de);
+                    lu = moteur_feuille_morceau(&moteur_essai, f, q, a - de, "http://h/x.css", a == fin);
+                    memset(q, 'x', a - de);
+                    free(q);
+                    VERIFIER(lu >= 0 && (unsigned long)lu <= a - de);
+                    de += (unsigned long)lu;
+                }
+                VERIFIER(f->etat == FEUILLE_LUE);
+            }
+            VERIFIER(moteur_feuilles_finies(&moteur_essai) && moteur_disposer(&moteur_essai));
+            for (k = 0; k < 400; k += 9) {
+                struct Place64 q = {0, 0, 0, 0, 0};
+                sprintf(id, "e%u", k);
+                placer_essai(moteur_essai.d.racine, 0, 0, css_empreinte(id, (int)strlen(id)), &q);
+                VERIFIER(q.vu);
+                m += (unsigned)sprintf(places[pas != 0] + m, "%d %d %d %d;", q.x0, q.y0, q.x1, q.y1);
+            }
+            if (pas) VERIFIER(!strcmp(places[0], places[1]));
+            page_fermer(&page_essai);
+        }
+    }
+}
+
 static void essais_horizon_titre(void)                   /* celui de la fenêtre : ses signes ramenés au Latin-1 */
 {
     static const char page[] = "<!DOCTYPE html><title>\n MicroMiga \xE2\x80\x93 L\xE2\x80\x99\xC3\xA9t\xC3\xA9&nbsp;&hellip; \xE4\xB8\xAD\xE6\x96\x87 &amp; \xD0\x9C\xD0\xB8\xD1\x80 </title><p>a";
@@ -515,7 +656,6 @@ static void essais_scripts(void)
 {
     static const char suite[] = "<script src='/a.js'></script><SCRIPT data-src=x type=\"text/plain\" src=/b.js></SCRIPT><script defer src=\"https://www.googletagmanager.com/g.js\"></script>"
                                 "<script type=module src=\"c.js?x=1&amp;y=2\"></script>";
-    static int table[5 * 11];
     unsigned long i = 0;
     int l = 0, k;
     const char *t;
@@ -528,6 +668,17 @@ static void essais_scripts(void)
     VERIFIER((t = scripts_suivant(suite, sizeof(suite) - 1, &i, &l)) != 0 && l == 5 && !strncmp(t, "/a.js", 5));
     VERIFIER((t = scripts_suivant(suite, sizeof(suite) - 1, &i, &l)) != 0 && l == 16 && !strncmp(t, "c.js?x=1&amp;y=2", 16));
     VERIFIER(!scripts_suivant(suite, sizeof(suite) - 1, &i, &l));
+    {                                                    /* S194 : ni un commentaire, ni ce qu'un script en ligne écrit, ni la version d'avant les modules */
+        static const char p[] = "<!--[if lt IE 9]><script src=/vieux.js></script><![endif]--><script>document.write('<script src=/ecrit.js><\\/script>')</script>"
+                                "<script nomodule src=/legs.js></script><script type=\"module\" nomodule src=/m.js></script><script src=/fin.js";
+        char a[64];
+        struct Url base;
+        i = 0;
+        VERIFIER((t = scripts_suivant(p, sizeof(p) - 1, &i, &l)) != 0 && l == 5 && !strncmp(t, "/m.js", 5));
+        VERIFIER((t = scripts_suivant(p, sizeof(p) - 1, &i, &l)) != 0 && l == 7 && !strncmp(t, "/fin.js", 7) && !scripts_suivant(p, sizeof(p) - 1, &i, &l));
+        VERIFIER(url_lire(&base, "https://a.fr/b/c") == URL_OK && scripts_adresse(&base, "d.js?x=1&amp;y=2", 16, a, sizeof(a)) && !strcmp(a, "https://a.fr/b/d.js?x=1&y=2"));
+        VERIFIER(!scripts_adresse(&base, "d.js?x=1&amp;y=2", 16, a, 12));
+    }
 
     VERIFIER(scripts_acceptable(1000, 900, 9000, 0) && !scripts_acceptable(5000, 4400, 9000, 0) && scripts_acceptable(205, 150, 9000, 0) && !scripts_acceptable(365, 4, 9000, 0) && scripts_acceptable(20, 5, 9000, 0));
     {
@@ -563,7 +714,7 @@ static void essais_scripts(void)
 
     /* leur place, en pixels : numéro, x, y, largeur, hauteur */
     geometrie_essai[0] = 0;
-    VERIFIER(geometrie_ecrire(&moteur_essai.d, 10, table, geometrie_noter, 0) == 4);
+    VERIFIER(geometrie_ecrire(&moteur_essai.d, 10, &moteur_essai.boites, geometrie_noter, 0) == 4);
     VERIFIER(!strncmp(geometrie_essai, "\n5 0 0 200 20 ", 14) && strstr(geometrie_essai, "\n7 0 ") && strstr(geometrie_essai, "\n9 "));
     page_fermer(&page_essai);
 
@@ -671,19 +822,44 @@ static void essais_scripts(void)
     page_fermer(&page_essai);
 }
 
+/* S190 : un clic sur un bandeau ne va pas au lien qu'il cache ; et la place d'un élément à script, pour le retrouver. */
+static unsigned lien_sous(int x, int y) { const struct Op *o = affiche_a(&moteur_essai.affiche, x, y); return o ? o->lien : 0; }
+static void essais_horizon_dessous(void)
+{
+    const char *t = "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><a href=/a style='display:block;height:200px;background:#fff'>Un lien</a>"
+                    "<div style='position:absolute;top:20px;left:0;width:300px;height:40px;background:#fff'>Un bandeau <a href=/b>oui</a></div>"
+                    "<div style='position:absolute;top:80px;left:0;width:300px;height:40px;background:rgba(0,0,0,.2)'>Un voile</div>"
+                    "<div style='position:absolute;top:140px;left:0;width:300px;height:40px;border-top:3px solid red'>Un bord</div>"
+                    "<div><script>1</script><p><noscript>x</noscript><i>a</i><button data-cvl=7 class=' un  deux '><b style='background:#fff'>Oui</b></button></p></div>"
+                    "<div id=x></div><div id=x><s data-cvl=8></s></div><div id=y><s></s><s data-cvl=9></s></div>";
+    char c[300];
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(lien_sous(500, 30) == 1 && lien_sous(250, 30) == 0 && lien_sous(100, 30) == 2);
+    VERIFIER(lien_sous(250, 100) == 1 && lien_sous(250, 141) == 1 && lien_sous(250, 160) == 1);
+    VERIFIER(moteur_chemin_script(&moteur_essai, 7, c, sizeof(c)) && !strcmp(c, "@ 4 0 1\tundeux"));
+    VERIFIER(moteur_chemin_script(&moteur_essai, 8, c, sizeof(c)) && !strcmp(c, "@ 6 0\t"));
+    VERIFIER(moteur_chemin_script(&moteur_essai, 9, c, sizeof(c)) && !strcmp(c, "@#y 1\t"));
+    VERIFIER(!moteur_chemin_script(&moteur_essai, 10, c, sizeof(c)) && !moteur_chemin_script(&moteur_essai, 7, c, 100));
+    page_fermer(&page_essai);
+}
+
 static void essais_horizon(void)
 {
     essais_scripts();
     essais_horizon_feuilles();
+    essais_horizon_morceaux();
     essais_horizon_titre();
     essais_horizon_lettres();
     essais_horizon_places();
     essais_horizon_coupes();
     essais_horizon_deux_places();
     essais_horizon_peinture();
+    essais_horizon_figee();
+    essais_horizon_rendues();
     essais_horizon_couches();
     essais_horizon_sans_scripts();
     essais_horizon_poids();
     essais_horizon_remplace_mot();
+    essais_horizon_dessous();
     essais_horizon_robustesse();
 }

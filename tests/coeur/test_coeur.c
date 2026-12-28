@@ -5125,6 +5125,52 @@ static void essais_entete(void)
 
 #include "test_pixel.inc"
 #include "test_quotidien.inc"
+#include "bouts.h"
+#include "masque.h"
+#include "test_gzip.inc"
+
+/* S194 : une image en bandes a les pixels de la même d'un bloc ; seulement ses lignes utiles, s'il le faut. */
+static void essais_bandes(void)
+{
+    static const unsigned char fond[3] = {10, 20, 30};
+    int k, y, dec, l = 37, h = 90;
+    for (k = 0; k < 3; k++) {
+        const char *nom = k ? essais_progressifs[k].progressif : essais_progressifs[0].base;
+        unsigned long n, t;
+        unsigned char *o = lire_fichier(nom, &n), *w, *bloc_;
+        int e = 0;
+        VERIFIER(o != NULL);
+        if (!o || !(t = image_travail_fin(o, n, l, h, NULL, &e, NULL))) continue;
+        w = malloc(t);
+        bloc_ = malloc((size_t)l * 3 * (size_t)h);
+        VERIFIER(image_preparer_fin(o, n, l, h, NULL, w, t, bloc_, l * 3L, fond, NULL) == JPEG_OK);
+        for (dec = 0; dec < 8; dec++) {
+            const int nb = (h + (1 << dec) - 1) >> dec;
+            struct ImageBandes *q = calloc(1, sizeof(*q) + (size_t)nb * sizeof(q->b[0]));
+            unsigned long sert[IMAGE_SERT] = {0};
+            int j, faux = 0, absentes = 0;
+            sert[0] = 2;                                 /* les lignes 32 à 63 */
+            q->dec = dec, q->nb = nb;
+            for (j = 0; j < nb; j++) if (!(dec & 1) || image_sert(sert, (long)j << dec, (long)(j + 1) << dec)) q->b[j] = malloc((size_t)l * 4 << dec);
+            VERIFIER(image_couvre(q, sert) && image_couvre(q, NULL) == (!(dec & 1) || dec == 7));
+            VERIFIER(image_preparer_fin(o, n, l, h, NULL, w, t, (unsigned char *)q, -(l * 3L), fond, NULL) == JPEG_OK);
+            for (y = 0; y < h; y++) {
+                const unsigned char *a = image_ligne((unsigned char *)q, -(l * 3L), y);
+                if (a) faux |= memcmp(a, bloc_ + (size_t)y * (size_t)l * 3, (size_t)l * 3) != 0;
+                else absentes++, faux |= y >= 32 && y < 64;
+            }
+            VERIFIER(!faux && (dec & 1 ? absentes > 0 || dec == 7 : !absentes));
+            VERIFIER(image_ligne(bloc_, l * 3L, 5) == bloc_ + 5 * l * 3 && image_opacites((unsigned char *)q, -(l * 3L), l, h, 40) == q->b[40 >> dec] + ((long)l * 3 << dec) + (40 & ((1 << dec) - 1)) * l);
+            sert[0] = 6;
+            VERIFIER(!(dec & 1) || dec == 7 || !image_couvre(q, sert));
+            for (j = 0; j < nb; j++) free(q->b[j]);
+            free(q);
+        }
+        free(w);
+        free(bloc_);
+        free(o);
+    }
+}
 
 int main(void)
 {
@@ -5141,6 +5187,10 @@ int main(void)
     essais_jpeg();
     essais_grand();
     essais_progressif();
+    essais_gzip();
+    essais_bouts();
+    essais_masque();
+    essais_bandes();
     essais_vp8l();
     essais_webp_perte();
     essais_png_gif();

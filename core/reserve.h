@@ -9,15 +9,22 @@
 #define RESERVE_H
 
 #define RESERVE_BLOC 16384UL   /* chaque demande au système : 16 Kio, sous la limite de 64 Kio du choix A4 */
+#define RESERVE_PETIT 4096UL   /* et ce qu'elle essaie quand il refuse : la mémoire qui reste est souvent en morceaux */
 
 typedef void *(*Allouer)(unsigned long taille, void *ctx);
 typedef void (*Liberer)(void *bloc, unsigned long taille, void *ctx);
+/* S194 : là où la mémoire est en miettes, le plus grand trou qu'on ait sous la main, d'au moins mini octets et d'au plus *taille : *taille dit sa longueur ; NULL sans. Et son
+   retour. */
+typedef void *(*Trouer)(unsigned long mini, unsigned long *taille, void *ctx);
+typedef void (*Combler)(void *trou, void *ctx);
 
 struct BlocReserve;
 
 struct Reserve {
     Allouer allouer;
     Liberer liberer;
+    Trouer trouer;               /* essayé avant allouer ; NULL sans : à poser après reserve_ouvrir, avec combler */
+    Combler combler;
     void *ctx;
     struct BlocReserve *blocs;   /* le bloc courant en tête */
     unsigned long budget;        /* octets que la réserve peut demander au système, blocs entiers */
@@ -31,6 +38,10 @@ void reserve_ouvrir(struct Reserve *r, Allouer allouer, Liberer liberer, void *c
 void *reserve_prendre(struct Reserve *r, unsigned long taille);
 /* S160 : de même, de n'importe quelle taille : au-delà d'un quart de bloc, d'un seul tenant (moteur d'Horizon seulement). */
 void *reserve_grand(struct Reserve *r, unsigned long taille);
+/* Le dernier morceau pris, de taille octets, n'en gardera que neuve. */
+void reserve_reduire(struct Reserve *r, const void *p, unsigned long taille, unsigned long neuve);
+/* Ce morceau vient-il de cette réserve ? *ici : NULL au premier appel ; le bloc de la dernière réponse, essayé d'abord. */
+int reserve_contient(const struct Reserve *r, const void *p, const struct BlocReserve **ici);
 /* Rend tous les blocs au système. La réserve peut ensuite être rouverte. */
 void reserve_vider(struct Reserve *r);
 #endif

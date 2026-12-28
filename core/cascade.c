@@ -6,6 +6,12 @@
 #include "proprietes.inc"
 
 static void *prendre(struct Cascade *c, unsigned long n);
+/* Un morceau de la feuille en lecture, recopié : les mêmes valeurs reviennent souvent, elles n'y sont qu'une fois. */
+static const char *tenir(struct Cascade *c, const char *t, int n)
+{
+    return c->lue && t >= c->lue && t <= c->lue_fin && n >= 0 ? arbre_interner(c->arbre, t, n) : t;
+}
+
 #include "css_valeurs.inc"
 
 static void *prendre(struct Cascade *c, unsigned long n)
@@ -67,7 +73,7 @@ static int propriete(const char *t, int n)
 }
 
 /* Les déclarations t[0..n) d'une règle ou d'un style=, dans un bloc. */
-static struct Bloc *lire_bloc(struct Cascade *c, const char *t, int n)
+static struct Bloc *lire_bloc(struct Cascade *c, const char *t, int n)   /* ses textes restent à tenir (bloc_tenir) */
 {
     static struct Decl petit[BLOC_PETIT];
     struct Recolte z;
@@ -135,22 +141,28 @@ static struct Bloc *lire_bloc(struct Cascade *c, const char *t, int n)
         }
         if ((k = propriete(t + d, m)) != 0) lire_decl(&l, k, vt, w);
     }
-    if (!z.nb || !(b = (struct Bloc *)prendre(c, sizeof(*b))) || !(b->d = (struct Decl *)prendre(c, (unsigned long)z.nb * sizeof(struct Decl)))) return 0;
+    if (!z.nb || !(b = (struct Bloc *)prendre(c, offsetof(struct Bloc, d) + (unsigned long)z.nb * sizeof(struct Decl)))) return 0;
     for (k = 0; k < z.nb; k++) b->d[k] = z.d[k];
     b->nb = z.nb;
     return b;
+}
+
+static void bloc_tenir(struct Cascade *c, struct Bloc *b)
+{
+    int k;
+    for (k = 0; k < b->nb; k++) if (b->d[k].t) b->d[k].t = tenir(c, b->d[k].t, b->d[k].prop == P_PERSO ? b->d[k].b : b->d[k].a);
 }
 
 /* Ce qu'un élément doit porter pour convenir : un identifiant, une classe, une balise, un attribut. */
 static void cles_de(const struct Selecteur *s, unsigned *cle)
 {
     static const unsigned char genres[4] = {T_ID, T_CLASSE, T_BALISE, T_ATTR};
-    const struct Compose *p = &s->c[s->nb_c - 1];
+    const struct Compose *p = dernier_compose(s);
     const struct Selecteur *q;
     int k, i;
     for (k = 0; k < p->nb; k++) {
-        const struct Test *x = s->t + p->debut + k;
-        for (i = 0; i < 4; i++) if (x->genre == genres[i] && !(i == 3 && x->op == '|')) cle[i] = x->nom;   /* :lang() vaut aussi pour ce que l'élément contient */
+        const struct Test *x = tests(s) + p->debut + k;
+        for (i = 0; i < 4; i++) if (x->genre == genres[i] && !(i == 3 && x->op == '|')) cle[i] = nom_de(x);   /* :lang() vaut aussi pour ce que l'élément contient */
         if ((q = seule(x)) != 0) cles_de(q, cle);
     }
 }
@@ -167,7 +179,7 @@ static void ranger(struct Cascade *c, const struct Selecteur *s, const struct Bl
     e->s = s;
     e->b = b;
     e->ordre = c->ordre;
-    e->filtre = (unsigned short)(s->nb_f ? s->filtres[0] & 1023 : 1024);
+    e->filtre = (unsigned short)(s->nb_f ? s->filtres[0] : 1024);
     e->cle = cle[0] ? cle[0] : cle[1] ? cle[1] : cle[2] ? cle[2] : cle[3];
     e->origine = (unsigned char)c->origine;
     e->couche = (unsigned char)couche;
@@ -412,6 +424,7 @@ static void face_vue(struct Cascade *c, const char *adresse, const char *t, int 
     unsigned famille = famille_vue(t + corps, fin - corps);
     struct FacesVues *v = c->derniere_face, **q;
     if (!famille) return;
+    c->faces_lues = 1;
     if (v && v->famille == famille && v->adresse == adresse && t + d >= v->t && t + d - v->t < 200000 && t + d - (v->t + v->n) < 8) {
         v->n = (int)(t + fin - v->t);
         return;
@@ -488,6 +501,7 @@ static void animation(struct Cascade *c, const char *nom, int m, const char *t, 
         i++;
     }
     if (!b || !m || !(a = (struct Animation *)prendre(c, sizeof(*a)))) return;
+    bloc_tenir(c, b);
     a->nom = css_empreinte(nom, m);
     a->fin = b;
     a->ordre = c->ordre;
@@ -521,7 +535,7 @@ static void declarer(struct Cascade *c, const char *nom, int m, const char *t, i
         rogner(&q, &a);
         rogner(&v, &b);
         if (est(q, a, "inherits")) p->herite = !est(v, b, "false");
-        else if (est(q, a, "initial-value")) p->t = v, p->n = b;
+        else if (est(q, a, "initial-value")) p->t = tenir(c, v, b), p->n = b;
     }
     p->suivante = c->declarees[p->nom % 64];             /* la dernière dite est trouvée d'abord */
     c->declarees[p->nom % 64] = p;
@@ -540,7 +554,7 @@ static int media_va(struct Cascade *c, const char *t, int n)
     for (k = c->nb_medias - 1; k >= 0 && k < CASCADE_MEDIAS; k--)
         if (c->medias[k].n == n && c->medias[k].cadre == c->cadre && memes_lettres(c->medias[k].t, t, n)) return va;
     if (c->nb_medias < CASCADE_MEDIAS) {
-        c->medias[c->nb_medias].t = t;
+        c->medias[c->nb_medias].t = tenir(c, t, n);
         c->medias[c->nb_medias].n = n;
         c->medias[c->nb_medias].va = (unsigned char)va;
         c->medias[c->nb_medias].cadre = (unsigned char)c->cadre;
@@ -566,7 +580,7 @@ static int condition_nouvelle(struct Cascade *c, const char *t, int n, int dans)
         n -= k;
         rogner(&t, &n);
     }
-    q->t = t;
+    q->t = tenir(c, t, n);
     q->n = n;
     q->dans = (unsigned char)dans;
     return c->nb_conditions;
@@ -665,6 +679,7 @@ static void lire_regles(const struct Feuille *f, int i, int n, int prof)
                     b->d[k].a = -1;
                     b->d[k].b = liste;
                 }
+            bloc_tenir(c, b);
             for (; s; s = (struct Selecteur *)s->suivant) if (!s->jamais && s->pseudo < 3) ranger(c, s, b, f->couche < 0 ? 255 : f->couche, f->condition);
         }
     }
@@ -694,13 +709,11 @@ static int commentaires_dedans(const char *t, unsigned long n)
     return 0;
 }
 
-/* Le texte sans ses commentaires, dans la réserve : les déclarations y gardent leurs valeurs. */
-static char *sans_commentaires(struct Cascade *c, const char *t, unsigned long n, int *k)
+/* Le texte sans ses commentaires ; place : où l'écrire. */
+static char *sans_commentaires(char *d, const char *t, unsigned long n, int *k)
 {
-    char *d = (char *)prendre(c, n + 1);
     unsigned long i;
     int m = 0;
-    if (!d) return 0;
     for (i = 0; i < n; i++) {
         if (t[i] == '/' && i + 1 < n && t[i + 1] == '*') {
             for (i += 2; i + 1 < n && !(t[i] == '*' && t[i + 1] == '/'); i++) {}
@@ -725,22 +738,91 @@ static char *sans_commentaires(struct Cascade *c, const char *t, unsigned long n
     return d;
 }
 
+/* Après une chaîne qui commence en i ; n si elle n'est pas finie. */
+static unsigned long chaine_passer(const char *t, unsigned long i, unsigned long n)
+{
+    const char g = t[i];
+    for (i++; i < n && t[i] != g && t[i] != '\n'; i++) if (t[i] == '\\') i++;
+    return i < n ? i + 1 : n;
+}
+/* Après un commentaire qui commence en i ; n s'il n'est pas fini. */
+static unsigned long commentaire_passer(const char *t, unsigned long i, unsigned long n)
+{
+    for (i += 2; i + 1 < n && !(t[i] == '*' && t[i + 1] == '/'); i++) {}
+    return i + 1 < n ? i + 2 : n;
+}
+
+unsigned long cascade_coupe(const char *t, unsigned long n)   /* les mêmes pas que lire_regles */
+{
+    unsigned long i = 0, bon = 0;
+    for (;;) {
+        int prelude = 1, k = 0;                          /* parenthèses du prélude, puis accolades */
+        while (i < n && (blanc((unsigned char)t[i]) || t[i] == ';' || t[i] == '}')) i++;
+        bon = i;
+        while (i < n) {
+            const char g = t[i];
+            if (g == '\\') i += 2;
+            else if (g == '"' || g == '\'') i = chaine_passer(t, i, n);
+            else if (g == '/' && i + 1 < n && t[i + 1] == '*') {
+                const int seul = prelude && i == bon;
+                i = commentaire_passer(t, i, n);
+                if (seul && i < n) break;                /* entre deux règles */
+            } else {
+                i++;
+                if (prelude) {
+                    if (g == '(') k++;
+                    else if (g == ')' && k) k--;
+                    else if (g == ';' && !k) break;
+                    else if (g == '{' && !k) prelude = 0, k = 1;
+                } else if (g == '{') k++;
+                else if (g == '}' && !--k) break;
+            }
+        }
+        if (i >= n) return i == n && n && !prelude && !k ? n : bon;
+    }
+}
+
+int cascade_tient(const char *t, unsigned long n)
+{
+    unsigned long i;
+    int nb = 0;
+    for (i = 0; i + 10 < n && nb < 60; i++) nb += t[i] == '@' && t[i + 1] == 'f' && t[i + 2] == 'o' && t[i + 3] == 'n' && t[i + 4] == 't';
+    return nb == 60;
+}
+
 void cascade_feuille(struct Cascade *c, const char *texte, unsigned long n, const char *adresse, const char *media)
 {
     struct Feuille f;
+    struct FacesVues *v;
+    const int tient = !c->origine || (!c->passage && cascade_tient(texte, n));
+    char *copie = 0;
     int m = 0;
     if (media) {
         while (media[m]) m++;
+        if (m && c->origine) media = arbre_interner(c->arbre, media, m);   /* celui d'une page mesurée s'en va avec elle */
         if (m && !media_va(c, media, m)) return;
     }
     f.c = c;
     f.adresse = adresse;
     f.couche = -1;
     f.condition = 0;
-    f.t = texte;                                         /* l'appelant le garde ; la copie seulement s'il le faut */
+    f.t = texte;
     f.n = (int)n;
-    if (commentaires_dedans(texte, n)) f.t = sans_commentaires(c, texte, n, &f.n);
-    if (f.t) lire_regles(&f, 0, f.n, 0);
+    if (commentaires_dedans(texte, n)) {                 /* une copie ; de passage, si rien n'y reste */
+        if (!(copie = (char *)(tient ? prendre(c, n + 1) : c->reserve->allouer(n + 1, c->reserve->ctx)))) {
+            c->plein = 1;                                /* et la page le sait : il lui manque une feuille */
+            return;
+        }
+        f.t = sans_commentaires(copie, texte, n, &f.n);
+    }
+    c->lue = tient ? 0 : f.t;
+    c->lue_fin = f.t + f.n;
+    c->faces_lues = 0;
+    lire_regles(&f, 0, f.n, 0);
+    if (c->lue && c->faces_lues) for (m = 0; m < CASCADE_FACES; m++) for (v = c->faces[m]; v; v = v->suivantes) v->t = tenir(c, v->t, v->n);
+    if (c->lue) c->derniere_face = 0;                    /* la suivante ne la prolonge plus */
+    c->lue = 0;
+    if (copie && !tient) c->reserve->liberer(copie, n + 1, c->reserve->ctx);
 }
 
 void cascade_imports(const char *t, unsigned long n0, void (*import)(void *, const char *, int, const char *, int), void *ctx)
@@ -2120,7 +2202,7 @@ static void chercher(struct Cascade *c, const struct Entree *e, const struct Noe
         s = e->s;
         q = &z[s->pseudo];
         if (e->cadre != n->cadre && e->origine) continue;
-        for (k = 0; k < s->nb_f && c->filtre[s->filtres[k] & 1023]; k++) {}
+        for (k = 0; k < s->nb_f && c->filtre[s->filtres[k]]; k++) {}
         if (k < s->nb_f || q->nb >= ASSORTIES || !va(s, s->nb_c - 1, n) || (e->condition && !condition_va(c, e->condition, n))) continue;
         for (k = q->nb++; k > 0 && passe_avant(q->e[k - 1], e); k--) q->e[k] = q->e[k - 1];   /* de la plus faible à la plus forte */
         q->e[k] = e;
@@ -2549,15 +2631,15 @@ static int passe(const struct Test *x, int nb, const struct Passant *p)   /* peu
 {
     int i;
     for (; nb-- > 0; x++) {
-        if (x->genre == T_BALISE && x->nom != p->nom) return 0;
-        if (x->genre == T_ID && x->nom != p->id) return 0;
+        if (x->genre == T_BALISE && x->u.nom != p->nom) return 0;
+        if (x->genre == T_ID && x->u.nom != p->id) return 0;
         if (x->genre == T_RACINE && p->nom != empreinte("html", 4)) return 0;
         if (x->genre == T_ATTR && x->op != '|' && p->nb_attrs < 16) {
-            for (i = 0; i < p->nb_attrs && p->attrs[i] != x->nom; i++) {}
+            for (i = 0; i < p->nb_attrs && p->attrs[i] != nom_de(x); i++) {}
             if (i == p->nb_attrs) return 0;
         }
         if (x->genre != T_CLASSE || p->nb_classes == 24) continue;
-        for (i = 0; i < p->nb_classes && p->classes[i] != x->nom; i++) {}
+        for (i = 0; i < p->nb_classes && p->classes[i] != x->u.nom; i++) {}
         if (i == p->nb_classes) return 0;
     }
     return 1;
@@ -2567,8 +2649,8 @@ static int nomme_test(const struct Test *x, int nb, int genre, unsigned nom)
 {
     const struct Selecteur *s;
     for (; nb-- > 0; x++) {
-        if (x->genre == genre && x->nom == nom) return 1;
-        for (s = x->genre == T_NON || x->genre == T_EST ? x->liste : 0; s; s = s->suivant) if (nomme_test(s->t, s->c[s->nb_c - 1].debut + s->c[s->nb_c - 1].nb, genre, nom)) return 1;
+        if (x->genre == genre && nom_de(x) == nom) return 1;
+        for (s = x->genre == T_NON || x->genre == T_EST ? x->u.liste : 0; s; s = s->suivant) if (nomme_test(tests(s), dernier_compose(s)->debut + dernier_compose(s)->nb, genre, nom)) return 1;
     }
     return 0;
 }
@@ -2582,11 +2664,12 @@ int cascade_portent(const struct Cascade *c, const char *t, const struct Passant
     while (t[n + 1] && !(genre == T_ATTR && t[n + 1] == '=')) n++;
     nom = genre == T_ATTR ? empreinte_min(t + 1, n) : empreinte(t + 1, n);
     for (g = c->engages; g; g = g->suivant) {
-        const struct Compose *q = g->s->c + g->k;
-        if (!nomme_test(g->s->t + q->debut, q->nb, genre, nom) || !passe(g->s->t + q->debut, q->nb, e)) continue;
+        const struct Compose *c0 = composes(g->s), *q = c0 + g->k;
+        const struct Test *t0 = tests(g->s);
+        if (!nomme_test(t0 + q->debut, q->nb, genre, nom) || !passe(t0 + q->debut, q->nb, e)) continue;
         for (i = g->k; i > 0; i--) {                     /* ce que le sélecteur demande au-dessus de lui */
             if (q[i - g->k].combi == '+' || q[i - g->k].combi == '~') continue;
-            for (k = 1; k < nb && !passe(g->s->t + g->s->c[i - 1].debut, g->s->c[i - 1].nb, e + k); k++) {}
+            for (k = 1; k < nb && !passe(t0 + c0[i - 1].debut, c0[i - 1].nb, e + k); k++) {}
             if (k == nb) break;
         }
         if (i > 0) continue;
@@ -2613,7 +2696,7 @@ int cascade_neuves(const struct Cascade *c, unsigned ordre, struct RegleNeuve *t
                 if (nb == places || (g == 4 && !e->s->nb_f)) return -1;
                 t[nb].cle = g == 4 ? CASCADE_TOUT : cle[g] * 4 + (unsigned)g;   /* « .a * » : tout ce que contient .a */
                 t[nb].nb = e->s->nb_f;
-                for (i = 0; i < e->s->nb_f; i++) t[nb].f[i] = (unsigned short)(e->s->filtres[i] & 1023);
+                for (i = 0; i < e->s->nb_f; i++) t[nb].f[i] = e->s->filtres[i];
                 nb++;
             }
     return nb;

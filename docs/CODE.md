@@ -73,6 +73,65 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 Une page vit dans une **réserve** (`core/reserve.h`) : on y prend, on n'y rend rien, et tout part en quittant la page. Pas de fuite possible, pas de mémoire morcelée. Les budgets : 1 Mio
 par page en flux, 768 Kio d'images décodées ; davantage pour le moteur en arbre, réservé aux grosses machines.
 
+### Quand la place manque
+
+Sur une machine de 64 Mio, les scripts d'une grande page prennent tout ce qu'il y a. `Caravelle.js` le voit venir (`js/amiga.c`, `serrer`) et demande de la place trois fois, de plus en plus fort ;
+Caravelle répond (`src/ressources.c`, `res_serrer`) :
+
+1. ses caches de fichiers et d'images se réduisent ;
+2. la page affichée est **figée** (`core/moteur.c`, `moteur_figer`) : ses règles, ses styles et ses boîtes s'en vont, il ne reste que le document et la liste de ce qui se peint. Elle se lit,
+   défile et se clique comme avant ; s'il faut la refaire, elle se dégèle. Les chargeurs inoccupés s'arrêtent, les feuilles lues rendent leur texte, et les fonctions JavaScript le leur ;
+3. même les images déjà peintes partent.
+
+Les règles CSS ne tiennent pas au texte de leurs feuilles : elles en recopient ce qu'il leur faut (`core/cascade.c`, `tenir`). Une fois les scripts finis, s'il n'y a pas la place pour eux et pour
+la page qu'ils laissent, même en empruntant (plus bas), elle se montre sans eux (`scripts_congedier`). Un clic sur un élément qui n'a que son script les fait alors revenir : le programme redemande la page, refait
+tourner ses scripts, refait dans l'ordre les clics faits depuis le début (`scripts_geste`), et la page qui en sort remplace l'autre. L'élément est retrouvé par sa place dans le document et
+sa classe (`moteur_chemin_script`, `retrouver` dans `js/dom.js`) ; s'il n'y est plus, rien ne change. Enfin, si la mémoire les a arrêtés plusieurs fois, leur page est refusée et celle d'avant reste.
+
+La page finie s'écrit même quand il ne reste presque rien (`js/amiga.c`, `ecrire_seule`) : le code des scripts du site s'en va, puis, s'il le faut, elle s'écrit dans les trous de leur tas.
+Ce tas (`js/tas.c`) reçoit du système des terrains de 128 Kio, moins quand la mémoire est en miettes, et les découpe lui-même.
+
+**Le code qui dort va sur le disque.** Dans une grande page, cinq fonctions sur six ne sont jamais appelées. Quand la mémoire des scripts est comptée (moins de 48 Mio) et qu'il en reste peu,
+celles que personne n'a appelées depuis un moment s'écrivent dans des fichiers à côté du programme, `Caravelle.echange000` et les suivants (24 Mio au plus, 3 à 7 d'ordinaire), effacés avec
+la page. En mémoire, une fonction n'a plus que sa fiche ; son code revient à son premier appel. Celles qu'elle seule connaît partent tout entières (`JS_SleepFunctions`, dans
+`js/quickjs/quickjs.c`). Disque plein ou protégé : tout reste en mémoire, comme sans cela ; sur un volume presque plein, le cache des pages laisse 10 Mio à ces fichiers (`depot_ouvrir`). Le
+texte de la page y est aussi (`Caravelle.page`), pour qu'un clic fasse revenir ses scripts sur la même page. La moitié de ce code, ce sont des octets nuls (des nombres de 32 bits) : ils n'y
+vont pas (`core/masque.c`). Des fichiers de 64 Kio plutôt qu'un grand : pour aller quelque part dans un fichier, le système de fichiers d'AmigaOS en suit la chaîne depuis le début. Chacun
+lui apporte deux tampons, rendus à la fin, pour qu'il garde ces chaînes au lieu de les relire (`tampons_regler`). Ils se relisent par pages d'un demi-Kio, les plus récentes gardées. Les
+variables qu'une fonction capte restent avec sa fiche : l'exécution d'une fonction fabrique toutes celles qu'elle contient, et chacune relisait son code pour elles seules. Le code qui reste
+éveillé se rassemble ensuite (`js_gather_code`) : quelques fonctions, ici et là, retenaient les arènes de toutes celles qui dorment.
+
+**Une mise en page demandée par un script tient dans des miettes.** Il faut près de 3 Mio, au pire moment. Avant, tout ce qui peut dormir dort, les objets rassemblent leurs tables, ceux qui ont
+la même forme la partagent (`place_faire` dans `js/hote.c`, `JS_Gather`). Pendant, elle prend des blocs de 4 Kio dans les trous du tas s'il ne reste rien d'autre ; sa réponse reste en morceaux
+(`lignes_mesure`). Le texte d'un `<style>` ne l'accompagne pas : un nom suffit, puisque ses règles sont gardées (`tenue_de`, `js_feuille`), ce qui profite à toutes les machines.
+
+**La page finie emprunte les trous de leur tas.** Ses règles, ses styles et ses boîtes demandent 4 à 6 Mio, mais ils ne vivent que le temps de la disposer, et ses scripts dorment alors : ils
+se font dans les trous de leur tas (`page_empruntera` et `trous_rendre` dans `src/main.c`, `Trouer` dans `core/reserve.h`), rendus avant que les scripts ne se réveillent. Pendant ce temps,
+les feuilles gardées sur le disque se lisent par morceaux, 256 Kio au plus, coupés entre deux règles (`depot_morceaux`, `cascade_coupe`, `moteur_feuille_morceau`), et aucune image ne se décode.
+Ainsi les scripts restent, et un clic leur va directement, au lieu de les relancer tous. S'il manque quand même quelque chose à la page (une feuille, une boîte, une image de l'écran), ils
+partent, et elle se refait sans eux : ce qui se voit passe avant des scripts endormis. Son texte, écrit lui aussi dans leur tas, en sort alors par leur programme, une fois sa page fermée
+(`sortir_du_tas`, `js/amiga.c`) : chaque terrain vidé sert aux morceaux du suivant.
+
+Leur programme relit de même ses propres feuilles, directement sur le disque (`relire_morceaux`) : pour mesurer, il oublie leur texte dès qu'il en a les règles, et une grosse feuille ne
+trouvait plus de bloc à sa taille. Quand il en manque une malgré tout, la mesure se refait une fois la place faite (`ReglesGardees.manque`).
+
+**Une image n'a pas besoin d'un seul bloc.** Quand il n'y en a pas d'assez grand, elle tient en bandes de 12 Kio, ou de 4 (`struct ImageBandes`, `core/image.h`) ; une rangée négative le dit au
+peintre. D'une planche d'icônes, seules les lignes que la page montre sont gardées (`image_lignes`, `core/moteur.c`). Un JPEG progressif garde ses coefficients sans leurs zéros, en une suite que
+chaque balayage relit et réécrit (`core/jpeg.c`, `struct Suite`) : sept fois moins de mémoire que 64 valeurs par bloc. Si elle manque en chemin, la photo est moins fine.
+
+**Peu de grandes demandes.** La mémoire est en morceaux bien avant d'être pleine. Un bloc de 512 Kio reste de côté pour elles (`js/amiga.c`, `cote`) ; chercher un mot dans le HTML de toute la
+page ne le recolle pas ; la taille d'une image se lit dans son début. Un script qui écrit tout le HTML de la page quand il ne reste rien échoue, lui seul.
+
+**Un script n'est jamais entier en mémoire.** Il voyage et attend son tour comme le serveur l'envoie, compressé, en morceaux de 32 Kio (`core/bouts.h`, `lire_bouts` dans `src/chargeur.c`) :
+le quart de sa place, et pas de grand bloc. Il ne s'ouvre qu'en étant lu : QuickJS le parcourt par une fenêtre de 64 Kio, où la décompression écrit directement (`JS_EvalSource`,
+`gzip_suite`), et ne revient presque jamais plus loin en arrière. Une fonction analysée tient aussitôt dans un seul bloc, sans ce qui ne sert qu'à l'analyse (`JSFoldedFunction`). Un script
+d'un mégaoctet demandait un bloc de sa taille, et cinq fois sa taille en tout au pire moment ; il lui en faut trois. Si même cela manque, le programme fait de la place et recommence une
+fois ; puis ce script est tenu pour absent (événement `error`), et la page continue sans lui (`compiler_venu`, `js/hote.c`). Toutes les machines passent par là : c'est aussi moins de copies.
+
+**Un refus se dit.** Un fichier que la mémoire refuse revient avec les octets qu'il lui fallait d'un seul tenant (`ReponseJs.manque`), pas comme un fichier vide : le programme fait de la place,
+et le redemande une fois si un trou assez grand s'est ouvert (`lire`, `js/hote.c`). Et une page finie laisse au moins 3 Mio au système (`systeme_menager`, `src/main.c`) : ce qui ne se voit pas
+s'en va, puis elle se fige.
+
 ## La couche Amiga
 
 | Fichier | Rôle |
@@ -102,8 +161,10 @@ modifiez pas ici.
 Trois règles apprises en route :
 
 - **Les couleurs.** Un écran n'affiche que 2 puissance *profondeur* couleurs, mais sa table peut en décrire davantage. Un stylo au-delà sort dans une autre couleur.
-- **La pile.** Un Shell en donne 4 Kio ; Caravelle s'en donne une de 96 Kio au démarrage, et une à part au moteur en arbre.
-- **Une session de `rivagehttp.library` appartient à la tâche qui l'a ouverte.** Tout passe par le même processus, jusqu'à la fermeture.
+- **La pile.** Un Shell en donne 4 Kio ; Caravelle s'en donne une de 96 Kio au démarrage, et une à part au moteur en arbre, à la mesure de la profondeur de la page (`PILE_MOTEUR`) : dans le
+  moteur, rien de grand sur la pile d'une fonction récursive.
+- **Une session de `rivagehttp.library` appartient à la tâche qui l'a ouverte.** Tout passe par le même processus, jusqu'à la fermeture. Il garde aussi sa base de `bsdsocket.library` d'une
+  connexion à l'autre (`rh_tenir`) : la recréer chaque fois faisait oublier à un 68020 émulé tout le code qu'il avait traduit.
 
 ## Les scripts des pages
 
@@ -116,7 +177,7 @@ partagent que des messages : un script fautif ne touche pas au navigateur.
 | `js/dom.js` | la page vue par ses scripts : l'arbre, les événements, les sélecteurs, `fetch`, les minuteries à temps virtuel. Compilé à la construction (`outils/dom_compile.c`), pas à chaque page |
 | `js/hote.c` | relie les deux : lire une adresse, mesurer, borner le temps et la mémoire ; et ce que toute page demande sans cesse au DOM, en C : chercher par sélecteur, lire une balise, `parentNode`, `getAttribute`, écrire la page rendue |
 | `js/places.c` | la mise en page du cœur, pour les scripts qui demandent où sont les choses (voir plus bas) |
-| `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions |
+| `js/doubles.c` | les nombres à virgule au bit près : la bibliothèque du système tronque ses divisions. En assembleur 68020, somme et produit pour l'interpréteur, là où sont ses deux valeurs, entiers compris (`COURTE`) ; les cas rares au C |
 | `js/tas.c`, `js/amiga.c` | la mémoire d'une page, rendue d'un coup ; le programme sur l'Amiga |
 
 Un script qui change la page puis demande une taille ne fait pas tout remettre en forme. `js/dom.js` (`morceau`) ne donne au cœur que le bloc qui contient ce qui a changé ; dans ce bloc,
@@ -137,6 +198,7 @@ où écrire leurs erreurs.
 - `make test` : le cœur sur le PC. `tests/coeur/test_coeur.c` contient les cas ; `tests/coeur/horizon/` de petites pages dont les places sont comparées à celles que Chrome a données (écrites par
   `chrome.mjs`), à un 32e de pixel.
 - `build/hote/rendu page.html` écrit la mise en page en texte ; avec `--morceau 7`, la page arrive 7 octets à la fois, et le résultat doit être le même.
-- `make test-scripts` : vingt-trois petites pages à scripts, comparées à Chrome avant et après des clics.
+- `make test-scripts` : de petites pages à scripts, comparées à Chrome avant et après des clics, puis rejouées à cinq limites de mémoire (`--borne N`, le tas de l'Amiga sur N Kio) : aucune ne doit
+  planter, quoi que la mémoire refuse. Les valeurs de QuickJS prennent sur le PC les mêmes chemins courts que sur l'Amiga (`V_TAG`), pour que ces essais les voient.
 - `outils/voir.py` montre une vraie page, par le moteur en arbre, en image.
 - Sur l'Amiga, `SORTIE=fichier` écrit la même description que `rendu` : les deux doivent être identiques, octet par octet.

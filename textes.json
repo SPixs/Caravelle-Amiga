@@ -656,6 +656,16 @@
       "id": 132,
       "en": "don't keep",
       "fr": "ne pas garder"
+    },
+    "SCRIPTS_REPRIS": {
+      "id": 133,
+      "en": "The scripts of the page are coming back for this click...",
+      "fr": "Les scripts de la page reviennent pour ce clic..."
+    },
+    "GESTE_PERDU": {
+      "id": 134,
+      "en": "This button did not answer",
+      "fr": "Ce bouton n'a pas répondu"
     }
   }
 }

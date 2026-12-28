@@ -1,5 +1,6 @@
 /* arbre.c : voir arbre.h (sonde S160). */
 #include "arbre.h"
+#include "passant.h"
 #include "lisse.h"
 
 #define TAILLE_ATTRS 48                                  /* attributs d'une balise, au plus */
@@ -218,6 +219,7 @@ static struct Noeud *empiler_nomme(struct Arbre *a, const char *nom, int balise)
     if (!(e = element(a, nom, n, balise))) return 0;
     inserer(ici(a), e, 0);
     if (a->n_pile < ARBRE_PILE) a->pile[a->n_pile++] = e;
+    if (a->n_pile > a->profond) a->profond = a->n_pile;
     return e;
 }
 
@@ -267,6 +269,7 @@ static void rouvrir(struct Arbre *a)
         if (!c || a->n_pile >= ARBRE_PILE) break;
         placer(a, c, 1);
         a->pile[a->n_pile++] = c;
+        if (a->n_pile > a->profond) a->profond = a->n_pile;
     }
     a->n_rouvrir = 0;
 }
@@ -495,6 +498,12 @@ static void texte(struct Arbre *a, const unsigned char *o, int n)
     if (!(d = (char *)prendre(a, (unsigned long)n + 1))) return;
     k = convertir(a, o, n, d, 1, -1);
     d[k] = 0;
+    if (rien && a->partage && k < 64) {
+        char zone[64];
+        for (i = 0; i < k; i++) zone[i] = d[i];
+        reserve_reduire(a->reserve, d, (unsigned long)n + 1, 0);
+        d = (char *)arbre_interner(a, zone, k);
+    } else reserve_reduire(a->reserve, d, (unsigned long)n + 1, (unsigned long)k + 1);
     if (!k || !(t = noeud(a, N_TEXTE, 0))) return;
     t->u.t.t = d;
     t->u.t.n = k;
@@ -502,6 +511,15 @@ static void texte(struct Arbre *a, const unsigned char *o, int n)
 }
 
 /* --- les balises --- */
+
+int arbre_attribut_long_lu(const char *nom, int n)
+{
+    char t[48];
+    int k;
+    if (n <= 0 || n >= (int)sizeof(t)) return 0;
+    for (k = 0; k < n; k++) t[k] = (char)minus((unsigned char)nom[k]);
+    return attribut_nomme(t, n) != AT_AUTRE;
+}
 
 struct Brute { int nom, n_nom, valeur, n_valeur; };      /* un attribut, dans le tampon */
 
@@ -520,7 +538,7 @@ static struct Attr *attributs(struct Arbre *a, const unsigned char *o, const str
         for (k = 0; k < n; k++) nom[k] = (char)minus(o[b[i].nom + k]);
         if (nom[0] == 'o' && nom[1] == 'n' && n > 3) continue;   /* onclick… */
         id = attribut_nomme(nom, n);
-        if (id == AT_AUTRE && m > 200) continue;         /* srcset, données… : aucun sélecteur ne les lit */
+        if (id == AT_AUTRE && m > ATTRIBUT_LONG) continue;   /* srcset, données… : aucun sélecteur ne les lit */
         e_nom = (unsigned)css_empreinte(nom, n);
         for (x = premier; x && x->nom != e_nom; x = x->suivant) {}
         if (x) continue;                                 /* le premier l'emporte */
@@ -714,6 +732,7 @@ static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, i
     }
     if (vide(b) || (auto_fermante && b == B_SVG)) return;
     if (a->n_pile < ARBRE_PILE) a->pile[a->n_pile++] = e;
+    if (a->n_pile > a->profond) a->profond = a->n_pile;
     if (b == B_SCRIPT || b == B_STYLE || b == B_TITLE || b == B_TEXTAREA || (b == B_IFRAME && !cadre) || b == B_TEMPLATE) a->brut = b;
 }
 
@@ -823,6 +842,7 @@ static void doctype(struct Arbre *a, const char *t, int n)
     a->presque = a->standard && vieux == 1;
 }
 
+#define STYLE_LONG 8192UL
 /* Lit ce qui est complet dans le tampon ; rend le nombre d'octets lus. */
 static unsigned long analyser(struct Arbre *a, const unsigned char *o, unsigned long n, int fin)
 {
@@ -833,11 +853,16 @@ static unsigned long analyser(struct Arbre *a, const unsigned char *o, unsigned 
             long f = fin_brute(o, n, i, a->brut);
             if (f < 0) {
                 if (!fin && (a->brut == B_SCRIPT || a->brut == B_IFRAME) && n - i > 32) return n - 32;   /* jeté au fil de l'eau */
+                if (!fin && a->brut == B_STYLE && a->coupe && n - i > STYLE_LONG && (k = a->coupe((const char *)o + i, n - i)) != 0) {
+                    contenu_brut(a, o + i, (int)k);
+                    a->suite = 1;
+                    i += k;
+                }
                 if (!fin) return i;
                 f = (long)n;
             }
             contenu_brut(a, o + i, (int)(f - (long)i));
-            a->brut = 0;
+            a->brut = a->suite = 0;
             i = (unsigned long)f;
             continue;
         }
@@ -992,10 +1017,11 @@ void arbre_lire(struct Arbre *a, const unsigned char *octets, unsigned long n)
     unsigned long i, lu, tout = a->n_tampon + n;
     if (a->plein) return;
     if (tout > a->place) {
-        unsigned long p = a->place ? a->place : 32768UL;
+        unsigned long p = a->place ? a->place : 16384UL;
         unsigned char *t;
         while (p < tout) p *= 2;
-        if (!(t = (unsigned char *)a->reserve->allouer(p, a->reserve->ctx))) {
+        if (!(t = (unsigned char *)a->reserve->allouer(p, a->reserve->ctx)) &&
+            !(t = (unsigned char *)a->reserve->allouer(p = (tout + 4095) & ~4095UL, a->reserve->ctx))) {   /* au plus juste */
             a->plein = 1;
             return;
         }

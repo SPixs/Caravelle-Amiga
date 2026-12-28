@@ -1,0 +1,8 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><style>body{margin:20px;font:16px sans-serif}.g{font-weight:bold}</style><title>Noms</title>
+<div id=d title=titre><p id=p class=g>Premier texte</p><p id=q>Second</p></div><input id=i value=valeur><p id=r>rien</p>
+<script>/* des sites rangent leurs propres _a, _c, _t… sur les éléments : ils ne doivent rien changer au document */
+const NOMS="_a _ab _as _asy _at _att _attend _b _bo _c _c2 _cadre _cc _cl _coche _content _cookies _cs _cv _d _ds _dt _e _el _elv _enf _ev _ev2 _f _fait _fen _fin _foyer _g _h _hote _i _ids _idv _k _l _lecteur _li _lire _lv _m _mq _mr _mv _n _nom _non _o _ol _on _oui _ov _p _parent _po _pos _pret _q _r _relie _rv _s _sel _sh _sp _srcvu _st _stop _sx _sy _t _tirer _u _us _v _val _vide _voir _vu _x".split(" "),e=[document,document.body,d,p,q,i,p.firstChild,d.style,p.classList];
+for(const x of e)NOMS.forEach((n,k)=>{x[n]=k%3?k:"texte"});
+p.style.marginLeft="30px";q.className="g";q.setAttribute("title","deux");d.appendChild(document.createElement("p")).textContent="Troisième";p.firstChild.data="Premier changé";
+i.value="autre";i.addEventListener("click",()=>{r.textContent="cliqué "+i._a});
+r.textContent=[d.title,d.children.length,p.className,q.title,p.style.marginLeft,i.value,d._a,p._c,document.querySelectorAll("p").length,p.classList.contains("g")].join(" ");i.click();r.append(" "+NOMS.every((n,k)=>d[n]===(k%3?k:"texte")))</script>

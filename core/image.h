@@ -28,7 +28,8 @@ int image_preparer(const unsigned char *octets, unsigned long n, int largeur, in
                    void *travail, unsigned long taille, unsigned char *stylos, int rangee,
                    const unsigned char *fond);
 /* S170 : les mêmes en RVB24, à l'échelle de Chrome, pour la partie k de l'image (echelle.h ; NULL : entière). a_part, si on le donne :
-   ce qu'une réserve peut fournir par morceaux, non compté dans le travail ; NULL et une réserve NULL : tout d'un bloc. */
+   ce qu'une réserve peut fournir par morceaux, non compté dans le travail ; NULL et une réserve NULL : tout d'un bloc. rangee négative : en bandes, sauf un SVG
+   (JPEG_TRAVAIL). */
 struct Partie;
 struct Reserve;
 unsigned long image_travail_fin(const unsigned char *octets, unsigned long n, int largeur, int hauteur, const struct Partie *k, int *erreur, unsigned long *a_part);
@@ -58,4 +59,33 @@ void image_taille_html(int largeur, int hauteur, int attr_largeur, int attr_haut
 void image_opacite(unsigned char *rvb, const unsigned char *blanc, long pixels, unsigned char *opacite);
 void image_cle(unsigned char *p, int transparente, unsigned char *fond);
 int image_transparente(const unsigned char *octets, unsigned long n);
+/* S194 : là où la mémoire n'a pas de bloc à la taille d'une image, elle tient en bandes de 1 << dec lignes. Partout où des pixels RVB sont espacés de rangee octets, une
+   rangee négative dit que leur pointeur est celui d'une struct ImageBandes. Dans chaque bande : ses lignes, puis leurs opacités si l'image en a (IMAGE_AVEC_OPACITE). */
+struct ImageBandes { unsigned char cle[IMAGE_CLE]; int dec, nb; unsigned char *b[1]; };   /* b NULL : aucune de ses lignes ne se montre */
+/* Les lignes d'une image qui se montrent, par paquets de 32 (IMAGE_COTE_MAX en a 250) : une planche d'icônes n'en a souvent que quelques-unes. */
+#define IMAGE_SERT 8
+static inline int image_sert(const unsigned long *sert, long de, long a)
+{
+    long k;
+    for (k = de >> 5; k <= (a - 1) >> 5 && k < IMAGE_SERT * 32; k++) if (sert[k >> 5] >> (k & 31) & 1) return 1;
+    return 0;
+}
+#define IMAGE_EN_BANDES(p) ((unsigned long)(p) & 1UL)     /* gardée, son adresse plus un la distingue d'un bloc de pixels */
+#define IMAGE_BANDES(p) ((struct ImageBandes *)((unsigned long)(p) & ~1UL))
+static inline unsigned char *image_ligne(const unsigned char *p, long rangee, long y)
+{
+    const struct ImageBandes *q = (const struct ImageBandes *)p;
+    if (rangee >= 0) return (unsigned char *)p + y * rangee;
+    return q->b[y >> q->dec] ? q->b[y >> q->dec] - (y & ((1L << q->dec) - 1)) * rangee : 0;
+}
+int image_couvre(const struct ImageBandes *q, const unsigned long *sert);   /* a-t-elle toutes ces lignes (NULL : toutes) ? */
+static inline const unsigned char *image_cle_lue(const unsigned char *p, long rangee, long hauteur)
+{
+    return rangee >= 0 ? p + hauteur * rangee : ((const struct ImageBandes *)p)->cle;
+}
+static inline unsigned char *image_opacites(const unsigned char *p, long rangee, long largeur, long hauteur, long y)
+{
+    const struct ImageBandes *q = (const struct ImageBandes *)p;
+    return rangee >= 0 ? (unsigned char *)p + hauteur * rangee + IMAGE_CLE + y * largeur : q->b[y >> q->dec] - rangee * (1L << q->dec) + (y & ((1L << q->dec) - 1)) * largeur;
+}
 #endif

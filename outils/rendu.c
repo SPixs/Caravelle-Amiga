@@ -25,6 +25,7 @@
  * --mots (S160) : la place de chaque mot (« MOT x y largeur hauteur taille×10 couleur texte », en 10es de pixel, sa boîte de lettres comme
  * celle d'un Range de Chrome, en UTF-8) et de chaque image (« IMG x y largeur hauteur adresse »), pour comparer à chrome.mjs.
  * --chaine MOT : pour la première boîte de lignes dont le texte commence par MOT, elle et ses ancêtres : balise, id, classes, place et taille.
+ * --chemins : la place de chaque élément à script (moteur_chemin_script), « numéro chemin », pour scripts --cherche.
  * --feuilles (S90, RF1) : l'index des feuilles de styles externes d'un relevé, une ligne « adresse<TAB>fichier »
  * chacune (fichier relatif au dossier de l'index) ; la page les reçoit à la place du réseau, adresses résolues sur
  * --adresse (celle de la page) puis sur celle de la feuille qui importe. RENDU_FEUILLES=1 signale les absentes. */
@@ -565,6 +566,28 @@ static void lire_horizon(struct Page *page, const struct Gabarit *g, const char 
             if (k < nb_index) t = lire_fichier(index_feuilles[k].fichier, &m);
             else if (getenv("RENDU_FEUILLES")) fprintf(stderr, "feuille absente du relevé : %s\n", a);
         }
+        if (t && getenv("RENDU_MORCEAUX")) {             /* essais : par morceaux de cette taille, chacun dans un bloc à lui (S194) */
+            const long pas = atol(getenv("RENDU_MORCEAUX"));
+            long pris = 0, fin = 0;
+            while (pris >= 0 && !(pris == m && fin)) {
+                char *q;
+                long l;
+                fin = pris + pas < m ? pris + pas : m;
+                for (;;) {
+                    q = malloc((size_t)(fin - pris) + 1);
+                    memcpy(q, t + pris, (size_t)(fin - pris));
+                    l = moteur_feuille_morceau(&moteur, f, q, (unsigned long)(fin - pris), a, fin == m);
+                    free(q);
+                    if (l || fin == m) break;
+                    fin = fin + pas < m ? fin + pas : m;
+                }
+                if (l < 0) f->etat = FEUILLE_VOULUE;     /* celles qu'elle importe d'abord */
+                pris = l < 0 ? -1 : pris + l;
+                if (fin == m) break;
+            }
+            free(t);
+            continue;
+        }
         moteur_feuille_venue(&moteur, f, t, (unsigned long)m, a);
         free(t);
     }
@@ -697,6 +720,34 @@ static unsigned char *decoder_image(struct VueLue *v, const struct ImagePage *im
         }
         free(b);
     }
+    if (getenv("RENDU_BANDES") && moteur && px && (r == JPEG_OK || r == JPEG_ABIME)) {   /* essais (S194) : la même, décodée ou recopiée en bandes */
+        const int dec = atoi(getenv("RENDU_BANDES")), nb = (im->hauteur + (1 << dec) - 1) >> dec, l = im->largeur, h = im->hauteur;
+        const size_t pas = (size_t)l * 3;
+        const long rangee = -(long)pas;
+        struct ImageBandes *q = calloc(1, sizeof(*q) + (size_t)nb * sizeof(q->b[0]));
+        int k;
+        q->dec = dec, q->nb = nb;
+        const struct ImageMoteur *posee = (const struct ImageMoteur *)im;   /* seulement les lignes que la page en montre */
+        for (k = 0; k < nb; k++) if (posee->entieres || image_sert(posee->sert, (long)k << dec, (long)(k + 1) << dec)) q->b[k] = calloc((pas + (size_t)l) << dec, 1);
+        memcpy(q->cle, px + taille_px, IMAGE_CLE);
+        if (!icone.point && q->cle[0] != IMAGE_AVEC_OPACITE) {
+            const int r2 = image_preparer_fin(octets, (unsigned long)n, l, h, cadre, travail, t, (unsigned char *)q, rangee, fond, NULL);
+            for (k = 0; r2 != JPEG_TRAVAIL && k < h; k++)
+                if (r2 != r || (image_ligne((unsigned char *)q, rangee, k) && memcmp(image_ligne((unsigned char *)q, rangee, k), px + (size_t)k * pas, pas))) fprintf(stderr, "bandes : ligne %d de %s differe\n", k, src), exit(4);
+        }
+        for (k = 0; k < h; k++) {
+            if (!image_ligne((unsigned char *)q, rangee, k)) continue;
+            memcpy(image_ligne((unsigned char *)q, rangee, k), px + (size_t)k * pas, pas);
+            if (q->cle[0] == IMAGE_AVEC_OPACITE) memcpy(image_opacites((unsigned char *)q, rangee, l, h, k), px + taille_px + IMAGE_CLE + (size_t)k * (size_t)l, (size_t)l);
+        }
+        if (getenv("RENDU_MESURES")) {
+            int la = 0;
+            for (k = 0; k < nb; k++) la += q->b[k] != NULL;
+            fprintf(stderr, "bandes %d sur %d, %d x %d, %.90s\n", la, nb, l, h, src);
+        }
+        free(px);
+        px = (unsigned char *)q + 1;
+    }
     free(travail);
     free(octets);
     if (r != JPEG_OK && r != JPEG_ABIME) {
@@ -719,6 +770,7 @@ static int vue_image(void *ctx, unsigned numero, const unsigned char **rvb, long
         if (!v->rvb_image[numero]) v->rvb_image[numero] = decoder_image(v, im);
         *rvb = v->rvb_image[numero];
         *rangee = IMAGE_RANGEE_RVB(im->largeur);
+        if (IMAGE_EN_BANDES(*rvb)) *rvb = (const unsigned char *)IMAGE_BANDES(*rvb), *rangee = -*rangee;
     }
     return v->etat_image[numero];
 }
@@ -846,6 +898,12 @@ static int peindre_vers(const char *fichier_vue, const char **dossiers, int nb, 
     if (!pt->s.pixels) return 1;
     pt->decoupe_l = pt->s.largeur;
     pt->decoupe_h = pt->s.hauteur;
+    if (getenv("RENDU_FIGER") && p->moteur) {            /* essais : la page figée (moteur_figer) ; à 2, puis dégelée et refaite */
+        unsigned long a = p->moteur->styles.pris + p->moteur->boites.pris + p->moteur->liste.pris;
+        int bon = moteur_figer(p->moteur);
+        fprintf(stderr, "figée %d : %lu -> %lu Kio\n", bon, a >> 10, p->moteur->liste.pris >> 10);
+        if (atoi(getenv("RENDU_FIGER")) == 2) moteur_degeler(p->moteur), moteur_disposer(p->moteur);
+    }
     peindre_page(pt, p);
     if (getenv("RENDU_BANC") && p->moteur) {             /* essais : la mise en page et la peinture, N fois */
         int tour, tours = atoi(getenv("RENDU_BANC"));
@@ -879,8 +937,24 @@ static int peindre_vers(const char *fichier_vue, const char **dossiers, int nb, 
     fwrite(pt->s.pixels, 1, (size_t)pt->s.pas * (size_t)pt->s.hauteur, f);
     fclose(f);
     free(pt->s.pixels);
-    for (n = 0; n < IMAGES_VUE; n++) free(v.rvb_image[n]);
+    for (n = 0; n < IMAGES_VUE; n++) {
+        struct ImageBandes *q = IMAGE_BANDES(v.rvb_image[n]);
+        int k;
+        for (k = 0; IMAGE_EN_BANDES(v.rvb_image[n]) && k < q->nb; k++) free(q->b[k]);
+        free(q);
+    }
     return 0;
+}
+
+/* --chemins */
+static void chemins_ecrire(const struct Noeud *n)
+{
+    for (; n; n = n->suivant) {
+        const char *v = n->genre == N_ELEMENT ? noeud_valeur(n, AT_CVL) : 0;
+        char t[600];
+        if (v) printf("%ld %s\n", atol(v), moteur_chemin_script(&moteur, atol(v), t, sizeof(t)) ? t : "?");
+        chemins_ecrire(n->premier);
+    }
 }
 
 /* --chaine */
@@ -935,6 +1009,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) budget = atol(argv[++i]);
         else if (!strcmp(argv[i], "--texte")) texte = 1;
         else if (!strcmp(argv[i], "--mots")) texte = 2;
+        else if (!strcmp(argv[i], "--chemins")) texte = 5;
         else if (!strcmp(argv[i], "--geometrie")) texte = 3;   /* S173 */
         else if (!strcmp(argv[i], "--chaine") && i + 1 < argc) texte = 4, mot_chaine = argv[++i];
         else if (!strcmp(argv[i], "--horizon")) horizon = 1;   /* S160 */
@@ -1017,10 +1092,8 @@ int main(int argc, char **argv)
     } else if (texte == 4) {
         chaine_ecrire(mot_chaine);
     } else if (texte == 3) {
-        int *table = calloc(5 * 200001, sizeof(int));
-        geometrie_ecrire(&moteur.d, 200000, table, ecrire, stdout);
-        free(table);
-    } else if (texte == 2) ecrire_mots(&page); else if (texte) ecrire_texte_lisible(&page); else page_decrire(&page, ecrire, stdout);
+        geometrie_ecrire(&moteur.d, 200000, &moteur.boites, ecrire, stdout);
+    } else if (texte == 5) chemins_ecrire(moteur.arbre.racine); else if (texte == 2) ecrire_mots(&page); else if (texte) ecrire_texte_lisible(&page); else page_decrire(&page, ecrire, stdout);
     if (getenv("RENDU_JOURNAL"))                        /* la taille du journal, pour S64 */
         fprintf(stderr, "journal %lu octets, %lu jetons, source %ld octets, %s\n", journal.octets, journal.jetons, n,
                 journal_perdu(&journal) ? "perdu" : journal_sur ? "rejoué" : "pas rejoué");

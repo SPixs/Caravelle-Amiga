@@ -471,7 +471,7 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
     int y = 0, pos = 0, neg = 0, pos_dur = 0, arret = 0, premier = 1, x0 = b->b[3] + b->r[3], y0 = b->b[0] + b->r[0];
     struct Boite *k;
     for (k = b->premiere; k && !d->plein; k = k->suivante) {
-        int kp = 0, kn = 0, avant, yk, vide, degage = 0;
+        int kp = 0, kn = 0, avant, yk, vide, bas, degage = 0;
         struct Espace e;
         if (k->hors_flux && k == legende_de(b)) {
             k->x = x0 + k->m[3];
@@ -501,6 +501,8 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
         e.flux = f;
         e.fx = fx;
         e.fy = fy + yk;
+        bas = max2(f->bas[0], f->bas[1]);
+        k->gene = fy + yk < bas;
         if (k->racine_flux || k->genre == G_REMPLACE) {  /* pas sous un flottant : à côté, aussi étroit qu'il le faut (S182) ; un tableau, une largeur donnée : s'ils y tiennent, sinon plus bas */
             int tour;
             for (tour = 0; tour < 64; tour++) {
@@ -527,6 +529,7 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
         } else {
             placer_boite(d, k, &e);
             k->x = x0 + k->m[3] + centrage(k, cl);
+            if (max2(f->bas[0], f->bas[1]) > max2(bas, fy + yk + k->h)) k->gene |= 2;
         }
         k->y = y0 + yk;
         if (vide && k->h > 0) vide = 0;                  /* un enfant y est descendu sous un flottant */

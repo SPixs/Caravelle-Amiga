@@ -144,7 +144,8 @@ Sur l'écran d'une carte graphique, Caravelle garde les images, les styles, les 
 sans les redemander, même après un redémarrage. Chaque site dit combien de temps ses fichiers sont bons ; ceux qui interdisent de les garder ne le sont pas, et les pages elles-mêmes sont
 toujours redemandées.
 
-- **Taille** : 20 Mio au plus, et jamais plus de la moitié de ce que le volume a de libre. Les fichiers les moins récemment servis partent d'abord.
+- **Taille** : 20 Mio au plus, et jamais plus de la moitié de ce que le volume a de libre ; moins encore si une machine de 64 Mio a besoin de cette place (voir plus bas). Les fichiers les
+  moins récemment servis partent d'abord.
 - **Changer la taille** (en Mio ; 0 : rien sur le disque) :
 
       SetEnv CaravelleCache 50
@@ -153,6 +154,9 @@ toujours redemandées.
 - **Voir et vider** : tapez `about:` dans la barre d'adresse, puis choisissez « Vider ».
 
 Un disque lent ne sert que ce qu'il rend plus vite que le réseau : Caravelle mesure sa vitesse.
+
+Sur une machine de 64 Mio, une grande page à scripts se sert aussi du disque comme d'une réserve de mémoire : des fichiers `Caravelle.echange000`, `001`… et `Caravelle.page`, à côté du programme,
+effacés quand vous quittez la page. Gardez une quinzaine de Mio libres sur ce disque ; s'il est plein ou protégé, ou si `CaravelleCache` vaut 0, Caravelle s'en passe.
 
 ## Sur un écran de 256 couleurs ou moins
 
@@ -192,8 +196,10 @@ Sur cet écran, et si la machine est assez rapide (PiStorm, émulateur avec JIT)
 Si le résultat montrait nettement moins de texte, Caravelle garde la première version. La publicité et la mesure d'audience ne sont jamais chargées. Un script trop long est arrêté ;
 la touche Échap l'arrête aussi. Pour les éteindre : `SetEnv CaravelleScripts 0`, puis relancez Caravelle. À `1`, elle les exécute même sur une machine lente.
 
-Les scripts d'un grand site prennent beaucoup de mémoire. Avec 64 Mio, la plupart passent : au besoin, Caravelle rend les images qui ne sont pas à l'écran, puis les reprend. Les plus gros
-(la fiche d'un produit chez un grand marchand, par exemple) en demandent 128 ; à moins, la page reste dans sa première version, sans ses scripts.
+Les scripts d'un grand site prennent beaucoup de mémoire. Avec 64 Mio, presque tous passent : au besoin, Caravelle rend tout ce qui ne sert pas à lire la page, images comprises, puis le
+reprend. Ils restent ensuite en mémoire, même chez un grand marchand : un clic leur répond en quelques secondes. S'il n'y a plus la place pour eux et pour ce qui se voit, la page se montre
+sans eux : ses liens et ses formulaires marchent, et un bouton qui dépend d'un script les fait revenir, le temps d'un nouveau chargement (la barre d'état le dit). S'ils manquent quand même
+de place, la page reste dans sa première version. 128 Mio évitent tout cela, et vont plus vite.
 
 Ce qui ne marche pas : les animations continues, les vidéos, les jeux, et la connexion aux comptes qui passe par un contrôle contre les robots.
 

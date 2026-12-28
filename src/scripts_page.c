@@ -33,9 +33,17 @@ void scripts_source(struct ScriptsPage *s, const UBYTE *t, ULONG n)
     s->n += n;
 }
 
+void scripts_reveillables(struct ScriptsPage *s)
+{
+    if (s->prete) s->rendre(s->ctx);
+    s->prete = 0;
+}
+
 static void envoyer(struct ScriptsPage *s)
 {
     struct OrdreJs *o = &s->js.ordre;
+    scripts_reveillables(s);                             /* son tas est à lui dès qu'il se réveille */
+    if (s->la && o->genre > ORDRE_PAGE && o->genre < ORDRE_OUBLIER) s->avant(s->ctx);
     o->msg.mn_Node.ln_Type = NT_MESSAGE;
     o->msg.mn_Length = sizeof(*o);
     o->msg.mn_ReplyPort = s->js.port;
@@ -45,19 +53,50 @@ static void envoyer(struct ScriptsPage *s)
     if (s->lance) PutMsg(s->js.ici, &o->msg);
 }
 
+void scripts_morceau_rendre(struct ScriptsPage *s, struct MorceauJs *m)
+{
+    if (m->creux) s->js.trou_rendre(m);
+    else FreeVec(m);
+}
+
+static void morceaux_rendre(struct ScriptsPage *s, struct MorceauJs **p)
+{
+    while (*p) {
+        struct MorceauJs *m = *p;
+        *p = m->suivant;
+        scripts_morceau_rendre(s, m);
+    }
+}
+
+static void vider(struct ScriptsPage *s)                 /* ce que l'ordre fini tenait */
+{
+    struct OrdreJs *o = &s->js.ordre;
+    morceaux_rendre(s, &o->sortie);
+    if (o->aller) FreeVec(o->aller);
+    if (o->html) FreeVec((APTR)o->html);                 /* Caravelle.js l'a rendu, sinon (lu, js/amiga.c) */
+    o->sortie = NULL;
+    o->aller = NULL;
+    o->html = NULL;
+}
+
 void scripts_oublier(struct ScriptsPage *s, struct Ressources *r)
 {
+    const int garde = s->conge && s->lance && !s->absent;
     if (s->source) FreeVec(s->source);
     s->source = NULL;
     s->n = s->place = 0;
     s->nb_file = 0;
-    s->vus = s->prevus = 0;
+    morceaux_rendre(s, &s->finie);
+    s->vus = s->prevus = s->conge = s->reprise = s->perdu = s->attendue = 0;
+    s->gestes[0] = 0;
     if (s->occupe) {
         s->perime = 1;
         s->js.arret = 1;
         res_besoin_lacher(r);
-    } else if (s->la) {                                  /* sa mémoire, tout de suite */
+    } else if (s->la || garde) {                         /* sa mémoire, tout de suite ; le texte gardé de sa page aussi */
+        vider(s);
         s->js.ordre.genre = ORDRE_OUBLIER;
+        s->js.ordre.numero = 0;
         envoyer(s);
         s->perime = 1;
     }
@@ -73,7 +112,9 @@ int scripts_lancer(struct ScriptsPage *s, struct MsgPort *port, const char *adre
     o->genre = ORDRE_PAGE;
     copier(o->adresse, adresse, sizeof(o->adresse));
     o->agent = agent;
-    o->html = s->tenue = s->source;
+    o->html = s->source;
+    o->gestes = NULL;
+    s->utf8 = (UBYTE)utf8;
     o->n = s->n;
     s->source = NULL;
     s->place = 0;
@@ -99,15 +140,15 @@ int scripts_lancer(struct ScriptsPage *s, struct MsgPort *port, const char *adre
         vers = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
         if (code && sans && vers)
             p = CreateNewProcTags(NP_Seglist, (ULONG)code, NP_FreeSeglist, TRUE, NP_Cli, TRUE, NP_CommandName, (ULONG)"Caravelle.js", NP_Name, (ULONG)"Caravelle scripts",
-                                  NP_Arguments, (ULONG)a, NP_Input, (ULONG)sans, NP_Output, (ULONG)vers, NP_StackSize, 1200000UL, NP_Priority, (ULONG)-1L, TAG_END);
+                                  NP_Arguments, (ULONG)a, NP_Input, (ULONG)sans, NP_Output, (ULONG)vers, NP_StackSize, memoire < SCRIPTS_ETROIT ? 600000UL : 1200000UL, NP_Priority, (ULONG)-1L, TAG_END);
         if (!p) {
             if (sans) Close(sans);
             if (vers) Close(vers);
             if (code) UnLoadSeg(code);
             s->occupe = 0;
             s->absent = 1;
-            FreeVec(s->tenue);
-            s->tenue = NULL;
+            FreeVec((APTR)o->html);
+            o->html = NULL;
             return 0;
         }
         s->lance = 1;
@@ -115,6 +156,41 @@ int scripts_lancer(struct ScriptsPage *s, struct MsgPort *port, const char *adre
     }
     envoyer(s);
     return 1;
+}
+
+int scripts_noter_geste(struct ScriptsPage *s, const char *chemin)
+{
+    int k, n;
+    for (n = 0; s->gestes[n]; n++) {}
+    for (k = 0; chemin[k]; k++) {}
+    if (n + k + 2 > SCRIPTS_GESTES) return 0;
+    for (k = 0; chemin[k]; k++) s->gestes[n++] = chemin[k];
+    s->gestes[n++] = '\n';
+    s->gestes[n] = 0;
+    return 1;
+}
+
+int scripts_geste(struct ScriptsPage *s, const char *chemin)
+{
+    if (!s->conge || s->absent || s->reprise || (s->occupe && !s->perime) || !scripts_noter_geste(s, chemin)) return 0;
+    s->reprise = 1;
+    s->perdu = 0;
+    return 1;
+}
+
+void scripts_reprendre(struct ScriptsPage *s, int largeur, int hauteur, ULONG memoire)
+{
+    struct OrdreJs *o = &s->js.ordre;                    /* l'adresse, les durées : celles de la première fois */
+    o->genre = ORDRE_PAGE;
+    o->html = NULL;
+    o->n = 0;
+    o->gestes = s->gestes;
+    o->utf8 = s->utf8;
+    o->largeur = (WORD)largeur;
+    o->hauteur = (WORD)hauteur;
+    o->memoire = memoire;
+    s->reprise = 0;
+    envoyer(s);
 }
 
 static void suivant(struct ScriptsPage *s)
@@ -139,21 +215,6 @@ void scripts_ordre(struct ScriptsPage *s, int genre, LONG numero, const char *va
     suivant(s);
 }
 
-static void vider(struct ScriptsPage *s)                 /* ce que l'ordre fini tenait */
-{
-    struct OrdreJs *o = &s->js.ordre;
-    while (o->sortie) {
-        struct MorceauJs *m = o->sortie;
-        o->sortie = m->suivant;
-        FreeVec(m);
-    }
-    if (o->aller) FreeVec(o->aller);
-    if (s->tenue && s->js.ordre.html) FreeVec(s->tenue);   /* Caravelle.js l'a rendu, sinon (lu, js/amiga.c) */
-    o->sortie = NULL;
-    o->aller = NULL;
-    s->tenue = NULL;
-}
-
 int scripts_message(struct ScriptsPage *s, struct Ressources *r, struct Message *m)
 {
     if (m == &s->js.besoin.msg) {
@@ -170,13 +231,38 @@ int scripts_message(struct ScriptsPage *s, struct Ressources *r, struct Message 
     if (s->js.ordre.genre == ORDRE_OUBLIER || s->js.ordre.genre == ORDRE_FIN || s->js.ordre.rendu == -2) res_prets_rendus(r);
     if (s->js.ordre.genre == ORDRE_FIN || s->js.ordre.rendu == -2) s->lance = 0, s->absent = 1;
     if (!s->perime) return 2;
+    if (s->attendue && s->js.ordre.genre == ORDRE_OUBLIER && (s->js.ordre.rendu >= 0 || s->attendue > 1)) s->finie = s->js.ordre.sortie, s->js.ordre.sortie = NULL;
+    s->attendue = 0;
     vider(s);
+    if (s->finie) {
+        s->perime = 0;
+        return 3;
+    }
     if (!s->absent && s->js.ordre.genre != ORDRE_OUBLIER) {   /* la page qu'il tenait n'est plus là */
         s->js.ordre.genre = ORDRE_OUBLIER;
+        s->js.ordre.numero = 0;
         envoyer(s);
         s->perime = 1;
     }
     return 1;
+}
+
+ULONG scripts_trous(const struct ScriptsPage *s) { return s->la && s->lance && !s->occupe && !s->absent && s->js.trous ? s->js.trous() : 0; }
+
+void scripts_congedier(struct ScriptsPage *s, int vide)
+{
+    struct MorceauJs *m = s->js.ordre.sortie;
+    s->js.ordre.sortie = NULL;
+    vider(s);
+    s->nb_file = 0;
+    s->la = 0;
+    s->conge = 1;
+    s->attendue = vide ? 2 : 1;
+    s->js.ordre.genre = ORDRE_OUBLIER;
+    s->js.ordre.numero = 1;
+    s->js.ordre.sortie = m;                              /* ce qui en est dans son tas, il l'en sort à mesure qu'il se vide */
+    envoyer(s);
+    s->perime = 1;
 }
 
 /* La page que le programme tient ne servira pas : sa mémoire. */
@@ -187,6 +273,7 @@ void scripts_refuser(struct ScriptsPage *s)
     s->la = 0;
     if (s->absent || s->occupe) return;
     s->js.ordre.genre = ORDRE_OUBLIER;
+    s->js.ordre.numero = s->conge;
     envoyer(s);
     s->perime = 1;
 }

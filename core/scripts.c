@@ -63,19 +63,67 @@ static int executable(const char *b, long f)
     return l <= 0 || chercher(v, l, "javascript") >= 0 || chercher(v, l, "ecmascript") >= 0 || (l == 6 && !chercher(v, l, "module"));
 }
 
+/* <script nomodule> : la version pour les navigateurs qui n'ont pas les modules ; elle n'est pas exécutée. */
+static int d_avant_les_modules(const char *b, long f)
+{
+    const char *v;
+    long d = chercher(b, f, "nomodule"), l;
+    if (d <= 0 || (b[d - 1] != ' ' && b[d - 1] != '\n' && b[d - 1] != '\t' && b[d - 1] != '\r' && b[d - 1] != '"' && b[d - 1] != '\'')) return 0;
+    l = valeur(b, f, "type", &v);
+    return l != 6 || chercher(v, l, "module");
+}
+
+static int ici(const char *t, const char *m)              /* m commence-t-il là, sans la casse ? */
+{
+    while (*m && minuscule(*t) == *m) t++, m++;
+    return !*m;
+}
+/* La balise suivante, d'un seul passage : où elle s'ouvre, et laquelle dans *quoi ; -1 sans. */
+enum { BALISE_SCRIPT, BALISE_COMMENTAIRE };
+static long balise(const char *t, long n, int *quoi)
+{
+    const char *p = t, *fin = t + n;
+    for (; p < fin; p++) {
+        if (*p != '<' || fin - p < 7) continue;
+        if (p[1] == '!' && p[2] == '-' && p[3] == '-') return *quoi = BALISE_COMMENTAIRE, (long)(p - t);
+        if (ici(p + 1, "script")) return *quoi = BALISE_SCRIPT, (long)(p - t);
+    }
+    return -1;
+}
+
 const char *scripts_suivant(const char *t, unsigned long taille, unsigned long *i, int *l)
 {
     long n = (long)taille, d;
-    while ((d = chercher(t + *i, n - (long)*i, "<script")) >= 0) {
-        const char *b = t + (*i += (unsigned long)d + 7), *v;
+    int quoi;
+    while ((d = balise(t + *i, n - (long)*i, &quoi)) >= 0) {
+        const char *b, *v;
         long f = 0, k;
+        *i += (unsigned long)d;
+        if (quoi == BALISE_COMMENTAIRE) {                /* <!--[if lt IE 9]><script…> */
+            for (*i += 4; *i + 2 < taille && !(t[*i] == '-' && t[*i + 1] == '-' && t[*i + 2] == '>'); (*i)++) {}
+            continue;
+        }
+        b = t + (*i += 7);
         while ((long)*i + f < n && b[f] != '>') f++;
-        *i += (unsigned long)f;
-        if (!executable(b, f) || (k = valeur(b, f, "src", &v)) <= 0 || scripts_traceur(v, (int)k)) continue;
+        for (*i += (unsigned long)f; *i + 8 <= taille && !(t[*i] == '<' && ici(t + *i + 1, "/script")); (*i)++) {}   /* ce qu'il écrit n'est pas la page, même s'il y nomme des scripts */
+        if (*i + 8 > taille) *i = taille;
+        if (!executable(b, f) || d_avant_les_modules(b, f) || (k = valeur(b, f, "src", &v)) <= 0 || scripts_traceur(v, (int)k)) continue;
         *l = (int)k;
         return v;
     }
     return 0;
+}
+
+int scripts_adresse(const struct Url *base, const char *v, int l, char *a, int taille)
+{
+    struct Url u;
+    int k, n = 0;
+    for (k = 0; k < l && n < taille - 1; k++) {
+        a[n++] = v[k];
+        if (v[k] == '&' && k + 4 < l && v[k + 1] == 'a' && v[k + 2] == 'm' && v[k + 3] == 'p' && v[k + 4] == ';') k += 4;
+    }
+    a[n] = 0;
+    return k == l && url_resoudre(base, a, &u) == URL_OK && url_ecrire(&u, a, taille) > 0;
 }
 
 int scripts_utiles(const char *t, unsigned long taille)

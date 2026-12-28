@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>Des dessins, après des scripts</title>
+<style>body{margin:20px;font:16px Arial}svg{vertical-align:top}</style>
+<p>Une loupe et un logo :</p>
+<svg id=un viewBox="0 0 32 32" width=32 height=32><path d="m30.6 28.1-8.3-8.3c1.5-2 2.4-4.4 2.4-7.2C24.7 6 19.6 1 13 1S1.4 6.1 1.4 12.7 6.5 24.3 13 24.3c2.3 0 4.4-.6 6.2-1.8l8.5 8.5 2.9-2.9zM4 12.6c0-5.2 3.9-9.1 9-9.1s9 3.9 9 9.1c0 5.2-3.9 9.1-9 9.1s-9-3.9-9-9.1z"/></svg>
+<div id=deux></div>
+<p id=fin>avant</p>
+<script>
+document.getElementById("deux").innerHTML='<svg viewBox="0 0 64 32" width="64" height="32"><g fill="#c00"><polygon points="0,0 4,1 8,0 12,1 16,0 20,1 24,0 28,1 32,0 36,1 40,0 44,1 48,0 52,1 56,0 60,1 64,0 64,32 60,31 56,32 52,31 48,32 44,31 40,32 36,31 32,32 28,31 24,32 20,31 16,32 12,31 8,32 4,31 0,32 2,24 0,16 2,8"/></g></svg>';
+document.getElementById("fin").textContent="deux dessins";
+</script>

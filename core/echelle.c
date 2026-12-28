@@ -141,21 +141,57 @@ void fine_ouvrir(struct Fine *e, int nl, int nh, int s, int sl, int sh, int dl, 
     }
 }
 
-static int entre(int a, int b, int w) { return (a * 256 + (b - a) * w + 128) >> 8; }
+/* Entre a et b, à w 256es : (a * 256 + (b - a) * w + 128) >> 8. Deux composantes par mot, chacune dans ses seize bits : aucune ne déborde sur l'autre, et une
+   multiplication sert aux deux. */
+#define DEUX 0x00FF00FFU
+static inline unsigned entre2(unsigned a, unsigned b, unsigned w) { return ((a << 8) + (b - a) * w + 0x00800080U) >> 8 & DEUX; }
+
+#ifdef __mc68020__                                       /* il lit et écrit à n'importe quelle adresse, le premier octet en haut */
+typedef unsigned __attribute__((may_alias)) Quatre;
+typedef unsigned short __attribute__((may_alias)) Paire;
+#define LIRE4(p) (*(const Quatre *)(p))
+#define ECRIRE4(p, v) (*(Quatre *)(p) = (v))
+#define ECRIRE3(p, v) (*(Paire *)(p) = (unsigned short)((v) >> 8), (p)[2] = (unsigned char)(v))
+#else
+#define LIRE4(p) ((unsigned)(p)[0] << 24 | (unsigned)(p)[1] << 16 | (unsigned)(p)[2] << 8 | (p)[3])
+#define ECRIRE4(p, v) ((p)[0] = (unsigned char)((v) >> 24), (p)[1] = (unsigned char)((v) >> 16), (p)[2] = (unsigned char)((v) >> 8), (p)[3] = (unsigned char)(v))
+#define ECRIRE3(p, v) ((p)[0] = (unsigned char)((v) >> 16), (p)[1] = (unsigned char)((v) >> 8), (p)[2] = (unsigned char)(v))
+#endif
+
+static void ranger_ligne(unsigned char *d, const unsigned char *m, const short *colonnes, const unsigned char *poids, int n)
+{
+    for (; n > 0; n--, d += 3) {
+        const unsigned char *p = m + 3 * *colonnes++;
+        const unsigned w = *poids++;
+        unsigned a, b, v;
+        if (!w) {
+            d[0] = p[0], d[1] = p[1], d[2] = p[2];
+            continue;
+        }
+        a = LIRE4(p) >> 8, b = LIRE4(p + 2);             /* deux pixels, dans les 24 bits du bas de chacun ; en tête de b, un reste */
+        v = entre2(a & DEUX, b & DEUX, w);
+        a &= 0xFF00, b &= 0xFF00;                        /* le vert, là où il est */
+        v |= ((a << 8) + (b - a) * w + 0x8000U) >> 8 & 0xFF00;
+        ECRIRE3(d, v);
+    }
+}
+
+static void meler_lignes(unsigned char *d, const unsigned char *a, const unsigned char *b, unsigned w, int n)   /* n octets */
+{
+    for (; n >= 4; n -= 4, a += 4, b += 4, d += 4) {
+        const unsigned x = LIRE4(a), y = LIRE4(b), v = x == y ? x : entre2(x >> 8 & DEUX, y >> 8 & DEUX, w) << 8 | entre2(x & DEUX, y & DEUX, w);
+        ECRIRE4(d, v);
+    }
+    for (; n > 0; n--, a++, b++, d++) *d = (unsigned char)entre2(*a, *b, w);
+}
 
 static void moitie_faite(struct Fine *e, const unsigned char *m)   /* une ligne des moitiés : celles d'arrivée qu'elle permet */
 {
-    unsigned char *r = e->rangs[0], *d;
-    int i;
+    unsigned char *r = e->rangs[0];
     e->rangs[0] = e->rangs[1];
     e->rangs[1] = r;
     e->y_moitie++;
-    for (i = 0, d = r; i < e->dl; i++, d += 3) {
-        const unsigned char *p = m + 3 * e->colonnes[i];
-        int w = e->poids[i];
-        if (!w) d[0] = p[0], d[1] = p[1], d[2] = p[2];
-        else d[0] = (unsigned char)entre(p[0], p[3], w), d[1] = (unsigned char)entre(p[1], p[4], w), d[2] = (unsigned char)entre(p[2], p[5], w);
-    }
+    ranger_ligne(r, m, e->colonnes, e->poids, e->dl);
     while (e->y_arr < e->dh) {
         long v = tombe(e->y_arr, e->partie.y, e->partie.h, e->nh, e->pas, e->mh);
         int j = (int)(v >> 8), w = (int)(v & 255);
@@ -164,7 +200,7 @@ static void moitie_faite(struct Fine *e, const unsigned char *m)   /* une ligne 
         a = e->rangs[j == e->y_moitie];
         b = e->rangs[1];
         if (w) {
-            for (i = 0; i < e->dl * 3; i++) e->ligne[i] = (unsigned char)entre(a[i], b[i], w);
+            meler_lignes(e->ligne, a, b, (unsigned)w, e->dl * 3);
             a = e->ligne;
         }
         e->sortie(e->ctx, e->y_arr++, a);

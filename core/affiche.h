@@ -15,7 +15,7 @@ enum {
     OP_MASQUE,                       /* la couleur, à travers l'opacité de l'image n en carreaux : p : struct Carreau */
     OP_DEGRADE,                      /* p : struct Degrade */
     OP_PUCE,                         /* style : 1 disque, 2 cercle, 3 carré */
-    OP_CHAMP,                        /* le texte du champ n, dans sa boîte de contenu */
+    OP_CHAMP,                        /* le texte du champ n, dans sa boîte de contenu ; p : struct Retrait */
     OP_COCHE,                        /* une case à cocher ; n : 1 ronde, plus 2 si elle est cochée, plus 4 fois (son champ plus un) */
     OP_OMBRE,                        /* p : struct OmbreOp ; son rectangle : tout ce qu'elle touche */
     OP_OMBRE_TEXTE,                  /* l'ombre d'un texte, p : struct OmbreLettres ; son rectangle : tout ce qu'elle touche */
@@ -34,6 +34,7 @@ struct OmbreOp { int x0, y0, x1, y1, flou; short rayon[4]; int bx, by, bl, bh; s
 /* rond : de centre (cx, cy) / 2 et de rayons dx / 2 et dy / 2 ; sinon, dans la direction (dx, dy). */
 struct Degrade { short rond, nb; int dx, dy, cx, cy; long long base, longueur; struct { int p; unsigned c; unsigned char a; } t[ARRETS]; struct Coins *coins; };
 
+struct Retrait { short x, y, l, h; };    /* du rectangle de l'opération à son contenu : de combien il commence plus loin, et ce qu'il perd */
 struct OmbreLettres { const char *t; int n, x, y, blanc; short flou; };   /* le texte, sa place comme OP_TEXTE ; flou : l'écart type, en 64es de pixel */
 struct Encre { const struct Degrade *g; int x, y, l, h; };
 
@@ -78,6 +79,8 @@ struct Affiche {
     /* La même image, déjà posée à cette taille ou à un pixel près (les proportions de ses attributs, puis les siennes) : son numéro, et sa
        taille dans *l et *h ; 0 sans. */
     unsigned (*proche)(void *ctx, const char *src, int *l, int *h, unsigned fond, unsigned lien, int y);
+    /* S194 : l'usage qui vient d'être posé ne montre que ces lignes de l'image : [de, a), aucune si a <= de ; sans cet appel, toutes. NULL : sans intérêt. */
+    void (*lignes)(void *ctx, unsigned numero, int de, int a);
     /* Le champ de cet élément (<input>, <select>, <textarea>) : son numéro plus un, 0 sans ; *lien : son numéro de lien. */
     int (*champ)(void *ctx, struct Noeud *n, const struct Boite *b, unsigned *lien);
     void *ctx;

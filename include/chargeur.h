@@ -22,10 +22,11 @@
 #include "url.h"
 #include "trame.h"
 #include "echelle.h"
+#include "image.h"
 #include "cookies.h"
 #include "icone.h"
 
-#define CARAVELLE_VERSION "0.5"   /* la même dans app.json */
+#define CARAVELLE_VERSION "0.6"   /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
@@ -60,6 +61,7 @@ struct Chargement {
     volatile LONG fini;             /* posé par le chargeur, sous Forbid, juste avant de rendre le message */
     LONG statut;                    /* code HTTP (> 0), ou erreur RH_ (< 0), ou CHARGEUR_SANS_BIBLIOTHEQUE */
     LONG erreur_lecture;            /* une lecture a échoué en cours de route (code RH_), 0 sinon */
+    ULONG manque;                   /* S194 : les octets d'un seul tenant que la mémoire a refusés (RH_LIMIT), 0 sinon */
     ULONG octets;
     /* Champs de la réponse, écrits par le chargeur avant le premier paquet (ou avant la fin s'il n'y en a pas). */
     char type[128];                 /* Content-Type ; « multipart/mixed » y dit son séparateur */
@@ -77,6 +79,7 @@ struct Chargement {
     const struct Cookies *jar;
     char champs[CHARGEUR_CHAMPS];
     WORD range;                     /* RC5 : où commence la ligne Range dans champs (la dernière), 0 sans */
+    UBYTE gzip;                     /* S194 : la demande dit que la réponse peut venir compressée ; le chargeur l'ouvre */
     char referent[1024];    /* RC2 : le Referer, écrit par l'interface (url_referent) ; vide sans */
     /* RC2 : garder (écrit par l'interface, une fois) : le processus reste en vie entre deux demandes et garde la
        connexion réutilisable ; vivant : il attend la demande suivante ; terminer : chargeur_terminer l'arrête.
@@ -94,6 +97,8 @@ struct Chargement {
     struct Palette *palette;
     WORD img_largeur, img_hauteur;
     struct Partie img_cadre;             /* S170 : la partie de l'image à montrer (echelle.h) ; l nul : entière */
+    UBYTE img_partielle;                 /* S194 : seules les lignes de img_sert (image.h) en sont à garder */
+    ULONG img_sert[IMAGE_SERT];
     UBYTE img_fonds;                /* RF81 : la page a des images de fond : une petite image à pixels transparents n'est
                                        que mesurée ; elle est chargée ensuite, sur la couleur de ce qui est derrière */
     UBYTE img_fond[3];              /* la couleur de la page, sous les pixels transparents (PNG, GIF) */
@@ -121,15 +126,22 @@ struct Chargement {
     UBYTE liaison;                  /* seulement ouvrir la connexion : elle servira à la demande suivante */
     volatile UBYTE relie;           /* écrit par le chargeur : la connexion de cette demande est ouverte ; l'interface est réveillée */
     UBYTE brut, accepte, opacite;   /* accepte : 0 une image, 1 une feuille, 2 une police, 3 un script ou des données */
+    UBYTE partiel, debut;           /* partiel, écrit par l'interface : une image dont on ne veut que la taille ; faute de place pour elle entière, son début suffit, et debut le dit */
     /* S178 (depot.h). depot, écrit par l'interface : le fichier du disque à lire à la place du réseau, vide sans ; du_depot, écrit par le
        chargeur : il en vient. deposer : au contraire, écrire ces octets là, après avoir effacé ces fichiers-ci ; fait : écrit. adresse : celle
        du fichier, à l'interface jusqu'au retour. */
     char depot[DEPOT_NOM], effacer[DEPOT_EFFACER][DEPOT_NOM];
     WORD nb_effacer;
     const UBYTE *deposer;
+    const struct Bout *deposer_bouts;   /* S195 : ou ces morceaux ; deposer_gzip : ils sont dans un gzip */
+    UBYTE deposer_gzip;
     ULONG deposer_n, jusque, tics;   /* tics : ce que la lecture a pris */
     const char *adresse;
     UBYTE du_depot, fait;
+    /* S195 : en_bouts, écrit par l'interface : un script ; il est rendu dans bouts (bouts.h), tel qu'il est venu, compressé si fichier_gzip le dit, au lieu de fichier. entier : sauf s'il
+       vient du disque, où c'est lui compilé. */
+    UBYTE en_bouts, entier, fichier_gzip;
+    struct Bout *bouts;
     struct Envoi *envoi;            /* NULL sans ; rendu par l'interface au retour */
     const UBYTE *donne;
     ULONG donne_n;
@@ -150,6 +162,8 @@ struct Chargement {
 /* Lance le chargement de u ; FALSE si le processus n'a pas pu être créé (rien n'est alors en cours). */
 BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct Url *u);
 /* Demande l'arrêt : le chargeur referme sa connexion et rend le message dès que possible. */
+void image_rendre(UBYTE *pixels);                        /* les pixels d'une image décodée : un bloc, ou des bandes (IMAGE_EN_BANDES) */
+ULONG image_octets(const UBYTE *pixels, int l, int h);   /* ce qu'ils prennent */
 void chargeur_annuler(struct Chargement *c);
 /* Arrête un chargeur gardé qui attend (rien n'est en cours) : il ferme sa connexion et rend le message sur retour,
    puis n'existe plus. FALSE s'il n'y en a pas (le message ne reviendra pas). */

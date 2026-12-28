@@ -5,58 +5,17 @@
 #include <proto/exec.h>
 #include "alea.h"
 #include "depot.h"
+#include "depot_lecture.h"
 
-#define TIROIR "PROGDIR:Cache"
+#define TIROIR DEPOT_TIROIR
 #define INDEX TIROIR "/index"
-#define MARQUE 0x43564431UL            /* « CVD1 » */
 #define MARQUE_INDEX 0x43564933UL
-struct TeteDepot { ULONG marque, n, jusque, somme; UWORD adresse, type; };
-
-/* Aucune fenêtre « Insérez le volume » : un disque absent ou protégé est une erreur comme une autre. */
-static APTR taire(void)
-{
-    struct Process *moi = (struct Process *)FindTask(NULL);
-    APTR avant = moi->pr_WindowPtr;
-    moi->pr_WindowPtr = (APTR)-1;
-    return avant;
-}
-static void reparler(APTR avant) { ((struct Process *)FindTask(NULL))->pr_WindowPtr = avant; }
 
 static int longueur(const char *t)
 {
     int n = 0;
     while (t[n]) n++;
     return n;
-}
-
-static void cles(const char *t, ULONG cle[2])
-{
-    ULONG a = 2166136261UL, b = 5381UL;
-    for (; *t; t++) {
-        a = (a ^ (UBYTE)*t) * 16777619UL;
-        b = b * 33UL + (UBYTE)*t;
-    }
-    cle[0] = a;
-    cle[1] = b;
-}
-
-static void nommer(const ULONG cle[2], char *nom)        /* « PROGDIR:Cache/a/0123456789abcdef » */
-{
-    static const char base[] = TIROIR "/", hexa[] = "0123456789abcdef";
-    int k = 0, i;
-    while (base[k]) nom[k] = base[k], k++;
-    nom[k++] = hexa[cle[0] >> 28];
-    nom[k++] = '/';
-    for (i = 0; i < 16; i++) nom[k++] = hexa[cle[i / 8] >> (28 - 4 * (i % 8)) & 15];
-    nom[k] = 0;
-}
-
-static ULONG somme(const UBYTE *t, ULONG n)
-{
-    ULONG s = n, k;
-    for (k = 0; k + 4 <= n; k += 4) s = (s << 1 | s >> 31) ^ ((ULONG)t[k] << 24 | (ULONG)t[k + 1] << 16 | (ULONG)t[k + 2] << 8 | t[k + 3]);
-    for (; k < n; k++) s = (s << 1 | s >> 31) ^ t[k];
-    return s;
 }
 
 static struct EntreeDepot *entree_de(struct Depot *d, const ULONG cle[2])
@@ -90,7 +49,7 @@ static int agrandir(struct Depot *d, int places)
 
 static int trop_lent(const struct Depot *d, ULONG taille) { return d->debit && taille / DEPOT_TICS > d->debit; }
 
-void depot_ouvrir(struct Depot *d, LONG mio)
+void depot_ouvrir(struct Depot *d, LONG mio, ULONG laisser)
 {
     APTR avant;
     BPTR f;
@@ -101,7 +60,7 @@ void depot_ouvrir(struct Depot *d, LONG mio)
     d->total = d->rang = d->debit = 0;
     d->limite = mio <= 0 ? 0 : (ULONG)(mio > 1024 ? 1024 : mio) << 20;
     if (!d->limite) return;
-    avant = taire();
+    avant = depot_taire();
     if ((f = Open((CONST_STRPTR)INDEX, MODE_OLDFILE))) {
         if (Read(f, tete, sizeof(tete)) == sizeof(tete) && tete[0] == MARQUE_INDEX && tete[1] < 20000 && agrandir(d, (int)tete[1])) {
             LONG n = Read(f, d->e, tete[1] * sizeof(struct EntreeDepot));
@@ -120,12 +79,16 @@ void depot_ouvrir(struct Depot *d, LONG mio)
             ULONG libre = (ULONG)(i->id_NumBlocks - i->id_NumBlocksUsed) / 2 * (i->id_BytesPerBlock ? i->id_BytesPerBlock / 4 : 128);
             libre = libre > 0x1FFFFFFFUL ? 0x7FFFFFFFUL : libre * 4;     /* la moitié de ce qui reste, sans dépasser 32 bits */
             if (i->id_DiskState != ID_VALIDATED) d->limite = 0;          /* protégé */
-            else if (libre < 0x40000000UL && d->limite > d->total + libre) d->limite = d->total + libre;
+            else if (libre < 0x40000000UL) {
+                ULONG place = d->total + libre;
+                if (libre < laisser) place = place + libre > laisser + 1048576UL ? place + libre - laisser : 1048576UL;   /* il rend même une partie de ce qu'il a */
+                if (d->limite > place) d->limite = place;
+            }
         }
         if (i) FreeVec(i);
         UnLock(f);
     }
-    reparler(avant);
+    depot_reparler(avant);
 }
 
 int depot_trouver(struct Depot *d, const char *adresse, char *nom)
@@ -134,12 +97,12 @@ int depot_trouver(struct Depot *d, const char *adresse, char *nom)
     struct EntreeDepot *e;
     nom[0] = 0;
     if (!d->limite) return 0;
-    cles(adresse, cle);
+    depot_cles(adresse, cle);
     if (!(e = entree_de(d, cle))) return 0;
     if (e->jusque <= ici || trop_lent(d, e->taille)) return 0;   /* le nouveau prendra sa place */
     e->vue = ++d->rang;
     d->change = 1;
-    nommer(cle, nom);
+    depot_nommer(cle, nom);
     return 1;
 }
 
@@ -150,7 +113,7 @@ int depot_place(struct Depot *d, const char *adresse, ULONG taille, char *nom, c
     taille += 1024;                                      /* son en-tête, son bloc de dossier et ses blocs d'extension */
     *nb = 0;
     if (!d->limite || d->echecs > 2 || taille > d->limite / 2 || trop_lent(d, taille) || !agrandir(d, d->nb + 1)) return -1;
-    cles(adresse, cle);
+    depot_cles(adresse, cle);
     if ((e = entree_de(d, cle)) != NULL) retirer(d, e);  /* le même nom : réécrit */
     while (d->total + taille > d->limite) {
         struct EntreeDepot *vieux = NULL;
@@ -158,10 +121,10 @@ int depot_place(struct Depot *d, const char *adresse, ULONG taille, char *nom, c
         if (*nb == DEPOT_EFFACER) return 0;
         for (k = 0; k < d->nb; k++) if (!vieux || d->e[k].vue < vieux->vue) vieux = &d->e[k];
         if (!vieux) return -1;
-        nommer(vieux->cle, effacer[(*nb)++]);
+        depot_nommer(vieux->cle, effacer[(*nb)++]);
         retirer(d, vieux);
     }
-    nommer(cle, nom);
+    depot_nommer(cle, nom);
     return 1;
 }
 
@@ -169,7 +132,7 @@ void depot_noter(struct Depot *d, const char *adresse, ULONG taille, ULONG jusqu
 {
     struct EntreeDepot *e;
     ULONG cle[2];
-    cles(adresse, cle);
+    depot_cles(adresse, cle);
     if ((e = entree_de(d, cle)) != NULL) retirer(d, e);
     if (!agrandir(d, d->nb + 1)) return;
     e = &d->e[d->nb++];
@@ -191,7 +154,7 @@ void depot_oublier(struct Depot *d, const char *adresse)
 {
     struct EntreeDepot *e;
     ULONG cle[2];
-    cles(adresse, cle);
+    depot_cles(adresse, cle);
     if ((e = entree_de(d, cle)) != NULL) retirer(d, e);
 }
 
@@ -199,9 +162,9 @@ int depot_ecarter(struct Depot *d, const char *adresse, char *nom)
 {
     struct EntreeDepot *e;
     ULONG cle[2];
-    cles(adresse, cle);
+    depot_cles(adresse, cle);
     if (!(e = entree_de(d, cle))) return 0;
-    nommer(cle, nom);
+    depot_nommer(cle, nom);
     retirer(d, e);
     return 1;
 }
@@ -212,7 +175,7 @@ void depot_ecrire_index(struct Depot *d)
     APTR avant;
     BPTR f;
     if (!d->change || !d->limite || d->echecs > 2) return;
-    avant = taire();
+    avant = depot_taire();
     if ((f = Open((CONST_STRPTR)INDEX, MODE_NEWFILE))) {
         LONG n = (LONG)((ULONG)d->nb * sizeof(struct EntreeDepot));
         int bon = Write(f, tete, sizeof(tete)) == sizeof(tete) && (!n || Write(f, d->e, n) == n);
@@ -220,7 +183,7 @@ void depot_ecrire_index(struct Depot *d)
         if (!bon) DeleteFile((CONST_STRPTR)INDEX);
         d->change = !bon;
     }
-    reparler(avant);
+    depot_reparler(avant);
 }
 
 /* Tout ce qui est dans le tiroir, connu de l'index ou non. */
@@ -248,9 +211,9 @@ static void vider_tiroir(const char *nom, int prof)
 
 void depot_vider(struct Depot *d)
 {
-    APTR avant = taire();
+    APTR avant = depot_taire();
     vider_tiroir(TIROIR, 1);
-    reparler(avant);
+    depot_reparler(avant);
     d->nb = d->change = d->echecs = 0;
     d->total = 0;
 }
@@ -266,32 +229,70 @@ void depot_fermer(struct Depot *d)
 
 UBYTE *depot_lire(const char *nom, const char *adresse, char *type, int place_type, ULONG *n, ULONG *jusque, ULONG *tics)
 {
-    struct TeteDepot t;
+    struct LectureDepot l;
     struct DateStamp a0, a1;
-    UBYTE *o = NULL, *lue = NULL;
-    BPTR f = Open((CONST_STRPTR)nom, MODE_OLDFILE);
-    int a = longueur(adresse), k, bon = 0;
-    if (!f) return NULL;
+    UBYTE *o = NULL;
     DateStamp(&a0);
-    if (Read(f, &t, sizeof(t)) == sizeof(t) && t.marque == MARQUE && t.adresse == a && t.type < place_type && t.n && t.n < 64UL * 1024UL * 1024UL &&
-        t.jusque > heure_unix() && (lue = (UBYTE *)AllocVec((ULONG)a + 1, MEMF_ANY)) && Read(f, lue, a) == a && Read(f, type, t.type) == t.type) {
-        for (k = 0; k < a && lue[k] == (UBYTE)adresse[k]; k++) {}
-        type[t.type] = 0;
-        bon = k == a && (o = (UBYTE *)AllocVec(t.n + 1, MEMF_ANY)) && Read(f, o, (LONG)t.n) == (LONG)t.n && somme(o, t.n) == t.somme;
-    }
-    DateStamp(&a1);
-    *tics = (ULONG)((a1.ds_Minute - a0.ds_Minute) * 3000L + a1.ds_Tick - a0.ds_Tick);
-    Close(f);
-    if (lue) FreeVec(lue);
-    if (!bon) {
-        if (o) FreeVec(o);
+    type[0] = 0;
+    *n = 0;
+    if (!depot_commencer(&l, nom, adresse, type, place_type, heure_unix())) {
         type[0] = 0;
         return NULL;
     }
-    o[t.n] = 0;
-    *n = t.n;
-    *jusque = t.jusque;
+    if (l.gzip) {                                        /* un script : pas pour ici */
+        depot_finir(&l);
+        type[0] = 0;
+        return NULL;
+    }
+    *n = l.reste;
+    *jusque = l.jusque;
+    if ((o = (UBYTE *)AllocVec(l.reste + 1, MEMF_ANY)) != NULL && (depot_suite(&l, o, l.reste) < 0 || depot_suite(&l, o, 1) < 0)) {
+        FreeVec(o);
+        o = NULL;
+        *n = 0;
+    }
+    depot_finir(&l);
+    DateStamp(&a1);
+    *tics = (ULONG)((a1.ds_Minute - a0.ds_Minute) * 3000L + a1.ds_Tick - a0.ds_Tick);
+    if (o) o[*n] = 0;
+    else type[0] = 0;
     return o;
+}
+
+struct Bout *depot_lire_bouts(const char *nom, const char *adresse, char *type, int place_type, ULONG *n, ULONG *jusque, ULONG *tics, UBYTE *gzip)
+{
+    struct LectureDepot l;
+    struct DateStamp a0, a1;
+    struct Bout *premier = NULL, **fin = &premier, *b;
+    LONG lu = 1;
+    DateStamp(&a0);
+    type[0] = 0;
+    *n = 0;
+    if (!depot_commencer(&l, nom, adresse, type, place_type, heure_unix())) {
+        type[0] = 0;
+        return NULL;
+    }
+    *n = l.reste;
+    *jusque = l.jusque;
+    *gzip = l.gzip;
+    while (l.reste && lu > 0) {
+        ULONG place = l.reste < BOUT_OCTETS ? (l.reste + 3) & ~3UL : BOUT_OCTETS;
+        if (!(b = bout_prendre(&place))) break;
+        *fin = b;
+        fin = &b->suivant;
+        if ((lu = depot_suite(&l, b->o, place)) > 0) b->n = (ULONG)lu;
+    }
+    if (lu > 0 && !l.reste) lu = depot_suite(&l, (UBYTE *)&a1, 4) < 0 ? -1 : 1;   /* sa somme de contrôle */
+    if (lu < 0) *n = 0;
+    if (lu < 0 || l.reste) {
+        bouts_rendre(premier);
+        premier = NULL;
+        type[0] = 0;
+    }
+    depot_finir(&l);
+    DateStamp(&a1);
+    *tics = (ULONG)((a1.ds_Minute - a0.ds_Minute) * 3000L + a1.ds_Tick - a0.ds_Tick);
+    return premier;
 }
 
 static void tiroir(const char *nom)
@@ -300,10 +301,11 @@ static void tiroir(const char *nom)
     if (l) UnLock(l);
 }
 
-int depot_ecrire(const char *nom, const char *adresse, const char *type, const UBYTE *octets, ULONG n, ULONG jusque)
+int depot_ecrire(const char *nom, const char *adresse, const char *type, const UBYTE *octets, const struct Bout *bouts, int gzip, ULONG n, ULONG jusque)
 {
     struct TeteDepot t;
     BPTR f = Open((CONST_STRPTR)nom, MODE_NEWFILE);
+    const struct Bout *b;
     int bon;
     if (!f) {                                            /* la première fois : ses tiroirs */
         char dedans[DEPOT_NOM];
@@ -314,15 +316,35 @@ int depot_ecrire(const char *nom, const char *adresse, const char *type, const U
         tiroir(dedans);
         if (!(f = Open((CONST_STRPTR)nom, MODE_NEWFILE))) return 0;
     }
-    t.marque = MARQUE;
+    t.marque = gzip ? DEPOT_MARQUE_GZIP : DEPOT_MARQUE;
     t.n = n;
     t.jusque = jusque;
-    t.somme = somme(octets, n);
+    t.somme = octets ? depot_somme(n, octets, n) : n;
+    for (b = bouts; b; b = b->suivant) t.somme = depot_somme(t.somme, b->o, b->n);
     t.adresse = (UWORD)longueur(adresse);
     t.type = (UWORD)longueur(type);
     bon = Write(f, &t, sizeof(t)) == sizeof(t) && Write(f, (APTR)adresse, t.adresse) == t.adresse && Write(f, (APTR)type, t.type) == t.type &&
-          Write(f, (APTR)octets, (LONG)n) == (LONG)n;
+          (!octets || Write(f, (APTR)octets, (LONG)n) == (LONG)n);
+    for (b = bouts; b && bon; b = b->suivant) bon = Write(f, (APTR)b->o, (LONG)b->n) == (LONG)b->n;
     if (!Close(f)) bon = 0;
     if (!bon) DeleteFile((CONST_STRPTR)nom);
     return bon;
+}
+
+int depot_deposer(struct Depot *d, const char *adresse, const char *type, const UBYTE *octets, ULONG n, ULONG jusque)
+{
+    char nom[DEPOT_NOM], effacer[DEPOT_EFFACER][DEPOT_NOM];
+    int bon, nb, tours = 4;
+    APTR avant;
+    if (!d->limite) return 0;
+    avant = depot_taire();
+    do {
+        bon = depot_place(d, adresse, n, nom, effacer, &nb);
+        while (nb > 0) DeleteFile((CONST_STRPTR)effacer[--nb]);
+    } while (!bon && --tours);
+    if (bon > 0 && !(bon = depot_ecrire(nom, adresse, type, octets, NULL, 0, n, jusque))) d->echecs++;
+    depot_reparler(avant);
+    if (bon <= 0) return 0;
+    depot_noter(d, adresse, n, jusque);
+    return 1;
 }

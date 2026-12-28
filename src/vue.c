@@ -1767,8 +1767,8 @@ static int h_image(void *ctx, unsigned numero, const unsigned char **pixels, lon
     *table = NULL;
     if (!im || !iv) return PEINTURE_IMAGE_ABSENTE;
     if (iv->pixels) {                                     /* en couleurs vraies, sans trame (S81) */
-        *pixels = iv->pixels;
-        *rangee = (long)IMAGE_RANGEE_RVB(im->largeur);
+        *pixels = IMAGE_EN_BANDES(iv->pixels) ? (const unsigned char *)IMAGE_BANDES(iv->pixels) : iv->pixels;
+        *rangee = IMAGE_EN_BANDES(iv->pixels) ? -(long)IMAGE_RANGEE_RVB(im->largeur) : (long)IMAGE_RANGEE_RVB(im->largeur);
         return PEINTURE_IMAGE_PRETE;
     }
     return iv->etat == IMAGE_ECHEC ? PEINTURE_IMAGE_ECHEC : PEINTURE_IMAGE_ABSENTE;

@@ -356,6 +356,7 @@ static inline JSValue __JS_NewShortBigInt(JSContext *ctx, int64_t d)
 /* allow top-level await in normal script. JS_Eval() returns a
    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
 #define JS_EVAL_FLAG_ASYNC (1 << 7)
+#define JS_EVAL_FLAG_SOURCE (1 << 30) /* Caravelle: internal, see JS_EvalSource() */
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
@@ -395,16 +396,30 @@ typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);
 void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 void JS_RunGC(JSRuntime *rt);
 void JS_Trim(JSRuntime *rt); /* Caravelle: between two calls only */
+void JS_Gather(JSRuntime *rt); /* Caravelle: moves their tables together; between two calls, or in a C function that holds no pointer to them */
 size_t JS_MallocSize(JSRuntime *rt);
+/* Caravelle: a file for the code of the functions never called: 'write' appends to it and returns the offset, UINT32_MAX when it cannot; 'read' returns 0. Before anything is compiled. */
+typedef uint32_t JSWriteCode(void *opaque, const void *p, uint32_t n);
+typedef int JSReadCode(void *opaque, uint32_t pos, void *p, uint32_t n);
+void JS_SetCodeFile(JSRuntime *rt, JSWriteCode *write_code, JSReadCode *read_code, void *opaque);
+enum { JS_SLEEP_IDLE, JS_SLEEP_ALL, JS_SLEEP_NONE }; /* those that nobody has called for a while; all but those that are running; none: only the time goes by */
+void JS_SleepFunctions(JSRuntime *rt, int which);
+void JS_SetOwnScripts(JSRuntime *rt, int own); /* the functions read by JS_ReadObject() from now on are the host's */
+void JS_ForgetScripts(JSRuntime *rt);          /* the code of all the others goes away; what they built remains */
+typedef unsigned long JSRoom(void *opaque);
+void JS_SetRoom(JSRuntime *rt, JSRoom *room, void *opaque); /* Caravelle: the memory that is left. The HTML of a whole page is not written if it would take the last of it */
+void JS_DropSources(JSRuntime *rt); /* Caravelle: toString() writes the header again from the name and parameters */
 size_t JS_StringToUTF8(JSValueConst val, char *buf);
 JSValue JS_WalkNodes(JSContext *ctx, const JSAtom *a, JSValueConst root, JSValueConst after, JSValueConst sel, int one);
 JSValue JS_MatchNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel);
 JSValue JS_ClosestNode(JSContext *ctx, const JSAtom *a, JSValueConst node, JSValueConst sel);
+JSValue JS_EscapeText(JSContext *ctx, JSValueConst val, int attribute);
 JSValue JS_WriteNodes(JSContext *ctx, const JSAtom *a, JSValueConst node, int mode);
 JSValueConst JS_OwnField(JSValueConst obj, JSAtom name);
 JSValue JS_ChildNodes(JSContext *ctx, const JSAtom *a, JSValueConst node);
 const char *JS_AtomText8(JSContext *ctx, JSAtom atom);
 const void *JS_FlatText(JSValueConst val, size_t *len, int *wide);
+int JS_WalkText(JSValueConst val, int (*f)(void *opaque, const void *t, size_t n, int wide), void *opaque);
 JSAtom JS_NextField(JSValueConst obj, uint32_t *pos, JSValueConst *val);
 const void *JS_PrototypeOf(JSValueConst obj);
 JSValue JS_ReadTag(JSContext *ctx, JSValueConst text, uint32_t pos, int svg, JSValueConst out);
@@ -628,7 +643,10 @@ static js_force_inline JSValue JS_NewUint32(JSContext *ctx, uint32_t val)
     if (val <= 0x7fffffff) {
         v = JS_NewInt32(ctx, val);
     } else {
-        v = __JS_NewFloat64(ctx, val);
+        /* 2^31 <= val < 2^32: its bits as a double */
+        union { double d; uint64_t u64; } u;
+        u.u64 = ((uint64_t)(((uint32_t)(1023 + 31) << 20) | ((val & 0x7fffffff) >> 11)) << 32) | (uint32_t)(val << 21);
+        v = __JS_NewFloat64(ctx, u.d);
     }
     return v;
 }
@@ -808,6 +826,7 @@ int JS_ToBigInt128(JSContext *ctx, uint64_t *plow, uint64_t *phigh, JSValueConst
 int JS_ToBigInt128Sat(JSContext *ctx, uint64_t *plow, uint64_t *phigh, JSValueConst val);
 
 JSValue JS_NewStringLen(JSContext *ctx, const char *str1, size_t len1);
+JSValue JS_NewLatin1(JSContext *ctx, size_t len, char **pbuf); /* Caravelle: a string of 'len' > 0 characters, to be filled at once */
 static inline JSValue JS_NewString(JSContext *ctx, const char *str)
 {
     return JS_NewStringLen(ctx, str, strlen(str));
@@ -907,6 +926,23 @@ JSValue JS_CallConstructor2(JSContext *ctx, JSValueConst func_obj,
                             int argc, JSValueConst *argv);
 JS_BOOL JS_DetectModule(const char *input, size_t input_len);
 /* 'input' must be zero terminated i.e. input[input_len] = '\0'. */
+/* Caravelle: JS_Eval() for a script which is never whole in memory. 'open' starts its text at the beginning (NULL if it
+   cannot) and may be called again, after 'close', when the parser has to go back: seldom. 'read' puts more of it from buf[n]
+   on, up to buf[max], at least 512 bytes further, and returns how many bytes, 0 at the end, -1 if it cannot; what it gave
+   last is just before buf[n]: 'behind' bytes, or everything (a compressed text copies from there). 'done': the text is not
+   needed any more, although the script is not compiled yet; NULL if this is of no use. Only with JS_STRIP_LINES. */
+typedef struct JSSource {
+    void *(*open)(void *opaque);
+    int (*read)(void *handle, uint8_t *buf, int n, int max);
+    void (*close)(void *handle);
+    void (*done)(void *opaque);
+    void *opaque;
+    uint32_t length;  /* of the text, if it is known: a short one is read at once */
+    uint32_t behind, window, ahead; /* bytes kept before what is being read, read after it, and wanted at least there (0: as usual) */
+    int error;        /* on return, why the text could not be read; 0 for the usual exceptions */
+} JSSource;
+enum { JS_SOURCE_NOT_READ = 1, JS_SOURCE_NO_MEMORY, JS_SOURCE_NOT_UTF8 };
+JSValue JS_EvalSource(JSContext *ctx, JSSource *src, const char *filename, int eval_flags);
 JSValue JS_Eval(JSContext *ctx, const char *input, size_t input_len,
                 const char *filename, int eval_flags);
 /* same as JS_Eval() but with an explicit 'this_obj' parameter */
@@ -1059,6 +1095,11 @@ void JS_SetModuleLoaderFunc2(JSRuntime *rt,
 /* return the import.meta object of a module */
 JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
+/* what module m imports, as written there: its i-th specifier (not duplicated),
+   JS_ATOM_NULL after the last one */
+JSAtom JS_GetModuleRequest(JSContext *ctx, JSModuleDef *m, int i);
+/* has a module of this name been loaded already? */
+JS_BOOL JS_HasModule(JSContext *ctx, const char *name);
 JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m);
 
 /* JS Job support */
@@ -1109,6 +1150,7 @@ typedef enum JSCFunctionEnum {  /* XXX: should rename for namespace isolation */
     JS_CFUNC_constructor_or_func,
     JS_CFUNC_constructor_or_func_magic,
     JS_CFUNC_constructor_or_func_flags,
+    JS_CFUNC_string_index, /* generic; of a string and an integer, it neither throws nor runs a script */
     JS_CFUNC_f_f,
     JS_CFUNC_f_f_f,
     JS_CFUNC_getter,
@@ -1120,6 +1162,7 @@ typedef enum JSCFunctionEnum {  /* XXX: should rename for namespace isolation */
 
 typedef union JSCFunctionType {
     JSCFunction *generic;
+    JSCFunction *string_index;
     JSValue (*generic_magic)(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
     JSCFunction *constructor;
     JSValue (*constructor_magic)(JSContext *ctx, JSValueConst new_target, int argc, JSValueConst *argv, int magic);

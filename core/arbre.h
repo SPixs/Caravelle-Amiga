@@ -70,7 +70,7 @@ struct Arbre {
     struct Reserve *reserve;
     struct Noeud *racine, *corps, *tete;   /* <html>, <body>, <head> */
     struct Noeud *pile[ARBRE_PILE];
-    int n_pile;
+    int n_pile, profond;             /* combien d'éléments ouverts ; au plus, depuis le début */
     struct Noeud *rouvrir[8];        /* des balises de style fermées par un bloc : à rouvrir au prochain contenu */
     int n_rouvrir;
     /* La lecture */
@@ -91,11 +91,15 @@ struct Arbre {
     /* Un site où il faudra aller, d'après <link rel=preconnect> ou une image ; NULL sans. */
     void (*site)(void *ctx, const char *adresse);
     void (*feuille)(void *ctx, const char *adresse, const char *texte, unsigned long n, const char *media);
+    /* S194 : un long <style> est donné par morceaux, coupés là où coupe le dit (cascade_coupe) ; suite : celui-ci n'est pas le premier. NULL : toujours entier. */
+    unsigned long (*coupe)(const char *texte, unsigned long n);
+    int suite;
     void *ctx;
     const char *refresh;             /* le content du premier <meta http-equiv="refresh"> */
     const char *base;                /* <base href> */
     struct { int l, h; } cadres[ARBRE_CADRES];   /* la taille de chacun, par numéro */
     int cadre;                       /* celui de la feuille donnée à feuille() */
+    int partage;                     /* une page à mesurer seulement : les textes blancs, des milliers et presque tous pareils, partagent leurs lettres */
 };
 
 void arbre_ouvrir(struct Arbre *a, struct Reserve *reserve);

@@ -29,6 +29,8 @@ struct Telecharge {
     char *adresse;                   /* absolue ; ou l'image elle-même (« data: », « svg: ») */
     ULONG empreinte, n, age;
     UBYTE *octets;
+    struct Bout *bouts;              /* S195 : un script, à la place d'octets : en morceaux, tel qu'il est venu ; n : ce qu'ils tiennent, compressés si gzip le dit */
+    UBYTE gzip;
     WORD nat_l, nat_h;               /* une image : sa taille naturelle, 0 sans */
     UBYTE souple;                    /* des proportions seulement (image_dimensions) */
     UBYTE etat, police, pris;        /* pris : un décodage le lit */
@@ -38,12 +40,15 @@ struct Telecharge {
     /* S173 : une feuille, un script, des données : ce qu'en disait la réponse. */
     UBYTE texte;                     /* TEXTE_… ; 0 : une image ou une police */
     UBYTE prevu;                     /* un script que la page va lire */
+    UBYTE avance;                    /* S194 : demandé d'avance par le programme des scripts, qui ne l'a pas encore lu : il reste là */
+    ULONG rang;                      /* et dans quel ordre il le lira ; 0 : ce qui n'attend pas son tour */
     UBYTE module;                    /* demandé en texte */
     UBYTE compile, gardable;         /* un script : octets, c'est lui compilé ; son site permet de le garder */
     UBYTE a_deposer, depose;         /* S178 : à écrire sur le disque ; un chargeur l'écrit */
     UBYTE perime;                    /* « recharger » l'a écarté, alors qu'on le lisait encore */
     UBYTE manque;                    /* combien de fois la mémoire a manqué pour lui */
-    UBYTE prete;                     /* le programme des scripts lit ce texte-là, sans copie (S177) */
+    ULONG voulus;                    /* S194 : et les octets d'un seul tenant qu'il lui fallait (Chargement.manque) */
+    UBYTE prete;                     /* le programme des scripts lit ce texte-là, sans copie (S177) ; des morceaux : combien de fois */
     int visite;                      /* celle où il est venu */
     ULONG jusque;                    /* heure Unix où il faudra le redemander (S178) ; 0 : le site n'en dit rien */
     WORD statut;
@@ -61,7 +66,7 @@ struct Renvoi {                      /* une adresse telle qu'écrite dans la pag
 };
 struct Ressources {
     struct Chargement *c[RES_CHARGEURS], *local;
-    struct { UBYTE genre, suites; void *objet; } t[RES_CHARGEURS];   /* 1 : une feuille ; 2 : un fichier ; 3 : une connexion d'avance ; 4 : le disque */
+    struct { UBYTE genre, suites; void *objet; } t[RES_CHARGEURS];   /* 1 : une feuille ; 2 : un fichier ; 3 : une connexion d'avance ; 4 : le disque ; 5 : il s'arrête */
     struct Depot depot;              /* S178 */
     char ecrite[RES_CHARGEURS][CHARGEUR_ADRESSE + 8];   /* l'adresse que chacun lit, pour le disque */
     int sans_depot;                  /* cette page a été « rechargée » : tout vient du réseau */
@@ -79,6 +84,7 @@ struct Ressources {
     const struct Url *page;
     int prete;                       /* elle a une adresse */
     struct Telecharge *fichiers;
+    int revenue;                     /* de la mémoire vient d'être rendue : de quoi reprendre ce qui en a manqué */
     ULONG octets, plafond, horloge, manques;
     ULONG large_images, large_fichiers;   /* serré : les quotas d'avant, 0 sinon */
     UBYTE juste;                     /* serré au plus juste : 1, seulement ce qui se voit ; 2, rien, tant que les scripts tournent */
@@ -100,6 +106,9 @@ struct Ressources {
     int occupee;                     /* écrit par l'appelant : la page arrive, ou il a à peindre : le calcul est pour lui */
     int scripts;                     /* écrit par l'appelant : ceux de la page s'exécutent (S173) : le reste charge plus doucement */
     int muette;                      /* plus rien à demander (arrêt) */
+    ULONG rangs;                     /* le dernier donné (Telecharge.rang) */
+    int feuilles_refusees;           /* S194 : combien de fois la mémoire a manqué pour une feuille de cette page */
+    UBYTE sobre;                     /* S194 : la page se dispose dans une mémoire empruntée : ses feuilles et ses lettres d'abord, aucune image */
     ULONG demandes, feuilles;        /* pour les essais */
 };
 
@@ -138,6 +147,8 @@ int res_neuf(struct Ressources *r);
 int res_tailles_attendues(const struct Ressources *r, LONG y1);   /* au-dessus de y1 */
 /* Des images de l'écran sont-elles encore à charger ou à décoder ? */
 int res_ecran_attend(const struct Ressources *r);
+/* Une image de l'écran que la mémoire a refusée, plusieurs fois. */
+int res_ecran_manque(const struct Ressources *r);
 /* La taille d'une image, pour le moteur (ctx : le Ressources). */
 int res_taille(void *ctx, const char *src, int *l, int *h);
 int site_parent(const char *a, const char *b);          /* deux hôtes du même site */

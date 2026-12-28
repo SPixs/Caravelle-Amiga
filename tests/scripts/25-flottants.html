@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><style>body{margin:20px;font:16px sans-serif;width:600px}.f{float:right;width:100px;height:60px;background:#ddf}.z{overflow:hidden;background:#ffd}.c{background:#dfd}i{display:inline-block;width:90px;height:20px;background:#fdd;vertical-align:top}p{line-height:20px}</style><title>Flottants</title>
+<div id=a><div class=f></div><div id=az class=z><div id=ac class=c>un</div></div></div>
+<div style="clear:both"></div>
+<div id=b><div><div class=f></div></div><div id=bz class=z><div id=bc class=c>deux</div></div></div>
+<div style="clear:both"></div>
+<div id=d><div class=f></div><p id=dp style="margin:0"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></p></div>
+<p id=r>rien</p><p id=s>rien</p><p id=t>rien</p>
+<script>/* un bloc près d'un flottant, mesuré seul après un changement : le flottant lui prend toujours sa place */
+const l=(...e)=>e.map((x)=>Math.round(x.getBoundingClientRect().width)+"×"+Math.round(x.getBoundingClientRect().height)).join(" ");
+const o=[l(ac,bc,dp)];
+ac.textContent="un changé";o.push(ac.offsetWidth,l(ac,az));
+bc.textContent="deux changé";o.push(bc.offsetWidth,l(bc,bz));bz.style.paddingLeft="10px";o.push(bc.offsetWidth,l(bc,bz));b.style.marginTop="5px";o.push(l(bc,bz));
+r.textContent=o.join(" ");
+for(let k=0;k<5;k++)dp.appendChild(document.createElement("i"));s.textContent=l(dp)+" "+dp.offsetHeight;dp.style.color="#333";t.textContent=l(dp,d)</script>

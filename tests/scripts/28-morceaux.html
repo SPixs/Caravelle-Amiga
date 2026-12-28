@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Un long texte en morceaux</title>
+<style>body { margin: 20px; font: 16px Arial; }</style>
+<p id="r">?</p>
+<script>
+// Un texte fait de morceaux : y chercher un mot, en tirer un extrait, donne la même chose que d'un seul tenant.
+let g = 12345, fautes = 0, essais = 0, trouves = 0;
+const al = (n) => (g = (g * 1103515245 + 12345) & 0x7fffffff, g >> 8) % n;
+for (let t = 0; t < 6; t++) {
+  const pieces = [], large = t % 3;
+  for (let k = 0; k < 50; k++) {
+    let x = "";
+    for (let i = 500 + al(9000); i > 0; i -= 9) x += "abcabbacbbcacab".slice(al(6), 9 + al(6));
+    if (large && al(3) === 0) x += "é";
+    if (large === 2 && al(3) === 0) x += "中文";
+    pieces.push(x);
+  }
+  const plat = pieces.join(""), corde = () => { let s = ""; for (const p of pieces) s += p; return s; };
+  for (let e = 0; e < 30; e++) {
+    const d = al(plat.length - 40), n = 1 + al(e % 4 === 0 ? 200 : 14);
+    let m = plat.slice(d, d + n), b = 0;
+    if (e % 5 === 0) m += "Z";
+    if (e % 7 === 0) { for (let q = 0; q < 1 + al(6); q++) b += pieces[q].length; m = plat.slice(Math.max(0, b - al(n)), b + 1 + al(n)); }
+    const a = corde().indexOf(m), v = plat.indexOf(m, 0), c = corde().includes(m);
+    const x = al(plat.length + 9) - 4, y = al(plat.length + 9) - 4, z = al(300), w = e % 4;
+    const f = (q) => w === 0 ? q.substr(x, z) : w === 1 ? q.slice(x, y) : w === 2 ? q.substring(x, y) : q.slice(-z);
+    essais++; if (a >= 0) trouves++;
+    if (a !== v || c !== (v >= 0) || f(corde()) !== f(plat)) fautes++;
+  }
+}
+document.getElementById("r").textContent = essais + " essais, " + trouves + " trouves, " + fautes + " fautes";
+</script>

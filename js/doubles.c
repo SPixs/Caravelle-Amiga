@@ -406,13 +406,24 @@ __asm__(
 ".text\n.even\n"
 ".macro EXPOSANT de, a, sinon\n move.l \\de,\\a\n swap \\a\n and.w #0x7ff0,\\a\n jbeq \\sinon\n cmp.w #0x7ff0,\\a\n jbeq \\sinon\n.endm\n"
 ".macro MANTISSE haut, bas, t\n move.l \\bas,\\t\n swap \\t\n lsr.w #5,\\t\n lsl.l #8,\\haut\n lsl.l #3,\\haut\n or.w \\t,\\haut\n bset #31,\\haut\n lsl.l #8,\\bas\n lsl.l #3,\\bas\n.endm\n"
+/* D'où viennent a et b, où va le résultat. Direct (quickjs.c, FAST_ARITH ; les cas que les calculs courts, plus bas, laissent) : a2, le sommet de la pile de l'interpréteur ; a et b sont les deux valeurs du dessous, des
+ * nombres à virgule à une constante près dans leur premier mot, ou des entiers (premier mot nul) ; le résultat prend la place de a, et la fonction rend 1. Elle rend 0
+ * sans rien faire si l'un n'est pas un nombre, ou pour un cas à part. NOMBRE : l'un des deux, mis en nombre à virgule ; zéro reste zéro, un cas à part. */
+".macro NOMBRE haut, bas\n move.l \\haut,%d4\n addq.l #8,%d4\n moveq #15,%d5\n cmp.l %d4,%d5\n jbcc 1f\n add.l #0x7FF80008,\\haut\n jbra 3f\n"
+"1: tst.l \\haut\n jbne 97f\n move.l \\bas,%d4\n jbeq 97f\n jbpl 2f\n neg.l \\bas\n2: bfffo \\bas{#0:#32},%d5\n lsl.l %d5,\\bas\n move.w #1053,%d6\n sub.w %d5,%d6\n"
+" swap %d6\n clr.w %d6\n lsl.l #4,%d6\n move.l \\bas,\\haut\n moveq #11,%d5\n lsr.l %d5,\\haut\n add.l %d6,\\haut\n moveq #21,%d5\n lsl.l %d5,\\bas\n tst.l %d4\n jbpl 3f\n bset #31,\\haut\n3:\n.endm\n"
+".macro PRENDRE direct\n .if \\direct\n movem.l %d2-%d7/%a2,-(%sp)\n move.l 32(%sp),%a2\n movem.l -16(%a2),%d0-%d3\n NOMBRE %d0, %d1\n NOMBRE %d2, %d3\n"
+" .else\n movem.l %d2-%d7,-(%sp)\n movem.l 28(%sp),%d0-%d3\n .endif\n.endm\n"
+".macro RENDRE direct\n .if \\direct\n sub.l #0x7FF80008,%d0\n move.l %d0,-16(%a2)\n move.l %d1,-12(%a2)\n moveq #1,%d0\n movem.l (%sp)+,%d2-%d7/%a2\n rts\n"
+" .else\n movem.l (%sp)+,%d2-%d7\n rts\n .endif\n.endm\n"
+".macro RENONCER direct, lent\n .if \\direct\n97: moveq #0,%d0\n movem.l (%sp)+,%d2-%d7/%a2\n rts\n .else\n movem.l (%sp)+,%d2-%d7\n jbra \\lent\n .endif\n.endm\n"
 /* d0:d1 la mantisse, d4 l'exposant, a0 le signe : au plus près, le pair en cas d'égalité */
-".macro ARRONDIR sinon\n move.w %d1,%d7\n and.w #0x7ff,%d7\n jbeq 8f\n add.l #0x400,%d1\n jbcc 9f\n addq.l #1,%d0\n jbcc 9f\n add.w #16,%d4\n"
+".macro ARRONDIR sinon, direct\n move.w %d1,%d7\n and.w #0x7ff,%d7\n jbeq 8f\n add.l #0x400,%d1\n jbcc 9f\n addq.l #1,%d0\n jbcc 9f\n add.w #16,%d4\n"
 "9: cmp.w #0x400,%d7\n jbne 8f\n and.w #0xf7ff,%d1\n"
 "8: tst.w %d4\n jble \\sinon\n cmp.w #0x7ff0,%d4\n jbcc \\sinon\n moveq #11,%d7\n lsr.l %d7,%d1\n ror.l %d7,%d0\n move.l %d0,%d2\n and.l #0xffe00000,%d2\n"
-" or.l %d2,%d1\n and.l #0x000fffff,%d0\n swap %d4\n clr.w %d4\n or.l %d4,%d0\n move.l %a0,%d2\n jbpl 7f\n bset #31,%d0\n7: movem.l (%sp)+,%d2-%d7\n rts\n.endm\n"
+" or.l %d2,%d1\n and.l #0x000fffff,%d0\n swap %d4\n clr.w %d4\n or.l %d4,%d0\n move.l %a0,%d2\n jbpl 7f\n bset #31,%d0\n7: RENDRE \\direct\n.endm\n"
 
-".macro SOMME nom, lent, soustraire\n.even\n.globl \\nom\n\\nom:\n movem.l %d2-%d7,-(%sp)\n movem.l 28(%sp),%d0-%d3\n .if \\soustraire\n bchg #31,%d2\n .endif\n"
+".macro SOMME nom, lent, soustraire, direct\n.even\n.globl \\nom\n\\nom:\n PRENDRE \\direct\n .if \\soustraire\n bchg #31,%d2\n .endif\n"
 " move.l %d0,%a0\n move.l %d0,%d6\n eor.l %d2,%d6\n EXPOSANT %d0,%d4,99f\n EXPOSANT %d2,%d5,99f\n MANTISSE %d0,%d1,%d7\n MANTISSE %d2,%d3,%d7\n"
 " move.w %d4,%d7\n sub.w %d5,%d7\n jbeq 4f\n jbcc 1f\n"
 /* b est le plus grand : il passe devant, et son signe avec lui */
@@ -427,14 +438,16 @@ __asm__(
 "5: sub.l %d3,%d1\n subx.l %d2,%d0\n jbcc 3f\n neg.l %d1\n negx.l %d0\n move.l %a0,%d7\n bchg #31,%d7\n move.l %d7,%a0\n"
 "3: tst.l %d0\n jbmi 6f\n jbne 3f\n move.l %d1,%d0\n jbeq 98f\n moveq #0,%d1\n sub.w #512,%d4\n"
 "3: bfffo %d0{#0:#32},%d7\n lsl.l %d7,%d0\n moveq #32,%d5\n sub.w %d7,%d5\n move.l %d1,%d2\n lsr.l %d5,%d2\n or.l %d2,%d0\n lsl.l %d7,%d1\n lsl.w #4,%d7\n sub.w %d7,%d4\n"
-"6: ARRONDIR 99f\n"
-"98: movem.l (%sp)+,%d2-%d7\n rts\n"                    /* zéro : d0 et d1 le sont */
-"99: movem.l (%sp)+,%d2-%d7\n jbra \\lent\n.endm\n"
+"6: ARRONDIR 99f, \\direct\n"
+"98: RENDRE \\direct\n"                    /* zéro : d0 et d1 le sont */
+"99: RENONCER \\direct, \\lent\n.endm\n"
 
-" SOMME ___adddf3, _lent_adddf3, 0\n"
-" SOMME ___subdf3, _lent_subdf3, 1\n"
+" SOMME ___adddf3, _lent_adddf3, 0, 0\n"
+" SOMME ___subdf3, _lent_subdf3, 1, 0\n"
+" SOMME _reste_add, _, 0, 1\n"
+" SOMME _reste_sub, _, 1, 1\n"
 
-".even\n.globl ___muldf3\n___muldf3:\n movem.l %d2-%d7,-(%sp)\n movem.l 28(%sp),%d0-%d3\n move.l %d0,%d6\n eor.l %d2,%d6\n move.l %d6,%a0\n"
+".macro PRODUIT nom, lent, direct\n.even\n.globl \\nom\n\\nom:\n PRENDRE \\direct\n move.l %d0,%d6\n eor.l %d2,%d6\n move.l %d6,%a0\n"
 " EXPOSANT %d0,%d4,99f\n EXPOSANT %d2,%d5,99f\n lsr.w #4,%d4\n lsr.w #4,%d5\n add.w %d5,%d4\n sub.w #1022,%d4\n jble 99f\n cmp.w #2047,%d4\n jbcc 99f\n lsl.w #4,%d4\n move.l %d4,%a1\n"
 " MANTISSE %d0,%d1,%d7\n MANTISSE %d2,%d3,%d7\n"
 /* quatre produits ; le résultat en d2:d0:d4:d5 */
@@ -442,6 +455,82 @@ __asm__(
 " add.l %d7,%d4\n moveq #0,%d7\n addx.l %d7,%d6\n add.l %d1,%d4\n addx.l %d7,%d3\n add.l %d6,%d0\n addx.l %d7,%d2\n add.l %d3,%d0\n addx.l %d7,%d2\n"
 " move.l %a1,%d6\n tst.l %d2\n jbmi 1f\n add.l %d4,%d4\n addx.l %d0,%d0\n addx.l %d2,%d2\n sub.w #16,%d6\n"
 "1: or.l %d5,%d4\n jbeq 1f\n or.w #1,%d0\n1: move.l %d0,%d1\n move.l %d2,%d0\n move.w %d6,%d4\n"
-" ARRONDIR 99f\n"
-"99: movem.l (%sp)+,%d2-%d7\n jbra _lent_muldf3\n");
+" ARRONDIR 99f, \\direct\n"
+"99: RENONCER \\direct, \\lent\n.endm\n"
+" PRODUIT ___muldf3, _lent_muldf3, 0\n"
+" PRODUIT _reste_mul, _, 1\n"
+
+/* Les calculs courts. a0 : le sommet de la pile de l'interpréteur ; a en d0:d1, b en d2:d3. Un nombre à virgule y est rangé à une constante près (quickjs.h), un entier avec un premier mot nul ;
+ * tout ce qui n'est pas un nombre a l'exposant 2047 une fois la constante rendue. Les cas à part (zéro, minuscule, infini, NaN, plus de 31 rangs d'écart) vont aux macros du dessus, qui relisent
+ * tout : la pile n'a pas bougé.
+ * Somme : le plus grand garde sa forme, signe et exposant compris. La mantisse de l'autre, glissée à son rang (d2:d3, et d5 ce qui dépasse), s'y ajoute ou s'en retire d'un coup ; un exposant qui
+ * change au passage dit qu'il faut glisser d'un rang de plus. */
+".macro RANGER haut, bas\n sub.l #0x7FF80008,\\haut\n move.l \\haut,-16(%a0)\n move.l \\bas,-12(%a0)\n movem.l (%sp)+,%d2-%d7\n moveq #1,%d0\n rts\n.endm\n"
+/* d2:d3 à droite de d6, de 1 à 31 */
+".macro GLISSER\n and.l #0xFFFFF,%d2\n bset #20,%d2\n moveq #32,%d7\n sub.l %d6,%d7\n move.l %d3,%d5\n lsl.l %d7,%d5\n lsr.l %d6,%d3\n move.l %d2,%d4\n lsl.l %d7,%d4\n or.l %d4,%d3\n lsr.l %d6,%d2\n.endm\n"
+".macro COURTE nom, reste, constante, retourne\n.even\n.globl \\nom\n\\nom:\n move.l 4(%sp),%a0\n movem.l %d2-%d7,-(%sp)\n movem.l -16(%a0),%d0-%d3\n"
+" tst.l %d2\n jbeq 60f\n tst.l %d0\n jbeq 61f\n add.l #0x7FF80008,%d0\n add.l #\\constante,%d2\n bfextu %d0{#1:#11},%d4\n bfextu %d2{#1:#11},%d5\n"
+"10: move.l %d4,%d6\n sub.l %d5,%d6\n jbcc 1f\n exg %d0,%d2\n exg %d1,%d3\n exg %d4,%d5\n neg.l %d6\n"
+"1: tst.l %d5\n jbeq 90f\n cmp.l #0x7FD,%d4\n jbhi 90f\n moveq #31,%d7\n cmp.l %d7,%d6\n jbhi 90f\n move.l %d0,%d7\n eor.l %d2,%d7\n jbmi 20f\n tst.l %d6\n jbeq 30f\n GLISSER\n"
+/* même signe */
+"14: move.l %d0,%d7\n add.l %d3,%d1\n addx.l %d2,%d0\n eor.l %d0,%d7\n btst #20,%d7\n jbne 15f\n"
+/* au plus près, le pair en cas d'égalité */
+"11: add.l %d5,%d5\n jbcc 13f\n jbne 12f\n btst #0,%d1\n jbeq 13f\n12: addq.l #1,%d1\n jbcc 13f\n addq.l #1,%d0\n13: RANGER %d0, %d1\n"
+"15: move.l %d0,%d7\n and.l #0xFFF00000,%d7\n eor.l %d7,%d0\n lsr.l #1,%d0\n roxr.l #1,%d1\n roxr.l #1,%d5\n jbcc 16f\n bset #0,%d5\n16: or.l %d7,%d0\n jbra 11b\n"
+/* signes contraires : l'exposant a baissé d'un ; un rang de plus à gauche suffit, sauf si les deux étaient voisins */
+"20: tst.l %d6\n jbeq 40f\n GLISSER\n"
+"24: move.l %d0,%d7\n neg.l %d5\n subx.l %d3,%d1\n subx.l %d2,%d0\n eor.l %d0,%d7\n btst #20,%d7\n jbeq 11b\n"
+" move.l %d0,%d7\n and.l #0xFFF00000,%d7\n add.l %d5,%d5\n addx.l %d1,%d1\n addx.l %d0,%d0\n and.l #0x1FFFFF,%d0\n bclr #20,%d0\n jbeq 50f\n or.l %d7,%d0\n jbra 11b\n"
+/* même exposant, même signe : la somme a un bit de trop */
+"30: and.l #0xFFFFF,%d2\n move.l %d0,%d7\n and.l #0xFFF00000,%d7\n eor.l %d7,%d0\n add.l %d3,%d1\n addx.l %d2,%d0\n lsr.l #1,%d0\n roxr.l #1,%d1\n jbcc 31f\n btst #0,%d1\n jbeq 31f\n"
+" addq.l #1,%d1\n jbcc 31f\n addq.l #1,%d0\n31: add.l %d7,%d0\n add.l #0x100000,%d0\n jbra 13b\n"
+/* même exposant, signes contraires : exact */
+"40: move.l %d0,%d7\n and.l #0xFFF00000,%d7\n and.l #0xFFFFF,%d0\n and.l #0xFFFFF,%d2\n sub.l %d3,%d1\n subx.l %d2,%d0\n jbcc 50f\n neg.l %d1\n negx.l %d0\n bchg #31,%d7\n"
+/* d0:d1 sous le bit 52, d7 son signe et son exposant : remis à sa place, d6 rangs plus à gauche */
+"50: tst.l %d0\n jbeq 55f\n bfffo %d0{#0:#32},%d6\n moveq #11,%d5\n sub.l %d5,%d6\n moveq #32,%d5\n sub.l %d6,%d5\n lsl.l %d6,%d0\n move.l %d1,%d4\n lsr.l %d5,%d4\n or.l %d4,%d0\n lsl.l %d6,%d1\n"
+"52: bfextu %d7{#1:#11},%d5\n cmp.l %d6,%d5\n jbls 90f\n addq.l #1,%d6\n swap %d6\n lsl.l #4,%d6\n sub.l %d6,%d7\n add.l %d7,%d0\n jbra 13b\n"
+"55: tst.l %d1\n jbeq 13b\n bfffo %d1{#0:#32},%d6\n lsl.l %d6,%d1\n move.l %d1,%d0\n moveq #11,%d5\n lsr.l %d5,%d0\n moveq #21,%d5\n lsl.l %d5,%d1\n add.l %d5,%d6\n jbra 52b\n"
+/* un nombre (d0:d1) et un entier (d3 ; d2, le signe à retourner). Pas plus grand que lui, l'entier glisse à son rang sans passer par un nombre à virgule. */
+"60: add.l #0x7FF80008,%d0\n .if \\retourne\n move.l #0x80000000,%d2\n .endif\n"
+"62: tst.l %d3\n jbeq 70f\n jbpl 1f\n neg.l %d3\n bchg #31,%d2\n1: eor.l %d0,%d2\n bfextu %d0{#1:#11},%d5\n move.l #1075,%d6\n sub.l %d5,%d6\n moveq #52,%d7\n cmp.l %d7,%d6\n jbhi 65f\n"
+" bfffo %d3{#0:#32},%d4\n moveq #21,%d7\n add.l %d7,%d4\n sub.l %d6,%d4\n jbcs 65f\n move.l %d2,%a1\n move.l %d3,%d2\n moveq #32,%d7\n sub.l %d6,%d7\n jbcs 63f\n lsr.l %d7,%d2\n lsl.l %d6,%d3\n"
+"64: moveq #0,%d5\n move.l %a1,%d7\n jbmi 66f\n tst.l %d4\n jbne 14b\n jbra 30b\n66: tst.l %d4\n jbne 24b\n jbra 40b\n"
+"63: neg.l %d7\n lsl.l %d7,%d2\n moveq #0,%d3\n jbra 64b\n"
+"61: add.l #\\constante,%d2\n exg %d0,%d2\n exg %d1,%d3\n jbra 62b\n"
+/* un entier plus grand que le nombre, ou un nombre sous 1 : lui aussi à virgule */
+"65: eor.l %d0,%d2\n and.l #0x80000000,%d2\n bfextu %d0{#1:#11},%d4\n bfffo %d3{#0:#32},%d7\n lsl.l %d7,%d3\n move.l #1054,%d5\n sub.l %d7,%d5\n move.l %d5,%d6\n subq.l #1,%d6\n swap %d6\n lsl.l #4,%d6\n"
+" or.l %d6,%d2\n move.l %d3,%d6\n moveq #11,%d7\n lsr.l %d7,%d6\n add.l %d6,%d2\n moveq #21,%d7\n lsl.l %d7,%d3\n jbra 10b\n"
+/* plus ou moins l'entier zéro */
+"70: bfextu %d0{#1:#11},%d5\n jbeq 90f\n cmp.l #0x7FF,%d5\n jbne 13b\n"
+"90: movem.l (%sp)+,%d2-%d7\n jbra \\reste\n.endm\n"
+" COURTE _js_direct_add, _reste_add, 0x7FF80008, 0\n"
+" COURTE _js_direct_sub, _reste_sub, 0xFFF80008, 1\n"
+
+/* Produit : quatre multiplications, ou deux si l'un est un entier. a calé à gauche, le produit de deux nombres à virgule tombe juste à la limite des mots : d0:d2 la mantisse, d4 et d5 le reste. */
+".even\n.globl _js_direct_mul\n_js_direct_mul:\n move.l 4(%sp),%a0\n movem.l %d2-%d7,-(%sp)\n movem.l -16(%a0),%d0-%d3\n tst.l %d2\n jbeq 60f\n tst.l %d0\n jbeq 61f\n"
+" add.l #0x7FF80008,%d0\n add.l #0x7FF80008,%d2\n move.l %d0,%d7\n eor.l %d2,%d7\n and.l #0x80000000,%d7\n bfextu %d0{#1:#11},%d4\n subq.l #1,%d4\n cmp.l #0x7FE,%d4\n jbcc 90f\n"
+" bfextu %d2{#1:#11},%d5\n subq.l #1,%d5\n cmp.l #0x7FE,%d5\n jbcc 90f\n add.l %d5,%d4\n sub.l #1022,%d4\n cmp.l #0x7FC,%d4\n jbcc 90f\n swap %d4\n lsl.l #4,%d4\n or.l %d7,%d4\n move.l %d4,%a1\n"
+" moveq #11,%d7\n lsl.l %d7,%d0\n bset #31,%d0\n bfextu %d1{#0:#11},%d6\n or.l %d6,%d0\n lsl.l %d7,%d1\n and.l #0xFFFFF,%d2\n bset #20,%d2\n"
+" move.l %d1,%d5\n mulu.l %d3,%d4:%d5\n mulu.l %d2,%d6:%d1\n mulu.l %d0,%d7:%d3\n mulu.l %d0,%d0:%d2\n"
+" add.l %d1,%d4\n moveq #0,%d1\n addx.l %d1,%d6\n add.l %d3,%d4\n addx.l %d1,%d7\n add.l %d6,%d2\n addx.l %d1,%d0\n add.l %d7,%d2\n addx.l %d1,%d0\n btst #20,%d0\n jbne 2f\n"
+" add.l %d5,%d5\n addx.l %d4,%d4\n addx.l %d2,%d2\n addx.l %d0,%d0\n jbra 3f\n2: add.l #0x100000,%d0\n"
+"3: add.l %d4,%d4\n jbcc 5f\n jbne 4f\n tst.l %d5\n jbne 4f\n btst #0,%d2\n jbeq 5f\n4: addq.l #1,%d2\n jbcc 5f\n addq.l #1,%d0\n5: add.l %a1,%d0\n RANGER %d0, %d2\n"
+/* par un entier : d3, son bit de tête en 31 ; le produit en d2:d0, d1 le reste */
+"60: add.l #0x7FF80008,%d0\n62: move.l %d0,%d7\n tst.l %d3\n jbeq 90f\n jbpl 1f\n neg.l %d3\n bchg #31,%d7\n1: and.l #0x80000000,%d7\n bfextu %d0{#1:#11},%d5\n subq.l #1,%d5\n cmp.l #0x7DC,%d5\n jbhi 90f\n"
+" bfffo %d3{#0:#32},%d6\n lsl.l %d6,%d3\n sub.l %d6,%d5\n moveq #31,%d6\n add.l %d6,%d5\n swap %d5\n lsl.l #4,%d5\n or.l %d7,%d5\n and.l #0xFFFFF,%d0\n bset #20,%d0\n"
+" mulu.l %d3,%d6:%d1\n mulu.l %d3,%d2:%d0\n add.l %d6,%d0\n moveq #0,%d6\n addx.l %d6,%d2\n btst #20,%d2\n jbne 2f\n add.l %d1,%d1\n addx.l %d0,%d0\n addx.l %d2,%d2\n jbra 3f\n"
+"2: add.l #0x100000,%d2\n3: add.l %d1,%d1\n jbcc 5f\n jbne 4f\n btst #0,%d0\n jbeq 5f\n4: addq.l #1,%d0\n jbcc 5f\n addq.l #1,%d2\n5: add.l %d5,%d2\n RANGER %d2, %d0\n"
+"61: add.l #0x7FF80008,%d2\n exg %d0,%d2\n exg %d1,%d3\n jbra 62b\n"
+"90: movem.l (%sp)+,%d2-%d7\n jbra _reste_mul\n"
+
+/* « a >>> b », a à virgule, b entier : de 0 à 2^52, le reste au C. e = l'exposant ; la mantisse (53 bits, d0:d1) glisse pour que son unité tombe au bit 0. */
+".even\n.globl _js_direct_shr\n_js_direct_shr:\n movem.l %d2-%d3,-(%sp)\n move.l 12(%sp),%a0\n move.l -16(%a0),%d0\n add.l #0x7FF80008,%d0\n jbmi 9f\n move.l -12(%a0),%d1\n"
+" move.l %d0,%d2\n swap %d2\n lsr.w #4,%d2\n and.l #0x000fffff,%d0\n bset #20,%d0\n sub.w #1043,%d2\n jble 2f\n cmp.w #31,%d2\n jbhi 9f\n"
+" lsl.l %d2,%d0\n moveq #32,%d3\n sub.w %d2,%d3\n lsr.l %d3,%d1\n or.l %d1,%d0\n"
+"1: moveq #31,%d3\n and.l -4(%a0),%d3\n lsr.l %d3,%d0\n jbmi 3f\n clr.l -16(%a0)\n move.l %d0,-12(%a0)\n moveq #1,%d0\n movem.l (%sp)+,%d2-%d3\n rts\n"
+"2: neg.w %d2\n cmp.w #20,%d2\n jbhi 4f\n lsr.l %d2,%d0\n jbra 1b\n4: moveq #0,%d0\n jbra 1b\n"
+/* 2^31 et plus : un nombre à virgule */
+"3: move.l %d0,%d1\n bclr #31,%d0\n moveq #11,%d2\n lsr.l %d2,%d0\n add.l #0x41E00000-0x7FF80008,%d0\n moveq #21,%d2\n lsl.l %d2,%d1\n move.l %d0,-16(%a0)\n move.l %d1,-12(%a0)\n"
+" moveq #1,%d0\n movem.l (%sp)+,%d2-%d3\n rts\n"
+"9: moveq #0,%d0\n movem.l (%sp)+,%d2-%d3\n rts\n");
 #endif

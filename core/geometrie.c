@@ -1,8 +1,24 @@
 /* geometrie.c : la place et le style des éléments numérotés d'une page disposée (geometrie.h). */
 #include "geometrie.h"
 
-/* Par numéro : vu, puis x0, y0, x1, y1 en 64es de pixel. Un élément en ligne : l'union de ses morceaux. */
-struct Releve { int nombre, *t; };
+/* Par numéro : vu, puis x0, y0, x1, y1 en 64es de pixel. Un élément en ligne : l'union de ses morceaux. Par paquets, pris quand un de leurs numéros se montre : un morceau de page n'en
+   demande qu'un ou deux, et aucun ne veut un grand bloc de mémoire d'un seul tenant. */
+#define PAR_PAQUET 200
+struct Releve { int nombre, **paquets, manque; struct Reserve *r; };
+
+static int *place_de(struct Releve *r, int k, int prendre)
+{
+    int **p = r->paquets + k / PAR_PAQUET, i;
+    if (!*p) {
+        if (!prendre) return 0;
+        if (!(*p = (int *)reserve_prendre(r->r, 5UL * PAR_PAQUET * sizeof(int)))) {
+            r->manque = 1;
+            return 0;
+        }
+        for (i = 0; i < PAR_PAQUET; i++) (*p)[5 * i] = 0;
+    }
+    return *p + 5 * (k % PAR_PAQUET);
+}
 
 static int numero_de(const struct Noeud *n, int max)
 {
@@ -16,8 +32,7 @@ static int numero_de(const struct Noeud *n, int max)
 static void joindre(struct Releve *r, const struct Noeud *n, int x0, int y0, int x1, int y1)
 {
     int k = numero_de(n, r->nombre), *p;
-    if (!k) return;
-    p = r->t + 5L * k;
+    if (!k || !(p = place_de(r, k, 1))) return;
     if (!p[0]) {
         p[0] = 1, p[1] = x0, p[2] = y0, p[3] = x1, p[4] = y1;
         return;
@@ -63,8 +78,8 @@ static void parcourir(const struct Disposition *d, struct Releve *r, const struc
         }
         for (i = b->u.f.items; i; i = i->suivant) {
             if (i->genre == I_OUVRE && i->n) {           /* vide : là, sans surface */
-                int c = numero_de(i->n, r->nombre);
-                if (c && !r->t[5L * c]) joindre(r, i->n, cx, cy, cx, cy);
+                const int c = numero_de(i->n, r->nombre), *p = c ? place_de(r, c, 0) : 0;
+                if (c && (!p || !p[0])) joindre(r, i->n, cx, cy, cx, cy);
             }
             if (i->b) parcourir(d, r, i->b, x, y, prof + 1);
         }
@@ -98,8 +113,8 @@ static void maximum(struct Ligne *l, struct Lg v)        /* max-width, max-heigh
     longueur(l, LG_SPECIALE(v) ? -PX : v.pc ? -PX - (int)((long long)v.pc * 100 * PX / LG_UN) : v.px);
 }
 
-/* 1 : sa largeur vient de ce qu'elle contient. Hors du flux : 2, sa place en largeur est celle qu'elle aurait dans le flux ; 4, en hauteur ; 8, sa place
-   en hauteur dépend de celle de sa boîte de référence. */
+/* 1 : sa largeur vient de ce qu'elle contient, ou d'un flottant qui la gêne. Hors du flux : 2, sa place en largeur est celle qu'elle aurait dans le flux ; 4, en hauteur ; 8, sa place
+   en hauteur dépend de celle de sa boîte de référence. 16 : dans le flux, un flottant en dépasse. */
 static int ajustee(const struct Boite *b)
 {
     const struct Style *s = b->s;
@@ -111,7 +126,7 @@ static int ajustee(const struct Boite *b)
     if (b->parent && b->parent->genre == G_RANGEE) return 1;
     if (b->parent && b->parent->genre == G_FLEX) return !dite && LG_SPECIALE(s->base) && b->parent->s->sens < 2;
     if (s->flotte || b->niveau_ligne) return !dite;
-    return !dite && s->l.px != LG_AUTO;
+    return (b->gene & 1 || (!dite && s->l.px != LG_AUTO)) + (b->gene & 2 ? 16 : 0);
 }
 
 /* Ce qu'il faut pour la remplacer par une boîte solide (disposer.h), en 64es ; rien d'un élément remplacé. */
@@ -124,7 +139,7 @@ static void boite_ecrire(struct Ligne *l, const struct Boite *b)
     for (k = 0; k < fin; k++) entier(l, k == 0 ? b->mini : k == 1 ? b->maxi : k == 2 ? (b->base < 0 ? -1 : b->base - dy) : b->base_fin - dy);
 }
 
-int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (*sortie)(void *ctx, const char *t, int n), void *ctx)
+int geometrie_ecrire(const struct Disposition *d, int nombre, struct Reserve *reserve, void (*sortie)(void *ctx, const char *t, int n), void *ctx)
 {
     static const unsigned char affiches[] = {0, 2, 3, 4, 6, 7, 8, 9, 1, 5, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};   /* D_… vers les noms de dom.js */
     struct Releve r;
@@ -132,15 +147,18 @@ int geometrie_ecrire(const struct Disposition *d, int nombre, int *table, void (
     long k;
     int nb = 0;
     r.nombre = nombre;
-    r.t = table;
-    for (k = 0; k < 5L * (nombre + 1); k++) table[k] = 0;
+    r.manque = 0;
+    r.r = reserve;
+    if (!(r.paquets = (int **)reserve_grand(reserve, (nombre / PAR_PAQUET + 1L) * sizeof(int *)))) return -1;
+    for (k = 0; k <= nombre / PAR_PAQUET; k++) r.paquets[k] = 0;
     if (!d->racine) return 0;
     parcourir(d, &r, d->racine, 0, 0, 0);
+    if (r.manque) return -1;
     for (n = d->c->arbre->racine; n;) {
         int c = numero_de(n, nombre);
         const struct Style *s = n->genre == N_ELEMENT ? n->style : 0;
-        if (c && s && table[5L * c]) {
-            const int *p = table + 5L * c;
+        const int *p = c && s ? place_de(&r, c, 0) : 0;
+        if (p && p[0]) {
             struct Ligne l;
             int base = n->boite && n->boite->parent ? n->boite->parent->l : p[3] - p[1], q;
             l.n = 0;

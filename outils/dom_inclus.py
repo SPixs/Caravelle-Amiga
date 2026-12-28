@@ -3,6 +3,8 @@ import re, sys
 t = open(sys.argv[1], encoding="utf-8").read()
 t = re.sub(r"(?m)^\s+", "", re.sub(r"(?m)^/\*[\s\S]*?\*/[ \t]*$", "", t))
 t = re.sub(r"[ \t]*/\* [^\n]*?\*/[ \t]*$", "", t, flags=re.M)
+# Nos champs internes, écrits « _nom » dans dom.js, deviennent « ªnom » : des sites rangent leurs propres _a, _c, _t… sur les éléments (js/hote.c emploie les mêmes, CHAMP).
+t = re.sub(r"(?<![\w$])_(?!_)([A-Za-z]\w*)", "\u00aa\\1", t)
 
 
 def c(nom, t):

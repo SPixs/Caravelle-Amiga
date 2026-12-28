@@ -1,0 +1,5 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><style>body{margin:20px;font:16px sans-serif}.m{transition:opacity .2s}.f{opacity:0}.n{transition:height .1s;height:40px;overflow:hidden}</style><title>Transitions</title>
+<button id=k>Fermer</button><p id=m class=m>Un menu</p><p id=n class=n>Un tiroir</p><p id=r>rien</p>
+<script>/* ce qu'un clic ferme est rangé à la fin de sa transition : au premier clic, le menu ; au second, le tiroir, par son style, puis par la classe de son parent */
+let i=0;k.onclick=()=>{if(!i++){m.classList.add("f");m.addEventListener("transitionend",(e)=>{m.style.display="none";r.textContent="menu rangé "+e.type+" "+e.bubbles},{once:true})}
+else{n.style.height="0px";n.addEventListener("transitionend",(e)=>{if(e.propertyName!=="height")return;n.remove();r.textContent+=", tiroir aussi"})}};</script>

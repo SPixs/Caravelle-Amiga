@@ -7,20 +7,34 @@ La mémoire d'un tas, rendue moitié moindre sur une machine à 32 bits :
 - une propriété tient en un mot (JSCompact : prop_get, prop_init, prop_put, prop_free) au lieu de deux ; un nombre à virgule a son petit bloc, les
   symboles passent par une table ;
 - un objet simple n'a pas l'union de ses cas particuliers ; les références faibles sont comptées à part (weak_counts) ;
-- les blocs sont rangés par sorte (comptés, ramassés, bruts), sans liste : le ramasse-miettes parcourt les arènes (JSGCIter), avec une pile bornée ;
+- les blocs sont rangés par sorte (comptés, ramassés, bruts), sans liste : le ramasse-miettes parcourt les arènes (JSGCIter), avec une pile bornée ; d'un objet au suivant, une addition ;
 - un bloc rapetissé est rendu ; davantage de tailles de blocs (JS_MALLOC_ALIGN 4 à 32 bits).
+- une fonction que l'analyseur a fini de lire tient dans un seul bloc jusqu'à la fin de son script (JSFoldedFunction, js_fold_function, js_unfold_function) : JSFunctionDef, ses tables et leurs
+  marges prenaient deux fois plus ; ces fiches resservent (js_retire_function_def) ;
+- un script se lit par une fenêtre qui glisse, son texte jamais entier (JS_EvalSource, JSSourceWindow) : dans l'analyseur, seuls buf_ptr et buf_end sont encore des pointeurs ; toute position gardée
+  est buf_start plus son décalage dans le texte (slide). Un jeton coupé par le bord se relit avec plus de texte ; un retour plus loin que la fenêtre rouvre la source ; le début des fonctions
+  encore ouvertes est mis de côté pour toString() (js_source_keep_heads). tests/fenetre.c vérifie que le code est le même que d'un trait.
 La vitesse, sur un 68020 surtout :
 - un opérande se lit d'un mot, même à une adresse impaire (cutils.h) ; les sauts en avant ne comptent plus pour l'interruption ; une comparaison suivie
   d'un saut court ne fait qu'un passage ; un nom posé sur la pile et un objet testé, sans appel ;
 - les derniers blocs vides sont gardés (JS_MALLOC_SPARES), au lieu d'être rendus et redemandés sans cesse.
 - une fonction C appelée depuis le code compilé l'est directement (JS_CALL_FROM_BYTECODE) ; « x.nom » et « x[i] », quand x est une variable de la fonction, ne font qu'un
   code (OP_get_x_field, OP_get_x_index) ; dup, un saut et drop, un seul passage ; NaN et les entiers se reconnaissent aux bits d'un double ;
+- « x["nom"] » et les méthodes d'un texte se trouvent sans JS_GetPropertyInternal (js_get_plain_property, js_get_named_property) ; charCodeAt et codePointAt d'un texte et d'un entier
+  s'appellent sans cadre (JS_CFUNC_string_index), que ce texte soit d'un seul tenant ou en morceaux ;
+- les cas courants des calculs, des comparaisons, des tableaux et des objets littéraux regardent les types là où ils sont (V_TAG, V_INT, FAST_…) : un compilateur à 32 bits recopie
+  sinon les deux valeurs avant ; les nombres à virgule se calculent sur la pile, en assembleur (js_direct_…, ../doubles.c) ;
 - le compilateur ne relit plus tout le reste du script pour savoir si « ( » ouvre une fonction fléchée et « [ » ou « { » un motif (js_parse_maybe_arrow, js_parse_maybe_pattern),
   ni pour lire « use strict » (js_parse_directives) ;
+- un nom de variable se lit, se hache et se cherche en un seul passage (parse_ident, js_find_atom) ; un texte ordinaire se lit d'une traite ; les fonctions d'un script partagent l'atome de son
+  adresse ; un DynBuf commence à 32 octets ; au large (malloc_limit), le tas double entre deux ramassages ;
 - une expression régulière saute d'abord au premier caractère qui peut la commencer (lre_first_chars, lre_exec_search), et test() ne fabrique pas de résultat.
 D'une source raccourcie (JS_SHORT_SOURCE), toString() garde aussi ce que des scripts y cherchent : this._super(), require("…") (source_marks).
 Le format compilé est le même sur toutes les machines, expressions régulières comprises (lre_byte_swap, BC_VERSION) : js/dom.js est compilé au PC, à la construction.
 Le DOM de js/dom.js, parcouru en C : JS_WalkNodes et JS_MatchNode (sélecteurs), JS_ReadTag (une balise), JS_WriteNodes (écrire du HTML),
 JS_ClosestNode, JS_ChildNodes, JS_OwnField, JS_NextField, JS_PrototypeOf ; JS_FlatText et JS_AtomText8 (un texte sans le copier).
 Fonctions ajoutées : JS_Trim (tables et textes au plus juste, textes égaux partagés), JS_MallocSize, JS_StringToUTF8 (sans copie intermédiaire).
+JS_DropSources : à l'étroit, le texte des fonctions est rendu ; toString() le refait depuis leur nom et leurs paramètres (sauf une classe, des paramètres composés, ou les marques de
+source_marks). JS_WriteNodes écrit une grande page par morceaux, recollés s'il y a la place. JS_WalkText donne ces morceaux un par un. La pile d'une erreur s'arrête à dix niveaux
+(JS_BACKTRACE_LEVELS), comme dans Chrome. Une table de noms ou de formes qui n'a pas pu doubler attend avant de réessayer. Le partage des textes égaux (JS_Trim) regarde leur fin, et s'arrête après 32 essais.
 JS_NewStringLen : un octet qui n'est pas de l'UTF-8 donne un seul caractère de remplacement, comme dans les navigateurs ; il n'avale plus le suivant.

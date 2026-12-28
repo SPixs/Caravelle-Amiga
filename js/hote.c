@@ -11,27 +11,68 @@
 #define RANGER (16UL << 20)
 struct Attente { struct Attente *suivant; struct ReponseJs r; char adresse[1]; };
 #define NOEUD 14
+#define PRESQUE (3UL << 20)
+#define FENETRE_SCRIPT 32768                             /* d'un script en morceaux : ce qui est ouvert d'avance, et autant gardé derrière (GZIP_FENETRE) */
+#define PLACE_COMPILE (10UL << 20)                       /* garder la version compilée d'un script demande jusqu'à 3 Mio d'un seul tenant : pas quand la mémoire manque */
 struct PageJs {
     struct HoteJs h;
     JSRuntime *rt;
     JSContext *c;
+    const char *adresse;                                 /* de la page : à l'appelant, jusqu'à js_charger */
     unsigned long debut, tout;                           /* de ce qui s'exécute ; de l'ordre */
     JSContext *cadres[8];                                /* les pages de ses cadres : un contexte chacune */
     int nb_cadres;
+    int presse, etroit, tours, sommes;                           /* js_presser ; à l'étroit depuis */
+    size_t endormi;                                      /* le tas, la dernière fois que des fonctions jamais appelées ont posé leur code (echange_ecrire) */
+    size_t ramasse;                                      /* le tas, après le dernier ramassage fait à l'étroit */
     unsigned long total;                                 /* h.total avant les cadres */
     unsigned long compile;                               /* ms passées à compiler */
     unsigned long range;                                 /* au-delà de cette taille, ranger à nouveau */
     struct Attente *attentes;                      /* rendus par lire, pas encore exécutés */
+    unsigned billets;                                    /* le dernier donné à une demande partie sans attendre */
     JSAtom noeud[NOEUD];                                    /* les champs d'un nœud de dom.js, dans l'ordre de JS_WalkNodes */
     int arrete;                                          /* le temps est écoulé : plus rien ne s'exécute */
+    struct Tenue *tenues;                                /* les textes de <style> nommés aux mesures */
+    unsigned mesuree;                                    /* combien de pages entières */
+    unsigned long rate;                                  /* la mémoire qui restait quand une page entière n'a pas pu être mesurée ; 0 : ça va */
 };
 
 static struct PageJs *page_de(JSContext *c) { return (struct PageJs *)JS_GetContextOpaque(c); }
 
+/* Un script qui insiste quand la mémoire manque peut y passer une minute : un navigateur, là, tue la page ; ici les scripts s'arrêtent, et elle se montre comme elle est. */
+#define REFUS 2000
+static unsigned refuses;
+#define SOMMEIL (1UL << 20)                              /* à chaque Mio de plus, celles que personne n'a appelées depuis un moment dorment */
+#define LARGE (8UL << 20)                                /* tant qu'il reste autant de place, rien ne presse ; à 4 Mio, le tas s'était déjà étalé partout quand le code s'endormait */
+static uint32_t echange_ecrire(void *v, const void *t, uint32_t n) { struct PageJs *p = (struct PageJs *)v; return p->h.echange_ecrire(p->h.ctx, t, n); }
+static int echange_lire(void *v, uint32_t ou, void *t, uint32_t n) { struct PageJs *p = (struct PageJs *)v; return p->h.echange_lire(p->h.ctx, ou, t, n); }
 static int interrompre(JSRuntime *rt, void *v)
 {
     struct PageJs *p = (struct PageJs *)v;
-    (void)rt;
+    if (refuses > REFUS && !p->arrete) p->arrete = 1;
+    if (p->presse) {                                     /* js_presser : ici, aucun objet n'est à moitié fait */
+        p->presse = 0;
+        p->etroit = 1;
+        JS_DropSources(rt);
+        JS_RunGC(rt);
+        p->ramasse = JS_MallocSize(rt);
+    }
+    if (p->etroit && p->h.libre && !(++p->tours & 7)) {
+        const unsigned long l = p->h.libre(p->h.ctx), n = (unsigned long)JS_MallocSize(rt);
+        if (n > p->ramasse + PRESQUE / 4 && l < PRESQUE) {   /* avant de manquer pour de bon */
+            JS_RunGC(rt);
+            p->ramasse = JS_MallocSize(rt);
+        }
+        if (l > PRESQUE / 2 && n + l - PRESQUE / 2 > p->h.memoire) {   /* la limite dite au départ ne savait pas ce que Caravelle rendrait */
+            p->h.memoire = n + l - PRESQUE / 2;
+            JS_SetMemoryLimit(rt, p->h.memoire);
+        }
+    }
+    if (p->h.echange_ecrire && !(++p->sommes & 7)) {
+        const size_t n = JS_MallocSize(rt);
+        if (n < p->endormi) p->endormi = n;
+        if (n > p->endormi + SOMMEIL) JS_SleepFunctions(rt, p->h.libre && p->h.libre(p->h.ctx) > LARGE ? JS_SLEEP_NONE : JS_SLEEP_IDLE), p->endormi = JS_MallocSize(rt);
+    }
     if (p->h.arret && *p->h.arret) p->arrete = 2;
     if (!p->arrete) {
         unsigned long t = p->h.heure(p->h.ctx);
@@ -45,11 +86,11 @@ static void dire(struct PageJs *p, const char *t) { if (p->h.journal) p->h.journ
 static void dire_exception(struct PageJs *p, const char *ou)
 {
     JSValue e = JS_GetException(p->c);
-    const char *s = JS_ToCString(p->c, e);
+    const char *s = JS_ToCString(p->c, e), *q;
     char b[400];
     unsigned long n = 0;
     while (*ou && n < 100) b[n++] = *ou++;
-    while (s && *s && n < sizeof(b) - 1) b[n++] = *s++;
+    for (q = s; q && *q && n < sizeof(b) - 1; q++) b[n++] = *q;
     b[n] = 0;
     dire(p, b);
     if (p->h.bavard > 1 && JS_IsObject(e)) {
@@ -72,13 +113,59 @@ static JSValue f_journal(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     return JS_UNDEFINED;
 }
 
+/* place_faire rendrait-elle quelque chose ? Le tas a repris du poids depuis la dernière fois : du code réveillé, ou neuf. */
+static int alourdi(const struct PageJs *p) { return JS_MallocSize(p->rt) > p->endormi + SOMMEIL / 2; }
+
+/* Ce que la mémoire refuse revient une fois de la place faite : sans un script, la page perdait ce qu'il apporte, et personne ne le disait. */
+static void place_faire(struct PageJs *p);
+static int lire(struct PageJs *p, const struct DemandeJs *d, struct ReponseJs *r)
+{
+    struct DemandeJs encore = *d;
+    if (p->h.lire(p->h.ctx, d, r)) return 1;
+    if (!r->manque || strcmp(d->methode, "GET") || !alourdi(p)) return 0;
+    encore.billet = 0;                                   /* il n'a servi qu'une fois */
+    place_faire(p);
+    if (p->h.grand && p->h.grand(p->h.ctx) < r->manque + r->manque / 3) return 0;   /* lui, et ce qui voyage compressé : le télécharger encore ne servirait à rien */
+    memset(r, 0, sizeof(*r));
+    return p->h.lire(p->h.ctx, &encore, r);
+}
 static int lire_module(struct PageJs *p, const char *adresse, struct ReponseJs *r)
 {
-    struct DemandeJs d = {adresse, "GET", "", 0, "", "module"};
-    return p->h.lire(p->h.ctx, &d, r);
+    struct DemandeJs d = {adresse, "GET", "", 0, "", "module", DEMANDE_LIRE, 0};
+    return lire(p, &d, r);
 }
 
-/* __lire(adresse, méthode, corps, genre, en-têtes) : [état, type, texte], ou null. */
+/* Un script tel qu'il est venu, souvent compressé, en morceaux : l'analyseur le lit par une petite fenêtre, son texte n'est jamais entier en mémoire. */
+static void *lecture_commencer(void *v)
+{
+    const struct ReponseJs *r = (const struct ReponseJs *)v;
+    struct LectureBouts *l = (struct LectureBouts *)malloc(sizeof(*l));
+    if (l) bouts_commencer(l, r->morceaux, r->gzip);
+    return l;
+}
+static int lecture_suite(void *v, uint8_t *o, int n, int max) { return (int)bouts_lire((struct LectureBouts *)v, o, (unsigned long)n, (unsigned long)max); }
+
+/* Le même en entier, pour qui le veut ainsi (js_free_rt) ; NULL s'il n'y a pas la place, ou s'il est abîmé. */
+static char *texte_entier(JSRuntime *rt, const struct ReponseJs *r, unsigned long *n)
+{
+    struct LectureBouts *l = (struct LectureBouts *)lecture_commencer((void *)r);
+    unsigned long place = bouts_longueur(r->morceaux, r->gzip) + 1024;
+    char *t = l ? (char *)js_malloc_rt(rt, place) : 0, *g;
+    long k = 0;
+    *n = 0;
+    while (t && (k = bouts_lire(l, (unsigned char *)t, *n, place)) > 0) {
+        *n += (unsigned long)k;
+        if (place - *n >= 1024) continue;
+        if ((g = (char *)js_realloc_rt(rt, t, place *= 2)) == 0) js_free_rt(rt, t);
+        t = g;
+    }
+    if (t && k < 0) js_free_rt(rt, t), t = 0;
+    if (t) t[*n] = 0;
+    free(l);
+    return t;
+}
+
+/* __lire(adresse, méthode, corps, genre, en-têtes, billet) : [état, type, texte], ou null si rien ne viendra. Avec un billet, la réponse d'une demande déjà partie. */
 static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     struct PageJs *p = page_de(c);
@@ -92,12 +179,17 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     if (n < 5) return JS_NULL;
     for (k = 0; k < 5; k++) if (!(s[k] = JS_ToCStringLen(c, k == 2 ? &l : 0, v[k]))) return JS_EXCEPTION;
     memset(&r, 0, sizeof(r));
-    d.adresse = s[0], d.methode = s[1], d.corps = s[2], d.corps_n = (unsigned long)l, d.genre = s[3], d.champs = s[4];
-    if (p->h.lire && !scripts_traceur(s[0], (int)strlen(s[0])) && p->h.lire(p->h.ctx, &d, &r)) {
+    d.adresse = s[0], d.methode = s[1], d.corps = s[2], d.corps_n = (unsigned long)l, d.genre = s[3], d.champs = s[4], d.partir = DEMANDE_LIRE, d.billet = 0;
+    if (n > 5) {
+        uint32_t b = 0;
+        JS_ToUint32(c, &b, v[5]);
+        d.billet = b;
+    }
+    if (p->h.lire && !scripts_traceur(s[0], (int)strlen(s[0])) && lire(p, &d, &r)) {
         a = JS_NewArray(c);
         JS_SetPropertyUint32(c, a, 0, JS_NewInt32(c, r.etat));
         JS_SetPropertyUint32(c, a, 1, JS_NewString(c, r.type ? r.type : ""));
-        if (r.texte && r.etat < 400 && (!strcmp(s[3], "script") || !strcmp(s[3], "module"))) {   /* son texte reste vide ; f_evaluer reconnaît l'adresse, et lit les octets sans copie : 3 Mio de script en prenaient 15 */
+        if ((r.texte || r.morceaux) && r.etat < 400 && (!strcmp(s[3], "script") || !strcmp(s[3], "module"))) {   /* son texte reste vide ; f_evaluer reconnaît l'adresse, et lit les octets sans copie : 3 Mio de script en prenaient 15 */
             struct Attente *q = (struct Attente *)malloc(sizeof(*q) + strlen(s[0]));
             JS_SetPropertyUint32(c, a, 2, JS_NewString(c, ""));
             if (q) {
@@ -105,8 +197,13 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
                 q->r = r;
                 q->suivant = p->attentes;
                 p->attentes = q;
-                r.texte = 0;
+                r.texte = 0, r.morceaux = 0;
             }
+        } else if (r.morceaux) {                         /* un script lu comme des données */
+            unsigned long m = 0;
+            char *g = texte_entier(p->rt, &r, &m);
+            JS_SetPropertyUint32(c, a, 2, JS_NewStringLen(c, g ? g : "", m));
+            js_free_rt(p->rt, g);
         } else {
             JS_SetPropertyUint32(c, a, 2, JS_NewStringLen(c, r.texte ? r.texte : "", r.texte ? r.n : 0));
         }
@@ -114,6 +211,30 @@ static JSValue f_lire(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     }
     for (k = 0; k < 5; k++) JS_FreeCString(c, s[k]);
     return a;
+}
+
+/* __partir(adresse, méthode, corps, genre, en-têtes) : la demande part tout de suite, sans attendre sa réponse : le billet à donner à __lire ; 0 : à faire à son tour.
+   Avec ce billet en plus : cette réponse ne sera pas lue. */
+static JSValue f_partir(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    struct PageJs *p = page_de(c);
+    const char *s[5] = {0, 0, 0, 0, 0};
+    size_t l = 0;
+    struct ReponseJs r;
+    struct DemandeJs d;
+    uint32_t billet = 0;
+    int k;
+    (void)t;
+    for (k = 0; k < 5; k++) if (k >= n || !(s[k] = JS_ToCStringLen(c, k == 2 ? &l : 0, v[k]))) break;
+    if (n > 5) JS_ToUint32(c, &billet, v[5]);
+    if (k == 5 && !scripts_traceur(s[0], (int)strlen(s[0]))) {
+        memset(&r, 0, sizeof(r));
+        d.adresse = s[0], d.methode = s[1], d.corps = s[2], d.corps_n = (unsigned long)l, d.genre = s[3], d.champs = s[4];
+        d.partir = billet ? DEMANDE_OUBLIER : DEMANDE_PARTIR, d.billet = billet ? billet : ++p->billets;
+        billet = p->h.lire(p->h.ctx, &d, &r) ? d.billet : 0;
+    }
+    for (k = 0; k < 5; k++) JS_FreeCString(c, s[k]);
+    return JS_NewUint32(c, billet);
 }
 
 /* __coder(texte, attribut) : &, <, > (ou &, \") et l'espace insécable en entités ; le même texte s'il n'y en a pas. */
@@ -147,34 +268,30 @@ static JSValue f_texte(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     return r;
 }
 
+/* __lu(nom d'attribut) : le cœur lit-il ses longues valeurs ? */
+static JSValue f_lu(JSContext *c, JSValueConst t, int n, JSValueConst *v)
+{
+    size_t l;
+    const char *s = n ? JS_ToCStringLen(c, &l, v[0]) : 0;
+    int r = s && arbre_attribut_long_lu(s, (int)l);
+    (void)t;
+    if (s) JS_FreeCString(c, s);
+    return JS_NewBool(c, r);
+}
 static JSValue f_coder(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
-    size_t l, i, k = 0;
-    int attribut = n > 1 && JS_ToBool(c, v[1]) > 0;
-    const char *s = n ? JS_ToCStringLen(c, &l, v[0]) : 0;
-    char *d;
-    JSValue r;
+    size_t l, i;
+    int large, attribut = n > 1 && JS_ToBool(c, v[1]) > 0;
+    const void *s = n ? JS_FlatText(v[0], &l, &large) : 0;
     (void)t;
-    if (!s) return JS_EXCEPTION;
-    for (i = 0; i < l; i++) k += s[i] == '&' || (attribut ? s[i] == '"' : s[i] == '<' || s[i] == '>') || (s[i] == '\xC2' && s[i + 1] == '\xA0');
-    if (!k) {
-        JS_FreeCString(c, s);
-        return JS_IsString(v[0]) ? JS_DupValue(c, v[0]) : JS_ToString(c, v[0]);
+    if (s) {                                             /* le plus souvent, rien à changer */
+        for (i = 0; i < l; i++) {
+            const unsigned u = large ? ((const uint16_t *)s)[i] : ((const uint8_t *)s)[i];
+            if (u == '&' || u == 0xA0 || (attribut ? u == '"' : u == '<' || u == '>')) break;
+        }
+        if (i == l) return JS_DupValue(c, v[0]);
     }
-    if (!(d = (char *)js_malloc(c, l + 5 * k + 1))) {
-        JS_FreeCString(c, s);
-        return JS_EXCEPTION;
-    }
-    for (i = k = 0; i < l; i++) {
-        const char *e = s[i] == '&' ? "&amp;" : attribut && s[i] == '"' ? "&quot;" : !attribut && s[i] == '<' ? "&lt;" : !attribut && s[i] == '>' ? "&gt;" : 0;
-        if (s[i] == '\xC2' && s[i + 1] == '\xA0') e = "&nbsp;", i++;
-        if (!e) d[k++] = s[i];
-        else while (*e) d[k++] = *e++;
-    }
-    JS_FreeCString(c, s);
-    r = JS_NewStringLen(c, d, k);
-    js_free(c, d);
-    return r;
+    return JS_EscapeText(c, n ? v[0] : JS_UNDEFINED, attribut);
 }
 
 static JSValue f_prevoir(JSContext *c, JSValueConst t, int n, JSValueConst *v)
@@ -184,6 +301,37 @@ static JSValue f_prevoir(JSContext *c, JSValueConst t, int n, JSValueConst *v)
     (void)t;
     if (s) p->h.prevoir(p->h.ctx, s);
     JS_FreeCString(c, s);
+    return JS_UNDEFINED;
+}
+
+/* Les scripts qu'une page dit elle-même lire : demandés ensemble, avant qu'ils ne servent un par un. */
+static void page_prevoir(struct PageJs *p, const char *adresse, const char *html, unsigned long n)
+{
+    unsigned long i = 0;
+    struct Url base;
+    char a[URL_CHEMIN + URL_HOTE + 16], *l = 0, *q;
+    const char *s;
+    size_t m = 0, k;
+    int nb;
+    if (!p->h.prevoir || url_lire(&base, adresse) != URL_OK) return;
+    while ((s = scripts_suivant(html, n, &i, &nb)) != 0) {
+        if (!scripts_adresse(&base, s, nb, a, sizeof(a)) || !(q = (char *)realloc(l, m + (k = strlen(a)) + 2))) continue;
+        l = q;
+        memcpy(l + m, a, k);
+        l[m + k] = '\n';
+        l[m += k + 1] = 0;
+    }
+    if (l) p->h.prevoir(p->h.ctx, l);
+    free(l);
+}
+static JSValue f_annoncer(JSContext *c, JSValueConst t, int n, JSValueConst *v)   /* __annoncer(la page d'un cadre, son adresse) */
+{
+    size_t l = 0;
+    const char *s = n > 1 ? JS_ToCStringLen(c, &l, v[0]) : 0, *u = s ? JS_ToCString(c, v[1]) : 0;
+    (void)t;
+    if (u) page_prevoir(page_de(c), u, s, (unsigned long)l);
+    JS_FreeCString(c, s);
+    JS_FreeCString(c, u);
     return JS_UNDEFINED;
 }
 
@@ -198,10 +346,22 @@ static JSValue f_nomme(JSContext *c, JSValueConst t, int n, JSValueConst *v)   /
     return JS_NewBool(c, r);
 }
 
+static JSValue f_image(JSContext *c, JSValueConst t, int n, JSValueConst *v)   /* __image(adresse, chercher) : sa largeur × 65536 + sa hauteur, 0 sans */
+{
+    struct PageJs *p = page_de(c);
+    const char *s = n > 1 ? JS_ToCString(c, v[0]) : 0;
+    int l = 0, h = 0, r = s && p->h.image(p->h.ctx, s, JS_ToBool(c, v[1]) > 0, &l, &h);
+    (void)t;
+    JS_FreeCString(c, s);
+    return JS_NewInt32(c, r && l > 0 && h > 0 ? (l < 32767 ? l : 32767) << 16 | (h < 32767 ? h : 32767) : 0);
+}
+
 /* --- la page, à mesurer ou à montrer, écrite d'après le DOM de dom.js : ce que ferait sa fonction rendre, dix fois plus vite --- */
 
+/* Un champ interne de dom.js, qui l'écrit « _nom » (outils/dom_inclus.py). */
+#define CHAMP(nom) "\xC2\xAA" nom
 enum { A_NOM, A_T, A_V, A_A, A_C, A_N, A_P, A_I, A_VAL, A_COCHE, A_CHOISI, A_F, A_SH, A_G, A_EV, A_ON, A_CLIC, A_APPUI, A_SURVOL, A_BO, A_NB };
-static const char *const champs_dom[A_NB] = {"_nom", "_t", "_v", "_a", "_c", "_n", "_p", "_i", "_val", "_coche", "selected", "_f", "_sh", "_g", "_ev", "_on", "onclick", "onmousedown", "onmouseover", "_bo"};
+static const char *const champs_dom[A_NB] = {CHAMP("nom"), CHAMP("t"), CHAMP("v"), CHAMP("a"), CHAMP("c"), CHAMP("n"), CHAMP("p"), CHAMP("i"), CHAMP("val"), CHAMP("coche"), "selected", CHAMP("f"), CHAMP("sh"), CHAMP("g"), CHAMP("ev"), CHAMP("on"), "onclick", "onmousedown", "onmouseover", CHAMP("bo")};
 struct Ecrit {
     JSContext *c;
     JSAtom a[A_NB];
@@ -215,8 +375,9 @@ struct Ecrit {
     size_t n, place;
     int manque, nombre;                                  /* le plus grand data-cvl */
     int partie;                                          /* un morceau seul ; 2 : ses nouvelles feuilles, qui ne s'écrivent qu'à part */
+    int svg;                                             /* dans un dessin : tous ses attributs comptent, pour le peindre */
 };
-#define MORCEAU 32768
+#define MORCEAU 12288                                    /* le lecteur ajoute ce qui restait du précédent, dans un tampon de 16 Kio */
 
 static void ecrire(struct Ecrit *e, const char *t, size_t n)
 {
@@ -238,6 +399,97 @@ static void ecrire(struct Ecrit *e, const char *t, size_t n)
     }
     memcpy(e->t + e->n, t, n);
     e->n += n;
+}
+
+/* --- Le texte d'un <style> n'accompagne pas chaque mesure : ses règles sont gardées. À sa place, l'octet 1 et un nom ; la mise en page le redemande (js_feuille) s'il lui faut le lire. --- */
+#define JETON 1024                                       /* au moins autant de lettres */
+struct Tenue { struct Tenue *suivante; JSValue s; const void *p; const char *utf; char nom[28]; int entier; unsigned vue; };   /* p : les lettres de s, qui ne changent pas ; entier : on relit son texte à chaque fois */
+static unsigned long cle_latin1(const unsigned char *t, size_t n)   /* moteur_cle_texte de ces lettres en UTF-8, sans les convertir : une feuille fait parfois 90 Kio */
+{
+    unsigned long l = (unsigned long)n, cle;
+    size_t i;
+    for (i = 0; i < n; i++) l += t[i] >> 7;
+    cle = l * 16777619u;
+    for (i = 0; i < n; i++) {
+        if (t[i] < 0x80) cle = (cle ^ t[i]) * 16777619u;
+        else cle = (((cle ^ (0xC0u | t[i] >> 6)) * 16777619u) ^ (0x80u | (t[i] & 63))) * 16777619u;
+    }
+    return cle;
+}
+static int assez(void *ctx, const void *t, size_t n, int large) { (void)ctx, (void)t, (void)large; return n >= JETON; }
+static struct Tenue *tenue_de(JSContext *c, JSValueConst s)   /* NULL : à écrire en entier */
+{
+    struct PageJs *p = page_de(c);
+    struct Tenue *q, **ou;
+    size_t n, l;
+    int large;
+    char nom[28];
+    const char *u = 0;
+    const unsigned char *t = p->h.jetons ? (const unsigned char *)JS_FlatText(s, &n, &large) : 0;
+    if (!t && p->h.jetons && JS_WalkText(s, assez, 0) > 0) t = (const unsigned char *)JS_VALUE_GET_PTR(s), large = 1, n = JETON;   /* en morceaux : c'est lui qui le désigne */
+    if (!t || n < JETON) return 0;
+    for (q = p->tenues; q && q->p != (const void *)t; q = q->suivante) {}
+    if (!q) {
+        if (!large) l = n;
+        else if (!(u = JS_ToCStringLen(c, &l, s))) {
+            JS_FreeValue(c, JS_GetException(c));
+            return 0;
+        }
+        snprintf(nom, sizeof(nom), "\001%lx ", large ? moteur_cle_texte(u, (unsigned long)l) : cle_latin1(t, n));
+        for (q = p->tenues; q && strcmp(q->nom, nom); q = q->suivante) {}   /* le même, recollé */
+        if (!q) {
+            if (!(q = (struct Tenue *)js_mallocz(c, sizeof(*q)))) {
+                if (u) JS_FreeCString(c, u);
+                return 0;
+            }
+            q->s = JS_UNDEFINED;
+            strcpy(q->nom, nom);
+            for (ou = &p->tenues; *ou; ou = &(*ou)->suivante) {}
+            *ou = q;
+            q->entier = mesure_feuille_sert(large ? u : (const char *)t, (unsigned long)l);   /* sa syntaxe est en ASCII */
+        }
+        if (u) JS_FreeCString(c, u);
+        JS_FreeValue(c, q->s);
+        q->s = JS_DupValue(c, s);
+        q->p = t;
+    }
+    q->vue = p->mesuree;
+    return q->entier ? 0 : q;
+}
+static void tenues_finir(struct PageJs *p, unsigned garder)   /* après une mesure : ses copies, et celles qu'on n'a plus vues depuis longtemps */
+{
+    struct Tenue **ou = &p->tenues, *q;
+    while ((q = *ou) != 0) {
+        if (q->utf) JS_FreeCString(p->c, q->utf);
+        q->utf = 0;
+        if (garder && p->mesuree - q->vue < garder) {
+            ou = &q->suivante;
+            continue;
+        }
+        *ou = q->suivante;
+        JS_FreeValue(p->c, q->s);
+        js_free(p->c, q);
+    }
+}
+const char *js_feuille(struct PageJs *p, const char *jeton, unsigned long *n)
+{
+    struct Tenue *q;
+    size_t l;
+    for (q = p->tenues; q && strcmp(q->nom, jeton); q = q->suivante) {}
+    if (!q) return 0;
+    if (q->utf) JS_FreeCString(p->c, q->utf);
+    if (!(q->utf = JS_ToCStringLen(p->c, &l, q->s))) {
+        JS_FreeValue(p->c, JS_GetException(p->c));
+        return 0;
+    }
+    *n = (unsigned long)l;
+    return q->utf;
+}
+static JSValue f_jeton(JSContext *c, JSValueConst t, int n, JSValueConst *v)   /* __jeton(texte d'un <style>) : ce qu'il faut écrire à sa place dans une page à mesurer */
+{
+    struct Tenue *q = n ? tenue_de(c, v[0]) : 0;
+    (void)t;
+    return q ? JS_NewString(c, q->nom) : n ? JS_DupValue(c, v[0]) : JS_UNDEFINED;
 }
 
 /* Un texte tel que QuickJS le tient, en UTF-8. code : 0 : tel quel ; 1 : un texte ; 2 : un attribut (comme f_coder). */
@@ -281,6 +533,15 @@ static void ecrire_texte(struct Ecrit *e, const void *o, size_t n, int large, in
     if (!large) ecrire(e, (const char *)s + d, n - d);
 }
 
+/* Un texte en morceaux s'écrit morceau par morceau : le recoller demande une place d'un seul tenant, qui n'existe pas toujours. */
+struct Suite { struct Ecrit *e; int code; };
+static int paire_coupee(void *ctx, const void *t, size_t n, int large) { (void)ctx; return large && (((const uint16_t *)t)[n - 1] & 0xFC00) == 0xD800; }
+static int ecrire_suite(void *ctx, const void *t, size_t n, int large)
+{
+    struct Suite *s = (struct Suite *)ctx;
+    ecrire_texte(s->e, t, n, large, s->code);
+    return s->e->manque;
+}
 static void ecrire_js(struct Ecrit *e, JSValueConst v, int code)   /* 0 : tel quel ; 1 : un texte ; 2 : un attribut ; 3 : du HTML, ses numéros comptés */
 {
     size_t n;
@@ -290,6 +551,11 @@ static void ecrire_js(struct Ecrit *e, JSValueConst v, int code)   /* 0 : tel qu
     JSValue w;
     if (o) {
         ecrire_texte(e, o, n, large, code);
+        return;
+    }
+    if ((code != 3 || e->montrer) && !JS_WalkText(v, paire_coupee, 0)) {   /* code 3 : les numéros ne servent qu'aux mesures */
+        struct Suite s = {e, code == 3 ? 0 : code};
+        JS_WalkText(v, ecrire_suite, &s);
         return;
     }
     w = JS_ToString(e->c, v);                            /* un texte en morceaux, un nombre */
@@ -344,9 +610,10 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
     JSAtom nom;
     uint32_t k = 0;
     char num[24];
-    int attributs = 0, numero = !e->montrer, vide = 0;
+    const int dessin = !strcmp(b, "svg");
+    int attributs = 0, numero = !e->montrer, vide = 0, tape = 0;
     if (un_de(b, "|script|noscript|template|") || (e->partie == 1 && un_de(b, "|style|link|"))) return;
-    if (a_champ(e, n, A_SH) || (a_champ(e, n, A_F) && !strcmp(b, "style")) || (e->montrer && a_champ(e, n, A_G)) || un_de(b, "|slot|textarea|head|") || prof > 200) {
+    if (a_champ(e, n, A_SH) || (a_champ(e, n, A_F) && !strcmp(b, "style")) || (e->montrer && a_champ(e, n, A_G)) || un_de(b, "|slot|head|") || prof > 200) {
         JSValue z[2] = {JS_DupValue(c, n), JS_NewBool(c, !e->montrer)};
         v = JS_Call(c, e->rendre, JS_UNDEFINED, 2, z);
         JS_FreeValue(c, z[0]);
@@ -355,6 +622,7 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         JS_FreeValue(c, v);
         return;
     }
+    e->svg += dessin;
     ecrire(e, "<", 1);
     ecrire(e, b, strlen(b));
     a = champ(e, n, A_A);
@@ -371,7 +639,8 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
             !(q[0] == 'v' && !strcmp(q, "value") && !JS_IsUndefined(v)) && !(q[0] == 'c' && !strcmp(q, "checked") && !JS_IsUndefined(w))) {
             size_t l;
             int large;
-            if (!e->montrer && !strncmp(q, "data-", 5) && strncmp(q, "data-cvl", 8) && JS_FlatText(x, &l, &large) && l > 200) {   /* le cœur ne lit pas ces valeurs-là (arbre.c, attributs) */
+            if (JS_FlatText(x, &l, &large) && l > ATTRIBUT_LONG && !(e->svg && e->montrer) &&
+                (!arbre_attribut_long_lu(q, (int)strlen(q)) || (!e->montrer && un_de(q, "|name|value|content|title|")))) {
                 if (!u) JS_FreeCString(c, q);
                 continue;
             }
@@ -391,6 +660,8 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
             ecrire(e, "\"", 1);
         }
         if (JS_ToBool(c, w) > 0) ecrire(e, " checked", 8);
+    } else if (!strcmp(b, "textarea")) {
+        tape = !JS_IsUndefined(v);                       /* ce qu'on y a écrit, à la place de son contenu */
     } else if (!strcmp(b, "option")) {
         JSValue z = JS_GetProperty(c, n, e->a[A_CHOISI]);
         if (JS_ToBool(c, z) > 0) ecrire(e, " selected", 9);
@@ -427,18 +698,38 @@ static void ecrire_element(struct Ecrit *e, JSValueConst n, const char *b, int p
         if (JS_IsException(v)) e->manque = 1;
         else JS_ToInt32(c, &i, v);
         if (i > e->nombre) e->nombre = i;
-        snprintf(num, sizeof(num), " data-cvl=\"%d\">", (int)i);
-        ecrire(e, num, strlen(num));
+        {                                                /* des milliers par mesure : pas de printf */
+            char *f = num + sizeof(num), *q = f;
+            uint32_t r = (uint32_t)i;
+            *--q = '>', *--q = '"';
+            do *--q = (char)('0' + r % 10); while (r /= 10);
+            ecrire(e, " data-cvl=\"", 11);
+            ecrire(e, q, (unsigned long)(f - q));
+        }
     }
     JS_FreeValue(c, v);
 dedans:
     if (un_de(b, "|area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|")) return;
-    v = vide ? JS_UNDEFINED : champ(e, n, A_C);
+    if (tape) {
+        v = champ(e, n, A_VAL);
+        ecrire_js(e, v, 1);
+        JS_FreeValue(c, v);
+    }
+    v = vide || tape ? JS_UNDEFINED : champ(e, n, A_C);
+    if (!e->montrer && JS_IsObject(v) && !strcmp(b, "style") && !JS_IsObject(JS_OwnField(v, e->a[A_N]))) {
+        const struct Tenue *q = tenue_de(c, JS_OwnField(v, e->a[A_V]));
+        if (q) {
+            ecrire(e, q->nom, strlen(q->nom));
+            JS_FreeValue(c, v);
+            v = JS_UNDEFINED;
+        }
+    }
     ecrire_noeuds(e, v, un_de(b, "|style|xmp|iframe|noembed|noframes|"), prof + 1);
     JS_FreeValue(c, v);
     ecrire(e, "</", 2);
     ecrire(e, b, strlen(b));
     ecrire(e, ">", 1);
+    e->svg -= dessin;
 }
 
 static void ecrire_noeuds(struct Ecrit *e, JSValueConst premier, int brut, int prof)   /* et ses frères */
@@ -516,9 +807,97 @@ static int vers_mesure(void *ctx, const char *t, unsigned long n)
     h->mesure_suite(h->ctx, t, n);
     return 1;
 }
-static const char *ecrire_page(struct PageJs *p, struct Ecrit *e, JSValueConst *v, const char *adresse, int largeur, int hauteur, unsigned long *m)
+/* Celle d'une page entière reste en morceaux, des lignes entières dans chacun : [les textes, la place de chaque numéro, plus un]. Le texte 0 à 4095 de la place, le morceau au-dessus :
+   chacun tient dans une arène de quickjs, là où un texte de 200 Kio ne trouverait plus de place. */
+#define LIGNES 4060
+#define LIGNE 560                                        /* plus qu'une ligne (geometrie.c) */
+#define DANS 12
+static int lignes_poser(JSContext *c, JSValue l, uint32_t nb, const char *zone, int n)
 {
-    const char *g = 0;
+    char *t;
+    JSValue s = JS_NewLatin1(c, (size_t)n, &t);
+    if (JS_IsException(s)) return 0;
+    memcpy(t, zone, (size_t)n);
+    return JS_SetPropertyUint32(c, l, nb, s) >= 0;
+}
+static JSValue lignes_mesure(JSContext *c, const struct TexteMesure *q, unsigned long m, int nombre)
+{
+    JSValue r, l = JS_NewArray(c), x[3];
+    int32_t *places = (int32_t *)js_mallocz(c, ((size_t)nombre + 1) * sizeof(*places));
+    char *zone = (char *)js_malloc(c, LIGNES);
+    int n = 0, debut = 1, no = 0, max = 0, bon = places && zone && !JS_IsException(l);   /* debut : au début d'une ligne, ou dans son numéro */
+    uint32_t nb = 0;
+    unsigned long k = 0;
+    for (; bon && k < m; k += q->n, q = q->suivant) {
+        const char *o = q->t, *fin = o + (q->n < m - k ? q->n : m - k);
+        while (o < fin) {
+            if (debut) {
+                if (!no && n > LIGNES - LIGNE) {
+                    if (!(bon = lignes_poser(c, l, nb++, zone, n))) break;
+                    n = 0;
+                }
+                if (*o >= '0' && *o <= '9') {
+                    if (!no && *o != '0' && nombre) places[0] = (int32_t)(nb << DANS | (uint32_t)n) + 1;   /* en attendant tout le numéro */
+                    no = no * 10 + *o - '0';
+                    zone[n++] = *o++;
+                    continue;
+                }
+                if (no && no <= nombre) {
+                    places[no] = places[0];
+                    if (no > max) max = no;
+                }
+                debut = 0;
+            }
+            {
+                const char *b = fin - o > LIGNES - n ? o + LIGNES - n : fin;
+                char *z = zone + n, d = 0;
+                while (o < b && (d = *z++ = *o++) != '\n') {}
+                n = (int)(z - zone);
+                if (d == '\n') debut = 1, no = 0;
+                else if (n == LIGNES) {                  /* une ligne sans fin : pas d'ici */
+                    bon = 0;
+                    break;
+                }
+            }
+        }
+    }
+    if (bon && places) places[0] = 0;
+    if (bon && n) bon = lignes_poser(c, l, nb, zone, n);
+    js_free(c, zone);
+    if (!bon) {
+        js_free(c, places);
+        JS_FreeValue(c, l);
+        JS_FreeValue(c, JS_GetException(c));
+        return JS_EXCEPTION;
+    }
+    x[1] = x[2] = JS_UNDEFINED;
+    x[0] = JS_NewArrayBuffer(c, (uint8_t *)places, ((size_t)max + 1) * sizeof(*places), rendre_octets, 0, 0);
+    r = JS_NewArray(c);
+    JS_SetPropertyUint32(c, r, 0, l);
+    JS_SetPropertyUint32(c, r, 1, JS_NewTypedArray(c, 3, x, JS_TYPED_ARRAY_INT32));
+    JS_FreeValue(c, x[0]);
+    return r;
+}
+
+/* La réponse d'une mesure, d'un seul tenant : dans le texte que dom.js recevra. */
+static char *texte_mesure(struct PageJs *p, JSContext *c, const struct TexteMesure *q, unsigned long m, JSValue *s)
+{
+    char *t = 0;
+    unsigned long k = 0;
+    if (!q) return 0;
+    *s = m ? JS_NewLatin1(c, m, &t) : JS_NewStringLen(c, "", 0);
+    if (JS_IsException(*s)) {
+        JS_FreeValue(c, JS_GetException(c));
+        return 0;
+    }
+    for (; k < m; k += q->n, q = q->suivant) memcpy(t + k, q->t, q->n);
+    if (p->h.mesure_lue) p->h.mesure_lue(p->h.ctx);
+    return m ? t : (char *)"";
+}
+static char *ecrire_page(struct PageJs *p, struct Ecrit *e, JSValueConst *v, const char *adresse, int largeur, int hauteur, unsigned long *m, JSValue *s)
+{
+    struct TexteMesure une = {0, 0, 0, 0};
+    const struct TexteMesure *g = 0;
     e->flot = 0;
     e->t = 0;
     e->n = e->place = 0;
@@ -554,10 +933,24 @@ static const char *ecrire_page(struct PageJs *p, struct Ecrit *e, JSValueConst *
     if (p->h.mesure_debut) {
         if (!e->manque) p->h.mesure_suite(p->h.ctx, e->t, (unsigned long)e->n);
         g = p->h.mesure_fin(p->h.ctx, e->manque ? -1 : e->nombre, m);
-    } else if (!e->manque) g = p->h.mesurer(p->h.ctx, e->t, (unsigned long)e->n - 1, adresse, largeur, hauteur, m);
+        if (hauteur >= 0) p->mesuree++;
+        tenues_finir(p, 8);
+    } else if (!e->manque && (une.t = (char *)p->h.mesurer(p->h.ctx, e->t, (unsigned long)e->n - 1, adresse, largeur, hauteur, m)) != 0) une.n = *m, g = &une;
     js_free(e->c, e->t);
     if (e->manque) JS_FreeValue(e->c, JS_GetException(e->c));
-    return g;
+    if (hauteur < 0 || !g) return texte_mesure(p, e->c, g, *m, s);
+    *s = lignes_mesure(e->c, g, *m, e->nombre);
+    if (p->h.mesure_lue) p->h.mesure_lue(p->h.ctx);
+    return JS_IsException(*s) ? 0 : (char *)"";
+}
+
+/* La place manque pour une page entière : le code des fonctions que rien n'exécute dort, le reste se range et se rassemble. */
+static void place_faire(struct PageJs *p)
+{
+    if (p->h.echange_ecrire) JS_SleepFunctions(p->rt, JS_SLEEP_ALL);
+    ranger(p, 1);
+    JS_Gather(p->rt);
+    p->endormi = JS_MallocSize(p->rt);
 }
 
 /* Ce que les règles voient d'un élément (cascade.h). */
@@ -669,25 +1062,35 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     struct PageJs *p = page_de(c);
     struct Ecrit e;
-    int32_t larg = 0, haut = 0, *places, max = 0, i, no;
+    int32_t larg = 0, haut = 0, i, no;
     int partie = n > 9 && JS_IsObject(v[7]);
-    const char *u, *g = 0;
-    unsigned long m = 0, q;
-    JSValue r = JS_NULL, x[3];
+    const char *u;
+    char *g = 0;
+    unsigned long m = 0, q, libre = 0;
+    JSValue r = JS_NULL, x[1], s = JS_UNDEFINED;
     int k;
     (void)t;
     if (n < 7 || !(u = JS_ToCString(c, v[4]))) return JS_NULL;
     JS_ToInt32(c, &larg, v[2]), JS_ToInt32(c, &haut, v[3]);
     if (partie) haut = -haut;
+    else if (p->etroit && p->h.libre && p->h.mesure_besoin) {
+        libre = p->h.libre(p->h.ctx);
+        if (p->rate && libre < p->rate + SOMMEIL / 4 && !alourdi(p)) {   /* elle vient d'échouer, et rien ne s'est libéré depuis */
+            JS_FreeCString(c, u);
+            return JS_NULL;
+        }
+        if (p->h.mesure_besoin(p->h.ctx) + SOMMEIL / 2 > libre) place_faire(p);   /* tout ce qui est libre n'est pas bon à prendre */
+    }
     memset(&e, 0, sizeof(e));
     e.c = c;
     e.rendre = v[5];
     e.numeroter = v[6];
     for (k = 0; k < A_NB; k++) e.a[k] = JS_NewAtom(c, champs_dom[k]);
-    if (!(g = ecrire_page(p, &e, v, u, larg, haut, &m)) && p->h.mesure_debut && !p->arrete && !partie) {   /* faute de place : une seconde fois, le tas ramassé */
-        ranger(p, 1);
-        g = ecrire_page(p, &e, v, u, larg, haut, &m);
+    if (!(g = ecrire_page(p, &e, v, u, larg, haut, &m, &s)) && p->h.mesure_debut && !p->arrete && !partie) {   /* faute de place : une seconde fois, le tas ramassé */
+        place_faire(p);
+        g = ecrire_page(p, &e, v, u, larg, haut, &m, &s);
     }
+    if (!partie && p->etroit && p->h.libre) p->rate = g ? 0 : p->h.libre(p->h.ctx);
     for (k = 0; k < A_NB; k++) JS_FreeAtom(c, e.a[k]);
     JS_FreeCString(c, u);
     if (g && partie) {
@@ -700,29 +1103,9 @@ static JSValue f_mesurer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
             while (q < m && g[q] != '\n') q++;
         }
         r = JS_NewArray(c);
-        JS_SetPropertyUint32(c, r, 0, JS_NewStringLen(c, g, m));
+        JS_SetPropertyUint32(c, r, 0, s);
         JS_SetPropertyUint32(c, r, 1, x[0]);
-    } else if (g) {                                      /* « numéro champs… » par ligne */
-        for (q = 0; q < m; q++) {
-            for (no = 0; q < m && g[q] >= '0' && g[q] <= '9'; q++) no = no * 10 + g[q] - '0';
-            if (no > max) max = no;
-            while (q < m && g[q] != '\n') q++;
-        }
-        if ((places = (int32_t *)js_mallocz(c, ((size_t)max + 1) * sizeof(*places))) != 0) {
-            for (q = 0; q < m; q++) {
-                i = (int32_t)q;
-                for (no = 0; q < m && g[q] >= '0' && g[q] <= '9'; q++) no = no * 10 + g[q] - '0';
-                if (q > (unsigned long)i) places[no] = i + 1;
-                while (q < m && g[q] != '\n') q++;
-            }
-            x[1] = x[2] = JS_UNDEFINED;
-            x[0] = JS_NewArrayBuffer(c, (uint8_t *)places, ((size_t)max + 1) * sizeof(*places), rendre_octets, 0, 0);
-            r = JS_NewArray(c);
-            JS_SetPropertyUint32(c, r, 0, JS_NewStringLen(c, g, m));
-            JS_SetPropertyUint32(c, r, 1, JS_NewTypedArray(c, 3, x, JS_TYPED_ARRAY_INT32));
-            JS_FreeValue(c, x[0]);
-        }
-    }
+    } else if (g) r = s;
     p->debut = p->h.heure(p->h.ctx);                     /* il avance : pas une boucle sans fin (les mesures sont comptées) */
     return r;
 }
@@ -752,7 +1135,11 @@ static int utf8_juste(const char *s, unsigned long n)
 {
     const unsigned char *t = (const unsigned char *)s, *f = t + n;
     while (t < f) {
-        int k = *t < 0x80 ? 0 : *t < 0xC2 ? -1 : *t < 0xE0 ? 1 : *t < 0xF0 ? 2 : *t < 0xF5 ? 3 : -1;
+        int k;
+        unsigned int w;
+        while (f - t >= 4 && (memcpy(&w, t, 4), !(w & 0x80808080u))) t += 4;
+        if (t == f) break;
+        k = *t < 0x80 ? 0 : *t < 0xC2 ? -1 : *t < 0xE0 ? 1 : *t < 0xF0 ? 2 : *t < 0xF5 ? 3 : -1;
         if (k < 0 || f - t <= k) return 0;
         for (t++; k > 0; k--, t++) if ((*t & 0xC0) != 0x80) return 0;
     }
@@ -775,6 +1162,56 @@ static JSValue compiler(JSContext *c, const char *s, unsigned long n, const char
     return r;
 }
 
+/* L'exception posée vient-elle de la mémoire ? Elle est alors oubliée. */
+static int faute_de_place(JSContext *c, int error)
+{
+    JSValue e = JS_GetException(c);
+    const char *t = JS_ToCString(c, e);
+    const int oui = !t || error == JS_SOURCE_NO_MEMORY || strstr(t, "InternalError: out of memory");
+    if (t) JS_FreeCString(c, t);
+    else JS_FreeValue(c, JS_GetException(c));
+    if (!oui) {
+        JS_Throw(c, e);
+        return 0;
+    }
+    JS_FreeValue(c, e);
+#ifdef HOTE_TAS
+    js_plein();                                          /* rien n'est resté à moitié fait */
+#endif
+    return 1;
+}
+
+/* Le compile, à la fin de la mémoire comme ailleurs : ce qu'il lui faudra, trois fois son texte, se libère d'abord s'il le peut, puis une fois encore. JS_NULL : il n'y a pas la place. */
+static JSValue compiler_venu(struct PageJs *p, JSContext *c, struct ReponseJs *r, const char *adresse, int genre, unsigned long *lus)
+{
+    JSSource s;
+    JSValue v;
+    int essai;
+    const unsigned long n = r->morceaux ? bouts_longueur(r->morceaux, r->gzip) : r->n;
+    *lus = n;
+    if (r->texte) return compiler(c, r->texte, r->n, adresse, genre);
+    for (essai = 0; essai < 2; essai++) {
+        if (essai || (p->h.libre && p->h.libre(p->h.ctx) < 3 * n + n / 4 && alourdi(p))) place_faire(p);
+        memset(&s, 0, sizeof(s));
+        s.open = lecture_commencer, s.read = lecture_suite, s.close = free, s.opaque = r;
+        s.length = (uint32_t)n;
+        s.behind = GZIP_FENETRE, s.window = FENETRE_SCRIPT;
+        v = JS_EvalSource(c, &s, adresse, genre | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (!JS_IsException(v)) return v;
+        if (s.error == JS_SOURCE_NOT_UTF8) {             /* rare : il s'ouvre en entier, pour que compiler le convertisse */
+            unsigned long m;
+            char *t = texte_entier(p->rt, r, &m);
+            JS_FreeValue(c, JS_GetException(c));
+            v = t ? compiler(c, t, m, adresse, genre) : JS_NULL;
+            js_free_rt(p->rt, t);
+            return v;
+        }
+        if (!faute_de_place(c, s.error)) return v;
+    }
+    return JS_NULL;
+}
+
+static void modules_prevoir(JSContext *c, JSModuleDef *m, const char *base);
 static JSValue f_evaluer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     size_t l, k;
@@ -806,17 +1243,23 @@ static JSValue f_evaluer(JSContext *c, JSValueConst t, int n, JSValueConst *v)
         }
     }
     if (JS_IsUndefined(r)) {
-        unsigned long lus = neuf.texte ? neuf.n : l;
-        r = compiler(c, neuf.texte ? neuf.texte : s, lus, u, module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
-        if (neuf.texte && p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
-        if (!module && dehors && lus > 2000 && p->h.compile && !JS_IsException(r) && (o = JS_WriteObject(c, &k, r, JS_WRITE_OBJ_BYTECODE)) != 0) {
+        const int genre = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+        unsigned long lus = l;
+        r = neuf.texte || neuf.morceaux ? compiler_venu(p, c, &neuf, u, genre, &lus) : compiler(c, s, l, u, genre);
+        if ((neuf.texte || neuf.morceaux) && p->h.rendre) p->h.rendre(p->h.ctx, &neuf);
+        if (JS_IsNull(r)) {                              /* comme s'il n'était pas venu : la page continue sans lui */
+            JS_FreeCString(c, s);
+            JS_FreeCString(c, u);
+            return JS_FALSE;
+        }
+        if (!module && dehors && lus > 2000 && p->h.compile && !JS_IsException(r) && (!p->h.libre || p->h.libre(p->h.ctx) > PLACE_COMPILE + 4 * lus) && (o = JS_WriteObject(c, &k, r, JS_WRITE_OBJ_BYTECODE)) != 0) {
             p->h.compile(p->h.ctx, u, o, (unsigned long)k);
             js_free(c, o);
         }
     }
     p->compile += p->h.heure(p->h.ctx) - avant;
     if (!JS_IsException(r)) {
-        if (module) module_ici(c, (JSModuleDef *)JS_VALUE_GET_PTR(r), u);
+        if (module) module_ici(c, (JSModuleDef *)JS_VALUE_GET_PTR(r), u), modules_prevoir(c, (JSModuleDef *)JS_VALUE_GET_PTR(r), u);
         r = JS_EvalFunction(c, r);
     }
     JS_FreeCString(c, s);
@@ -832,7 +1275,7 @@ static JSValue appeler(struct PageJs *p, const char *nom, int n, JSValue *a);
 static void ranger(struct PageJs *p, int fini)
 {
     unsigned long n = (unsigned long)JS_MallocSize(p->rt);
-    if ((n < RANGER && (!p->h.memoire || n < p->h.memoire / 3)) || (!fini && n < p->range)) return;
+    if ((n < RANGER && (!p->h.memoire || n < p->h.memoire / 3)) || (!fini && (n < p->range || (p->h.memoire && n < p->h.memoire / 4)))) return;   /* au large : à la fin seulement */
     if (fini) JS_FreeValue(p->c, appeler(p, "__alleger", 0, 0));
     JS_RunGC(p->rt);
     JS_Trim(p->rt);
@@ -874,24 +1317,54 @@ static char *module_nom(JSContext *c, const char *base, const char *nom, void *v
     return r;                                            /* sans adresse : l'exception est posée */
 }
 
+/* Les modules que celui-ci importe : demandés ensemble, avant d'être lus un par un. */
+static void modules_prevoir(JSContext *c, JSModuleDef *m, const char *base)
+{
+    struct PageJs *p = page_de(c);
+    JSAtom a;
+    char *l = 0;
+    size_t n = 0;
+    int i;
+    if (!p->h.prevoir || JS_GetModuleRequest(c, m, 1) == JS_ATOM_NULL) return;   /* seul : il est lu tout de suite */
+    for (i = 0; (a = JS_GetModuleRequest(c, m, i)) != JS_ATOM_NULL; i++) {
+        const char *s = JS_AtomToCString(c, a);
+        char *u = s ? module_nom(c, base, s, 0) : 0, *q;
+        const size_t k = u ? strlen(u) : 0;
+        if (u && !JS_HasModule(c, u) && (q = (char *)realloc(l, n + k + 2)) != 0) {
+            l = q;
+            memcpy(l + n, u, k);
+            l[n + k] = '\n';
+            l[n += k + 1] = 0;
+        }
+        if (u) js_free(c, u);
+        else JS_FreeValue(c, JS_GetException(c));        /* sans adresse : l'erreur viendra quand il sera lu */
+        JS_FreeCString(c, s);
+    }
+    if (l) p->h.prevoir(p->h.ctx, l);
+    free(l);
+}
+
 static JSModuleDef *module_lire(JSContext *c, const char *nom, void *v)
 {
     struct PageJs *p = page_de(c);
     struct ReponseJs r;
+    unsigned long lus;
     JSValue f;
     JSModuleDef *m;
     (void)v;
     memset(&r, 0, sizeof(r));
-    if (!p->h.lire || !lire_module(p, nom, &r) || r.etat >= 400 || !r.texte) {
-        if (r.texte && p->h.rendre) p->h.rendre(p->h.ctx, &r);
+    if (!p->h.lire || !lire_module(p, nom, &r) || r.etat >= 400 || (!r.texte && !r.morceaux)) {
+        if ((r.texte || r.morceaux) && p->h.rendre) p->h.rendre(p->h.ctx, &r);
         JS_ThrowTypeError(c, "Failed to fetch dynamically imported module: %s", nom);
         return 0;
     }
-    f = compiler(c, r.texte, r.n, nom, JS_EVAL_TYPE_MODULE);
+    f = compiler_venu(p, c, &r, nom, JS_EVAL_TYPE_MODULE, &lus);
+    if (JS_IsNull(f)) f = JS_ThrowTypeError(c, "Failed to fetch dynamically imported module: %s", nom);   /* il n'y a pas la place */
     if (p->h.rendre) p->h.rendre(p->h.ctx, &r);
     if (JS_IsException(f)) return 0;
     m = (JSModuleDef *)JS_VALUE_GET_PTR(f);
     module_ici(c, m, nom);
+    modules_prevoir(c, m, nom);
     JS_FreeValue(c, f);
     return m;
 }
@@ -1007,12 +1480,14 @@ static JSValue f_nombres(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 {
     size_t l;
     int large;
-    const char *s = n < 2 ? 0 : (const char *)JS_FlatText(v[0], &l, &large), *q;
-    uint32_t i, k = 0;
-    JSValue a;
+    const char *s, *q;
+    uint32_t i = n < 2 ? 0 : (uint32_t)JS_VALUE_GET_INT(v[1]), k = 0;
+    JSValue a, m = JS_UNDEFINED;
     (void)t;
+    if (n > 1 && JS_IsObject(v[0])) m = JS_GetPropertyUint32(c, v[0], i >> DANS), i &= (1U << DANS) - 1;   /* lignes_mesure */
+    s = n < 2 ? 0 : (const char *)JS_FlatText(JS_IsUndefined(m) ? v[0] : m, &l, &large);
+    JS_FreeValue(c, m);                                  /* v[0] le tient */
     if (!s || large) return JS_ThrowTypeError(c, "__nombres");
-    i = (uint32_t)JS_VALUE_GET_INT(v[1]);
     a = JS_NewArray(c);
     while (i < l && s[i] != ' ' && s[i] != '\n') i++;
     while (i < l && s[i] == ' ' && !JS_IsException(a)) {
@@ -1147,8 +1622,11 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     JS_SetContextOpaque(c, p);
     g = JS_GetGlobalObject(c);
     poser_f(c, g, "__journal", f_journal, 1);
-    poser_f(c, g, "__lire", f_lire, 5);
+    poser_f(c, g, "__lire", f_lire, 6);
+    if (h->lire && h->partir) poser_f(c, g, "__partir", f_partir, 6);
     poser_f(c, g, "__coder", f_coder, 2);
+    poser_f(c, g, "__lu", f_lu, 1);
+    if (h->jetons) poser_f(c, g, "__jeton", f_jeton, 1);
     poser_f(c, g, "__octets", f_octets, 1);
     poser_f(c, g, "__texte", f_texte, 1);
     poser_f(c, g, "__evaluer", f_evaluer, 4);
@@ -1164,10 +1642,12 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     JS_SetPropertyStr(c, g, "atob", JS_NewCFunctionMagic(c, f_base64, "atob", 1, JS_CFUNC_generic_magic, 1));
     poser_f(c, g, "__natifs", f_natifs, 2);
     if (h->prevoir) poser_f(c, g, "__prevoir", f_prevoir, 1);
+    if (h->prevoir && cadre) poser_f(c, g, "__annoncer", f_annoncer, 2);
     if (h->mesurer || h->mesure_debut) poser_f(c, g, "__mesurer", f_mesurer, 10);
     if (h->vise) poser_f(c, g, "__vises", f_vises, 2);
     if (h->porte) poser_f(c, g, "__portent", f_portent, 3);
     if (h->nomme) poser_f(c, g, "__nomme", f_nomme, 2);
+    if (h->image) poser_f(c, g, "__image", f_image, 2);
     if (!cadre) poser_f(c, g, "__cadre", f_cadre, 5);
     o = JS_NewObject(c);
     JS_SetPropertyStr(c, o, "url", JS_NewString(c, adresse));
@@ -1183,7 +1663,9 @@ static int installer(struct PageJs *p, JSContext *c, const char *adresse, int la
     JS_SetPropertyStr(c, o, "cadre", JS_NewInt32(c, cadre));
     JS_SetPropertyStr(c, g, "__options", o);
     JS_FreeValue(c, g);
+    JS_SetOwnScripts(p->rt, 1);
     r = JS_ReadObject(c, dom_js, sizeof(dom_js), JS_READ_OBJ_BYTECODE);
+    JS_SetOwnScripts(p->rt, 0);
     if (!JS_IsException(r)) r = JS_EvalFunction(c, r);
     if (JS_IsException(r)) return 0;
     JS_FreeValue(c, r);
@@ -1215,10 +1697,26 @@ static JSValue f_cadre(JSContext *c, JSValueConst t, int n, JSValueConst *v)
 /* La mémoire de QuickJS : celle de tas.h sur l'Amiga, dont malloc est lent et ne rend rien avant la fin du programme ; malloc ailleurs. */
 #ifdef HOTE_TAS
 #include "tas.h"
+/* Un petit bloc refusé : la mémoire est vraiment pleine, et ce qu'un script faisait reste à moitié fait. Un grand, le HTML de la page en un seul texte par exemple :
+   lui seul s'en passera. */
+static int plein;
+static void manquer(size_t n)
+{
+    refuses++;
+    if (n < 65536) plein = 1;
+}
+int js_plein(void)
+{
+    const int r = plein;
+    plein = 0;
+    return r;
+}
+
 static void *t_malloc(JSMallocState *s, size_t n)
 {
     void *p = n && s->malloc_size + n <= s->malloc_limit - 1 ? tas_prendre((struct Tas *)s->opaque, n) : 0;
     if (p) s->malloc_count++, s->malloc_size += tas_taille(p) + 8;
+    else manquer(n);
     return p;
 }
 static void t_free(JSMallocState *s, void *p)
@@ -1231,13 +1729,18 @@ static void t_free(JSMallocState *s, void *p)
 static void *t_realloc(JSMallocState *s, void *p, size_t n)
 {
     size_t avant;
+    void *q;
     if (!p) return t_malloc(s, n);
     if (!n) {
         t_free(s, p);
         return 0;
     }
     avant = tas_taille(p);
-    if (s->malloc_size + n - avant > s->malloc_limit - 1 || !(p = tas_changer((struct Tas *)s->opaque, p, n))) return 0;
+    if (s->malloc_size + n - avant > s->malloc_limit - 1 || !(q = tas_changer((struct Tas *)s->opaque, p, n))) {
+        manquer(n);
+        return 0;
+    }
+    p = q;
     s->malloc_size += tas_taille(p) - avant;
     return p;
 }
@@ -1252,7 +1755,9 @@ struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse)
 {
     struct PageJs *p = (struct PageJs *)calloc(1, sizeof(*p));
     if (!p) return 0;
+    refuses = 0;
     p->h = *h;
+    p->adresse = adresse;
     p->total = h->total;
     p->debut = p->tout = h->heure(h->ctx);
     if (!(p->rt = nouveau_runtime(p))) {
@@ -1260,6 +1765,8 @@ struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse)
         return 0;
     }
     if (h->memoire) JS_SetMemoryLimit(p->rt, h->memoire);
+    if (h->echange_ecrire) JS_SetCodeFile(p->rt, echange_ecrire, echange_lire, p);
+    if (h->reste) JS_SetRoom(p->rt, h->reste, h->ctx);
     JS_SetMaxStackSize(p->rt, h->pile);
     JS_SetStripInfo(p->rt, JS_SHORT_SOURCE | (h->bavard > 1 ? 0 : JS_STRIP_LINES));
     JS_SetInterruptHandler(p->rt, interrompre, p);
@@ -1271,7 +1778,7 @@ struct PageJs *js_ouvrir(const struct HoteJs *h, const char *adresse)
         return 0;
     }
     {
-        static const char *const noms[NOEUD] = {"_c", "_n", "_p", "_nom", "_a", "id", "class", "_b", "_d", "_u", "_t", "_v", "_content", "_hote"};
+        static const char *const noms[NOEUD] = {CHAMP("c"), CHAMP("n"), CHAMP("p"), CHAMP("nom"), CHAMP("a"), "id", "class", CHAMP("b"), CHAMP("d"), CHAMP("u"), CHAMP("t"), CHAMP("v"), CHAMP("content"), CHAMP("hote")};
         int k;
         for (k = 0; k < NOEUD; k++) p->noeud[k] = JS_NewAtom(p->c, noms[k]);
     }
@@ -1297,7 +1804,9 @@ static JSValue appeler(struct PageJs *p, const char *nom, int n, JSValue *a)
 
 int js_charger(struct PageJs *p, const char *html, unsigned long n)
 {
-    JSValue a = JS_NewStringLen(p->c, html, n), r;
+    JSValue a, r;
+    page_prevoir(p, p->adresse, html, n);
+    a = JS_NewStringLen(p->c, html, n);
     if (p->h.lu) p->h.lu(p->h.ctx);
     p->debut = p->tout = p->h.heure(p->h.ctx);
     r = appeler(p, "__charger", 1, &a);                  /* une exception d'ici, c'est la mémoire : la page garde ce qui est fait, si le filet l'accepte */
@@ -1315,7 +1824,7 @@ int js_evenement(struct PageJs *p, const char *genre, int numero, const char *va
 {
     JSValue a[3], r;
     int v;
-    p->arrete = 0;
+    p->arrete = 0, refuses = 0;
     p->debut = p->tout = p->h.heure(p->h.ctx);
     a[0] = JS_NewString(p->c, genre);
     a[1] = JS_NewInt32(p->c, numero);
@@ -1333,7 +1842,7 @@ int js_html_morceaux(struct PageJs *p, int (*recevoir)(void *ctx, const char *t,
     JSContext *c = p->c;
     JSValue r, v[6];
     int k, a = p->arrete, bon = 0;
-    p->arrete = 0;                                       /* un script arrêté laisse une page : la rendre quand même, à temps neuf */
+    p->arrete = 0, refuses = 0;                                       /* un script arrêté laisse une page : la rendre quand même, à temps neuf */
     p->debut = p->tout = p->h.heure(p->h.ctx);
     if (p->h.memoire) {                                  /* des scripts au bord de leur limite : de quoi écrire quand même la page */
         ranger(p, 1);
@@ -1356,7 +1865,7 @@ int js_html_morceaux(struct PageJs *p, int (*recevoir)(void *ctx, const char *t,
         ecrire_js(&e, v[0], 0);
         ecrire_noeuds(&e, v[1], 0, 0);
         bon = !e.manque && (!e.n || recevoir(ctx, e.t, (unsigned long)e.n));
-        if (e.manque) JS_FreeValue(c, JS_GetException(c));
+        if (e.manque) dire_exception(p, "écrire la page : ");
         js_free(c, e.t);
         for (k = 0; k < A_NB; k++) JS_FreeAtom(c, e.a[k]);
         for (k = 0; k < 6; k++) JS_FreeValue(c, v[k]);
@@ -1394,7 +1903,7 @@ static char *texte_de(struct PageJs *p, const char *nom)
     int a = p->arrete;
     JSValue r;
     char *t = 0;
-    p->arrete = 0;
+    p->arrete = 0, refuses = 0;
     p->debut = p->tout = p->h.heure(p->h.ctx);
     r = appeler(p, nom, 0, 0);
     if (JS_IsString(r) && (t = (char *)malloc(JS_StringToUTF8(r, 0) + 1)) != 0) t[JS_StringToUTF8(r, t)] = 0;
@@ -1427,6 +1936,18 @@ int js_fuseau(long long s)                               /* l'été va du dernie
     return fuseau + (s >= mars * 86400LL + 3600 && s < octobre * 86400LL + 3600 ? 60 : 0);
 }
 
+void js_oublier_scripts(struct PageJs *p)
+{
+    const int a = p->arrete;
+    p->arrete = 0, refuses = 0;
+    p->debut = p->tout = p->h.heure(p->h.ctx);
+    JS_FreeValue(p->c, appeler(p, "__alleger", 0, 0));
+    JS_ForgetScripts(p->rt);
+    JS_Trim(p->rt);
+    p->arrete = a;
+}
+
+void js_presser(struct PageJs *p) { if (p) p->presse = 1; }
 unsigned long js_memoire(const struct PageJs *p)
 {
     return (unsigned long)JS_MallocSize(p->rt);
@@ -1441,6 +1962,7 @@ void js_fermer(struct PageJs *p)
         if (p->h.rendre) p->h.rendre(p->h.ctx, &q->r);
         free(q);
     }
+    if (p->c) tenues_finir(p, 0);
     while (p->nb_cadres) JS_FreeContext(p->cadres[--p->nb_cadres]);
     if (p->c) {
         int k;

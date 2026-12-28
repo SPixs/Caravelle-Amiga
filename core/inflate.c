@@ -299,12 +299,138 @@ arret:
 #undef RANGER
 #undef CHARGER
 
-int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned char *fin, InflateSuite suite,
-                 void *ctx_entree, unsigned char *fenetre, unsigned long taille, InflateSortie sortie,
-                 void *ctx_sortie)
+/* --- vers la mémoire : la sortie est sa propre fenêtre --- */
+
+/* Quatre octets, le premier en bas ; à n'importe quelle adresse. */
+static inline unsigned quatre(const unsigned char *p)
 {
-    unsigned char entete[2];
-    int r, dernier;
+#ifdef __mc68020__
+    unsigned v = *(const unsigned __attribute__((may_alias)) *)p;
+    __asm__("ror%.w #8,%0\n swap %0\n ror%.w #8,%0" : "+d"(v) : : "cc");
+    return v;
+#else
+    return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
+#endif
+}
+#ifdef __mc68020__
+typedef unsigned __attribute__((may_alias)) Long;
+#define COPIER4(a, b) (*(Long *)(a) = *(const Long *)(b))
+#else
+#define COPIER4(a, b) do { unsigned char q_[4]; q_[0] = (b)[0], q_[1] = (b)[1], q_[2] = (b)[2], q_[3] = (b)[3]; (a)[0] = q_[0], (a)[1] = q_[1], (a)[2] = q_[2], (a)[3] = q_[3]; } while (0)
+#endif
+
+/* 25 bits d'avance au moins. Ceux du dernier octet entamé y sont aussi, au-dessus de nb : les remettre plus tard ne les change pas. */
+#define AVANCER()                                                   \
+    do {                                                            \
+        if (fin - p >= 4) {                                         \
+            const int k_ = (32 - nb) >> 3;                          \
+            bits |= quatre(p) << nb;                                \
+            p += k_;                                                \
+            nb += 8 * k_;                                           \
+        } else {                                                    \
+            RENDRE();                                               \
+            remplir(z);                                             \
+            PRENDRE();                                              \
+        }                                                           \
+    } while (0)
+#define RENDRE() (z->bits = bits & (nb < 32 ? (1U << nb) - 1 : ~0U), z->nb_bits = nb, z->p = p)
+#define PRENDRE() (bits = (unsigned)z->bits, nb = z->nb_bits, p = z->p, fin = z->fin)
+/* arret : au plus tard où commencer un symbole, il en sort 258 octets au plus ; NULL : tout doit tenir jusqu'à limite */
+static inline __attribute__((always_inline)) int symboles_vers(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite, const unsigned char *arret)
+{
+    const unsigned short *rapide_lit = z->lit.rapide, *rapide_dist = z->dist.rapide;
+    const unsigned char *p, *fin;
+    unsigned char *o = *place;
+    unsigned bits, e;
+    int nb, s, x;
+    PRENDRE();
+    for (;;) {
+        unsigned long n, distance;
+        const unsigned char *b;
+        if (arret && o > arret) {
+            RENDRE();
+            *place = o;
+            return INFLATE_SUITE;
+        }
+        if (nb < 20) AVANCER();
+        e = rapide_lit[bits & 511];
+        if (e) {
+            bits >>= e & 15, nb -= (int)(e & 15);
+            s = (int)(e >> 4);
+        } else {
+            RENDRE();
+            s = lent(z, &z->lit);
+            PRENDRE();
+        }
+        if (s < 256) {
+            if (s < 0 || (!arret && o >= limite)) break;
+            *o++ = (unsigned char)s;
+            continue;
+        }
+        if (s == 256) {
+            RENDRE();
+            *place = o;
+            return depasse(z) ? INFLATE_ABIME : INFLATE_OK;
+        }
+        s -= 257;
+        if (s >= 29) break;
+        n = base_longueur[s];
+        if ((x = extra_longueur[s]) != 0) {
+            n += bits & ((1U << x) - 1);
+            bits >>= x, nb -= x;
+        }
+        if (nb < 15) AVANCER();
+        e = rapide_dist[bits & 511];
+        if (e) {
+            bits >>= e & 15, nb -= (int)(e & 15);
+            s = (int)(e >> 4);
+        } else {
+            RENDRE();
+            s = lent(z, &z->dist);
+            PRENDRE();
+        }
+        if (s < 0 || s >= 30) break;
+        distance = base_distance[s];
+        if ((x = extra_distance[s]) != 0) {
+            if (nb < x) AVANCER();
+            distance += bits & ((1U << x) - 1);
+            bits >>= x, nb -= x;
+        }
+        if (distance > (unsigned long)(o - debut) || (!arret && n > (unsigned long)(limite - o))) break;
+        b = o - distance;
+        if (distance >= 4) for (; n >= 4; n -= 4, o += 4, b += 4) COPIER4(o, b);
+        while (n--) *o++ = *b++;
+    }
+    return INFLATE_ABIME;
+}
+#undef AVANCER
+#undef RENDRE
+#undef PRENDRE
+static int symboles_memoire(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite)
+{
+    return symboles_vers(z, place, debut, limite, 0);
+}
+static int symboles_suite(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite)
+{
+    return symboles_vers(z, place, debut, limite, limite - 258);
+}
+
+static int stocke_memoire(struct Inflate *z, unsigned char **place, unsigned char *limite)
+{
+    unsigned char *o = *place;
+    unsigned n, complement;
+    lire(z, z->nb_bits & 7);
+    n = lire(z, 16), complement = lire(z, 16);
+    if (depasse(z) || (n ^ 0xFFFF) != complement || n > (unsigned long)(limite - o)) return INFLATE_ABIME;
+    for (; n && z->nb_bits >= 8; n--) *o++ = (unsigned char)lire(z, 8);
+    if (depasse(z) || n > (unsigned long)(z->fin - z->p)) return INFLATE_ABIME;
+    for (; n; n--) *o++ = *z->p++;
+    *place = o;
+    return INFLATE_OK;
+}
+
+static void entamer(struct Inflate *z, const unsigned char *debut, const unsigned char *fin, InflateSuite suite, void *ctx_entree)
+{
     z->p = debut;
     z->fin = fin;
     z->suite = suite;
@@ -312,15 +438,109 @@ int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned c
     z->bits = 0;
     z->nb_bits = 0;
     z->exces = 0;
-    z->sortie = sortie;
-    z->ctx_sortie = ctx_sortie;
-    entete[0] = (unsigned char)lire(z, 8);
-    entete[1] = (unsigned char)lire(z, 8);
-    unsigned long f = inflate_fenetre(entete);
-    if (depasse(z) || !f || f > taille) return INFLATE_ABIME;
-    z->fenetre = fenetre;
-    z->masque = f - 1;
     z->pos = z->deja = 0;
+    z->etape = z->dernier = 0;
+}
+
+/* L'en-tête d'un gzip ; 0 si ce n'en est pas un. */
+static int gzip_entete(struct Inflate *z)
+{
+    unsigned drapeaux, k, n;
+    if (lire(z, 8) != 0x1F || lire(z, 8) != 0x8B || lire(z, 8) != 8) return 0;
+    drapeaux = lire(z, 8);
+    if (drapeaux & 0xE0) return 0;
+    for (k = 0; k < 6; k++) lire(z, 8);                  /* la date, le système */
+    if (drapeaux & 4) for (n = lire(z, 16); n && !depasse(z); n--) lire(z, 8);
+    for (k = 0; k < 2; k++) if (drapeaux & (k ? 16U : 8U)) while (lire(z, 8) && !depasse(z)) {}   /* un nom, un commentaire */
+    if (drapeaux & 2) lire(z, 16);
+    return !depasse(z);
+}
+
+unsigned long gzip_longueur(const unsigned char *o, unsigned long n)
+{
+    if (n < 18 || o[0] != 0x1F || o[1] != 0x8B || o[2] != 8) return 0;
+    return (unsigned long)o[n - 4] | (unsigned long)o[n - 3] << 8 | (unsigned long)o[n - 2] << 16 | (unsigned long)o[n - 1] << 24;
+}
+
+int gzip_ouvrir(struct Inflate *z, const unsigned char *o, unsigned long n, unsigned char *sortie, unsigned long taille, unsigned long *ecrits)
+{
+    unsigned char *place = sortie;
+    int r, dernier;
+    entamer(z, o, o + n, 0, 0);
+    if (!gzip_entete(z)) return INFLATE_ABIME;
+    do {
+        int type;
+        dernier = (int)lire(z, 1), type = (int)lire(z, 2);
+        if (depasse(z)) return INFLATE_ABIME;
+        r = INFLATE_OK;
+        if (type == 0) r = stocke_memoire(z, &place, sortie + taille);
+        else if (type == 1) fixe(z);
+        else if (type == 2) r = dynamique(z);
+        else r = INFLATE_ABIME;
+        if (type && r == INFLATE_OK) r = symboles_memoire(z, &place, sortie, sortie + taille);
+        if (r != INFLATE_OK) return r;
+    } while (!dernier);
+    *ecrits = (unsigned long)(place - sortie);
+    return INFLATE_OK;
+}
+
+/* --- à la demande --- */
+
+enum { ENTRE_BLOCS, BLOC_STOCKE, BLOC_COMPRIME, FINI, ILLISIBLE };
+void gzip_commencer(struct Inflate *z, InflateSuite suite, void *ctx_entree)
+{
+    entamer(z, 0, 0, suite, ctx_entree);
+    if (!gzip_entete(z)) z->etape = ILLISIBLE;
+}
+
+int gzip_suite(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite)
+{
+    int r = INFLATE_OK;
+    while (z->etape < FINI && r == INFLATE_OK) {
+        if (z->etape == ENTRE_BLOCS) {
+            int type;
+            if (z->dernier) {
+                z->etape = FINI;
+                break;
+            }
+            z->dernier = (int)lire(z, 1), type = (int)lire(z, 2);
+            if (type == 0) {
+                unsigned complement;
+                lire(z, z->nb_bits & 7);
+                z->reste = lire(z, 16), complement = lire(z, 16);
+                r = (z->reste ^ 0xFFFF) == complement ? INFLATE_OK : INFLATE_ABIME;
+                z->etape = BLOC_STOCKE;
+            } else {
+                if (type == 1) fixe(z);
+                else r = type == 2 ? dynamique(z) : INFLATE_ABIME;
+                z->etape = BLOC_COMPRIME;
+            }
+            if (depasse(z)) r = INFLATE_ABIME;
+        } else if (z->etape == BLOC_COMPRIME) {
+            r = symboles_suite(z, place, debut, limite);
+            if (depasse(z)) r = INFLATE_ABIME;           /* la fin manque : des zéros à sa place, sans fin */
+            else if (r == INFLATE_OK) z->etape = ENTRE_BLOCS;
+        } else {
+            unsigned char *o = *place;
+            for (; z->reste && o < limite && z->nb_bits >= 8; z->reste--) *o++ = (unsigned char)lire(z, 8);   /* les octets lus d'avance */
+            if (depasse(z)) r = INFLATE_ABIME;
+            while (z->reste && o < limite && r == INFLATE_OK) {
+                if (z->p == z->fin && !suivant(z)) r = INFLATE_ABIME;
+                else *o++ = *z->p++, z->reste--;
+            }
+            *place = o;
+            if (!z->reste) z->etape = ENTRE_BLOCS;
+            else if (r == INFLATE_OK) r = INFLATE_SUITE;
+        }
+    }
+    if (r < 0 && r != INFLATE_SUITE) z->etape = ILLISIBLE;
+    return z->etape == ILLISIBLE ? INFLATE_ABIME : r;
+}
+
+/* Les blocs d'un flux, par la fenêtre circulaire. */
+static int blocs(struct Inflate *z)
+{
+    int r, dernier;
     do {
         dernier = (int)lire(z, 1);
         int type = (int)lire(z, 2);
@@ -338,6 +558,45 @@ int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned c
         }
         if (r != INFLATE_OK) return r;
     } while (!dernier);
+    return INFLATE_OK;
+}
+
+int inflate_gzip(struct Inflate *z, InflateSuite suite, void *ctx_entree, unsigned char *fenetre, InflateSortie sortie, void *ctx_sortie)
+{
+    unsigned long n;
+    int r;
+    entamer(z, 0, 0, suite, ctx_entree);
+    z->sortie = sortie;
+    z->ctx_sortie = ctx_sortie;
+    z->fenetre = fenetre;
+    z->masque = GZIP_FENETRE - 1;
+    if (!gzip_entete(z)) return INFLATE_ABIME;
+    if ((r = blocs(z)) != INFLATE_OK) return r;
+    n = z->deja + z->pos;
+    if (z->pos && z->sortie(z->ctx_sortie, z->fenetre, z->pos)) return INFLATE_ARRETE;
+    z->pos = 0;
+    lire(z, z->nb_bits & 7);
+    lire(z, 16), lire(z, 16);                            /* le CRC-32 */
+    if (lire(z, 16) != (n & 0xFFFF) || lire(z, 16) != (n >> 16 & 0xFFFF) || depasse(z)) return INFLATE_ABIME;
+    return INFLATE_OK;
+}
+
+int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned char *fin, InflateSuite suite,
+                 void *ctx_entree, unsigned char *fenetre, unsigned long taille, InflateSortie sortie,
+                 void *ctx_sortie)
+{
+    unsigned char entete[2];
+    int r;
+    entamer(z, debut, fin, suite, ctx_entree);
+    z->sortie = sortie;
+    z->ctx_sortie = ctx_sortie;
+    entete[0] = (unsigned char)lire(z, 8);
+    entete[1] = (unsigned char)lire(z, 8);
+    unsigned long f = inflate_fenetre(entete);
+    if (depasse(z) || !f || f > taille) return INFLATE_ABIME;
+    z->fenetre = fenetre;
+    z->masque = f - 1;
+    if ((r = blocs(z)) != INFLATE_OK) return r;
     if (z->pos && z->sortie(z->ctx_sortie, z->fenetre, z->pos)) return INFLATE_ARRETE;
     return INFLATE_OK;
 }

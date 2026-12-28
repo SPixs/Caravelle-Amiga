@@ -1,4 +1,4 @@
-/* inflate.h : le décompresseur zlib de Caravelle, pour les PNG (étape « Images », sonde S22).
+/* inflate.h : le décompresseur zlib de Caravelle, pour les PNG (étape « Images », sonde S22) et pour ce que les serveurs envoient compressé (gzip, S194).
  *
  * Blocs stockés, Huffman fixe et dynamique (RFC 1950 et 1951). Les codes de 9 bits au plus sont lus d'un coup dans
  * une table ; les plus longs, rares, bit par bit. Les octets sortent par la fenêtre circulaire de la taille que
@@ -10,7 +10,8 @@
 enum {
     INFLATE_OK = 0,
     INFLATE_ABIME = -1,          /* flux incohérent ou tronqué */
-    INFLATE_ARRETE = -4          /* le receveur a demandé l'arrêt */
+    INFLATE_ARRETE = -4,         /* le receveur a demandé l'arrêt */
+    INFLATE_SUITE = -5           /* gzip_suite : il n'y a plus de place, et il y a encore des octets */
 };
 
 /* Le morceau d'entrée suivant ; rend 0 quand il n'y en a plus. */
@@ -36,6 +37,8 @@ struct Inflate {
     unsigned char *fenetre;
     unsigned long masque, pos;
     unsigned long deja;          /* les octets déjà passés au receveur (fenêtres pleines) */
+    int etape, dernier;          /* gzip_suite : où elle s'est arrêtée ; le bloc courant est-il le dernier ; */
+    unsigned reste;              /* ce qui reste d'un bloc stocké */
     InflateSortie sortie;
     void *ctx_sortie;
     struct InflateHuffman lit, dist;
@@ -48,4 +51,17 @@ unsigned long inflate_fenetre(const unsigned char *entete);
 int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned char *fin, InflateSuite suite,
                  void *ctx_entree, unsigned char *fenetre, unsigned long taille, InflateSortie sortie,
                  void *ctx_sortie);
+
+/* gzip (RFC 1952), le premier membre seulement ; sa somme CRC-32 n'est pas vérifiée, sa longueur l'est.
+   Au fil de l'eau : fenetre fait GZIP_FENETRE octets ; z->fenetre et z->pos y disent ce qui est déjà prêt quand suite est appelée, avant d'attendre. */
+#define GZIP_FENETRE 32768UL
+int inflate_gzip(struct Inflate *z, InflateSuite suite, void *ctx_entree, unsigned char *fenetre, InflateSortie sortie, void *ctx_sortie);
+/* Un fichier entier en mémoire : la longueur qu'il annonce (0 : aucune, ou ce n'en est pas un), puis ses octets, d'un trait, dans sortie ; *ecrits : combien.
+   INFLATE_ABIME s'ils n'y tiennent pas. */
+unsigned long gzip_longueur(const unsigned char *o, unsigned long n);
+int gzip_ouvrir(struct Inflate *z, const unsigned char *o, unsigned long n, unsigned char *sortie, unsigned long taille, unsigned long *ecrits);
+/* À la demande : un texte qui n'a jamais à tenir entier. gzip_suite écrit la suite à partir de *place, qu'elle avance, sans dépasser limite, à 512 octets de là au moins ; ce qu'elle a
+   écrit avant est resté juste devant, depuis debut : GZIP_FENETRE octets, ou tout s'il y en a moins. INFLATE_OK : c'est fini ; INFLATE_SUITE : pas encore. */
+void gzip_commencer(struct Inflate *z, InflateSuite suite, void *ctx_entree);
+int gzip_suite(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite);
 #endif

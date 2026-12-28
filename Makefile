@@ -6,7 +6,7 @@ PROG := $(OUT)/Caravelle
 PYTHON ?= python3
 CC_HOTE ?= cc
 CC_AMIGA ?= m68k-amigaos-gcc
-.PHONY: aide test test-scripts test-doubles porter rendu scripts https test-https amiga paquet clean
+.PHONY: aide test test-scripts test-doubles test-tas test-fenetre porter rendu scripts https test-https amiga paquet clean
 aide:
 	@echo "make test     les essais du cœur, sur le PC"
 	@echo "make test-scripts  des pages à scripts, exécutées et comparées à ce que montre Chrome"
@@ -53,8 +53,8 @@ $(OUT)/hote/js/qjs-%.o: js/quickjs/%.c js/quickjs/quickjs.h
 	mkdir -p $(OUT)/hote/js
 	$(CC_HOTE) -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -w -D_GNU_SOURCE -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -c -o $@ $<
 scripts: $(OUT)/hote/scripts
-$(OUT)/hote/scripts: outils/scripts.c js/hote.c js/hote.h js/places.c js/places.h $(OUT)/js/dom.inc $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS)) $(COEUR) $(ENTETES)
-	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icore -Ijs -I$(OUT)/js -isystem js/quickjs -o $@ $(filter %.c %.o,$^) -lm -lpthread
+$(OUT)/hote/scripts: outils/scripts.c js/hote.c js/hote.h js/places.c js/places.h js/tas.c js/tas.h $(OUT)/js/dom.inc $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS)) $(COEUR) $(ENTETES)
+	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -DHOTE_TAS -Icore -Ijs -I$(OUT)/js -isystem js/quickjs -o $@ $(filter %.c %.o,$^) -lm -lpthread
 test-scripts: $(OUT)/hote/scripts $(OUT)/hote/rendu $(POLICES)/lisses/OFL.txt
 	"$(PYTHON)" tests/scripts.py
 # Les nombres à virgule de Caravelle.js (js/doubles.c) contre le processeur du PC
@@ -62,6 +62,16 @@ test-doubles:
 	mkdir -p $(OUT)/hote
 	$(CC_HOTE) -std=gnu99 -O2 -Wall -Wextra -o $(OUT)/hote/doubles tests/doubles.c -lm
 	$(OUT)/hote/doubles
+
+# La mémoire de Caravelle.js (js/tas.c) : des demandes au hasard, une mémoire qui refuse ou en miettes
+test-tas:
+	mkdir -p $(OUT)/hote
+	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(OUT)/hote/tas tests/tas.c
+	$(OUT)/hote/tas
+# L'analyseur de QuickJS lit un script par une petite fenêtre (JS_EvalSource) : le même code que d'un trait, sur des scripts tirés au hasard
+test-fenetre: $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS))
+	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -isystem js/quickjs -o $(OUT)/hote/fenetre tests/fenetre.c $^ -lm -lpthread
+	$(OUT)/hote/fenetre 2000
 
 # --- HTTPS : l'exemple et les essais de https/, avec un dossier de sources de BearSSL 0.6 ---
 $(BEARSSL)/build/libbearssl.a:
@@ -104,7 +114,7 @@ $(PROG): $(OBJETS)
 SCRIPTS := $(OUT)/Caravelle.js
 # La bibliothèque mathématique livrée avec le compilateur, avant celle du système (voir js/doubles.c)
 MATHS = $(dir $(shell command -v "$(CC_AMIGA)"))../m68k-amigaos/lib/libm020/libm.a
-OBJETS_JS := $(patsubst js/%.c,$(OUT)/js/%.o,$(wildcard js/*.c)) $(patsubst %,$(OUT)/js/qjs-%.o,$(QUICKJS))
+OBJETS_JS := $(patsubst js/%.c,$(OUT)/js/%.o,$(wildcard js/*.c)) $(OUT)/depot_lecture.o $(patsubst %,$(OUT)/js/qjs-%.o,$(QUICKJS))
 # Le cœur en archive : seuls les fichiers qui servent entrent (ni images, ni moteur en flux)
 $(OUT)/js/coeur.a: $(patsubst core/%.c,$(OUT)/core/%.o,$(COEUR))
 	mkdir -p $(OUT)/js
