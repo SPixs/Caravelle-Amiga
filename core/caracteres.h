@@ -32,4 +32,5 @@ int codage_nomme(const char *nom, int n);
 int latin1_ecrire(unsigned long point, char sortie[4]);
 /* Le point de code d'une entité nommée (« eacute » sans & ni ;), ou 0 si elle est inconnue. */
 unsigned long entite_nommee(const char *nom, int n);
+int entite_ancienne(const char *nom, int n);             /* une de celles que HTML lit aussi sans leur point-virgule */
 #endif

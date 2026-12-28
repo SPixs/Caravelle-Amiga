@@ -95,6 +95,7 @@ La visite guidée est dans [docs/CODE.md](docs/CODE.md), et [docs/PORTER.md](doc
 
 - Des scripts abîment encore quelques pages : `SetEnv CaravelleScripts 0` les éteint.
 - Les icônes prises dans un fichier SVG extérieur (`<use href="fichier.svg#nom">`) manquent : c'est le cas de certains forums.
+- Un dessin SVG dont les couleurs viennent d'une feuille de styles (`.rouge { fill: red }`) peut manquer ou rester noir.
 
 ## Participer
 

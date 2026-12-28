@@ -550,7 +550,7 @@ static void disposer_enfants(struct Disposition *d, struct Boite *b, int cl, int
         neg = k->bas_neg;
         premier = 0;
         if (b->base < 0 && k->base >= 0 && k->genre != G_TABLE) b->base = k->y + k->base;
-        if (k->base_fin >= 0) b->base_fin = k->y + k->base_fin;
+        if (k->base_fin >= 0 && k->genre != G_TABLE) b->base_fin = k->y + k->base_fin;   /* une boîte en ligne ne s'aligne pas sur un tableau : comme Chrome */
     }
     b->bas_pos = max2(b->m[2], 0);
     b->bas_neg = min2(b->m[2], 0);

@@ -797,6 +797,7 @@ void cascade_feuille(struct Cascade *c, const char *texte, unsigned long n, cons
     const int tient = !c->origine || (!c->passage && cascade_tient(texte, n));
     char *copie = 0;
     int m = 0;
+    if (n >= 3 && (unsigned char)texte[0] == 0xEF && (unsigned char)texte[1] == 0xBB && (unsigned char)texte[2] == 0xBF) texte += 3, n -= 3;   /* la marque des octets, que Sass écrit en tête : sa première règle y perdait son sélecteur (S197) */
     if (media) {
         while (media[m]) m++;
         if (m && c->origine) media = arbre_interner(c->arbre, media, m);   /* celui d'une page mesurée s'en va avec elle */
@@ -950,6 +951,10 @@ static int substituer(struct Cascade *c, const struct Vars *v, const char *t, in
                 return -1;
             }
             i = f + 1;
+            if (i < n && (ident(t[i]) || t[i] == '.' || t[i] == '#')) {   /* « var(--a)0 », sans espace dans les feuilles réduites : deux valeurs, jamais une (S197) */
+                if (k + 1 >= taille) return -1;
+                b[k++] = ' ';
+            }
             continue;
         }
         if (k + 1 >= taille) return -1;

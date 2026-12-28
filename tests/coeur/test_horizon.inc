@@ -7,7 +7,7 @@
 #define TOLERANCE 2
 #include "geometrie.h"
 #include "scripts.h"
-static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", "ecarts", "conteneurs", "droite", 0};
+static const char *const pages_horizon[] = {"blocs", "flottants", "lignes", "positions", "flex", "grille", "tables", "remplaces", "menus", "listes", "cascade", "ancien", "texte", "modernes", "ecarts", "conteneurs", "droite", "fixes", 0};
 
 static struct Moteur moteur_essai;
 static struct Page page_essai;
@@ -807,6 +807,34 @@ static void essais_scripts(void)
     t = "<!DOCTYPE html><p>ab c<p style=opacity:0>xyz<p style=display:none>xyz<p style=visibility:hidden>xyz<div style='height:0;overflow:hidden'>xyz</div><p style='position:absolute;left:-900px'>xyz";
     moteur_charger(t, (long)strlen(t), 9999);
     VERIFIER(moteur_lettres(&moteur_essai) == 3);
+    page_fermer(&page_essai);
+    /* S197 : les entités de HTML 4 et la ponctuation de HTML 5 ; sans point-virgule, seulement les anciennes */
+    VERIFIER(entite_nommee("equiv", 5) == 0x2261 && entite_nommee("Omega", 5) == 0x3A9 && entite_nommee("lpar", 4) == '(' && entite_nommee("infin", 5) == 0x221E && !entite_nommee("equi", 4));
+    VERIFIER(entite_ancienne("eacute", 6) && entite_ancienne("amp", 3) && !entite_ancienne("sub", 3) && !entite_ancienne("num", 3) && !entite_ancienne("hellip", 6));
+    /* S197 : la marque des octets, en tête d'une feuille : la première règle vaut comme les autres */
+    t = "<!DOCTYPE html><style>\xEF\xBB\xBF:root,[data-x=y]{--c:#123456}b{color:var(--c)}</style><b id=b>x</b>";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_essai.arbre.corps->premier->balise == B_B && moteur_essai.arbre.corps->premier->style->couleur == 0x123456);
+    page_fermer(&page_essai);
+    /* S197 : ce que dit un <noscript> n'a pas à rester une fois les scripts passés */
+    t = "<!DOCTYPE html><body><div>abc</div><noscript><p>il faut <b>JavaScript</b></noscript><p>de";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_lettres(&moteur_essai) == 5);
+    page_fermer(&page_essai);
+    /* dans l'en-tête, seules ses feuilles comptent : une image y ouvrirait la page */
+    t = "<!DOCTYPE html><head><noscript><img src=mesure.gif>texte<style>b{color:#123456}</style><iframe src=x></iframe></noscript><meta charset=utf-8></head><body><b id=b>x</b>";
+    moteur_charger(t, (long)strlen(t), 9999);
+    {
+        struct Place64 b = {0};
+        const struct Noeud *n = moteur_essai.arbre.corps ? moteur_essai.arbre.corps->premier : 0;
+        placer_essai(moteur_essai.d.racine, 0, 0, (unsigned)css_empreinte("b", 1), &b);
+        VERIFIER(n && n->balise == B_B && !n->suivant && n->style->couleur == 0x123456 && b.vu && b.y0 < 40 * PX);
+    }
+    page_fermer(&page_essai);
+    /* après </head>, c'est le corps */
+    t = "<!DOCTYPE html><head><title>t</title></head><noscript>abc</noscript><body>de";
+    moteur_charger(t, (long)strlen(t), 9999);
+    VERIFIER(moteur_essai.arbre.corps && moteur_essai.arbre.corps->premier->balise == B_NOSCRIPT && moteur_lettres(&moteur_essai) == 2);
     page_fermer(&page_essai);
 
     /* le repère de lecture, dans la page puis dans la même, allongée */

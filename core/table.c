@@ -122,6 +122,24 @@ static void partager(struct Colonne *c, int nc, int w)
     }
 }
 
+/* table-layout: fixed et une largeur dite : les <col> et la première rangée décident des colonnes, jamais ce qu'il y a dans les cases. */
+static int fixe(const struct Boite *b)
+{
+    return b->s->tableau_fixe && !LG_SPECIALE(b->s->l);
+}
+
+static struct Boite *premiere_rangee(const struct Boite *b)
+{
+    struct Boite *r = b->premiere;
+    while (r && r->genre != G_RANGEE) r = r->suivante;
+    return r;
+}
+
+static int case_dite(const struct Boite *k, int base)    /* la largeur que dit une case de la première rangée ; -1 : aucune */
+{
+    return LG_SPECIALE(k->s->l) || (k->s->l.pc && base < 0) ? -1 : lg(k->s->l, base) + (k->s->bord_compris ? 0 : cadre_l(k));
+}
+
 /* La plus petite et la plus grande largeur de chaque colonne ; en % ou en pixels dits. */
 static struct Colonne *mesurer(struct Disposition *d, struct Boite *b, int *nbc, int ex, int *pc_total)
 {
@@ -140,6 +158,17 @@ static struct Colonne *mesurer(struct Disposition *d, struct Boite *b, int *nbc,
         }
     }
     if (b->s->fusion) fusionner(b, nc);
+    *pc_total = 0;
+    if (fixe(b)) {
+        for (r = premiere_rangee(b), k = r ? cases(r) : 0; k; k = k->suivante) {
+            int v;
+            if (!b->s->fusion) bords(k, 0);
+            v = case_dite(k, -1);
+            for (i = k->colonne; v >= 0 && i < k->colonne + k->etendue && i < nc; i++) if (LG_SPECIALE(c[i].l)) c[i].mini = c[i].maxi = v / k->etendue;
+        }
+        for (i = 0; i < nc; i++) c[i].mini = c[i].maxi;
+        return c;
+    }
     for (tour = 1; tour <= 2; tour++)                    /* les cases d'une colonne, puis les autres */
         for (r = b->premiere; r; r = r->suivante) {
             if (r->genre != G_RANGEE) continue;
@@ -187,7 +216,6 @@ static struct Colonne *mesurer(struct Disposition *d, struct Boite *b, int *nbc,
                 }
             }
         }
-    *pc_total = 0;
     for (i = 0; i < nc; i++) {
         c[i].maxi = max2(c[i].maxi, c[i].mini);
         if (!LG_SPECIALE(c[i].l) && c[i].l.pc) {
@@ -234,6 +262,7 @@ void table_intrinseques(struct Disposition *d, struct Boite *b, int *mini, int *
     c = mesurer(d, b, &nc, ex, &pc);
     if (c) bornes(c, nc, pc, mini, maxi);
     else *mini = *maxi = 0;
+    if (fixe(b) && b->s->l.pc) *maxi = 0x7FFFFFF;        /* en pour-cent : toute la place qu'il y a, comme Chrome */
     plus = autour(b, nc, ex);
     *mini += plus;
     *maxi = min2(0x7FFFFFF, *maxi + plus);
@@ -265,7 +294,7 @@ static void legendes_bas(struct Boite *b)               /* caption-side: bottom 
 
 void disposer_table(struct Disposition *d, struct Boite *b, const struct Espace *e)
 {
-    int nc, nr = 0, ex, ey, pc, l, w, i, j, y, haut, dh, bord_g = 0, bord_h = 0, plus, legende = 0, mini, maxi;
+    int nc, nr = 0, ex, ey, pc, l, w, i, j, y, haut, dh, bord_g = 0, bord_h = 0, plus, legende = 0, mini, maxi, bas;
     struct Colonne *c;
     struct Boite *r, *k, **rangs;
     int *hr, *br;
@@ -321,12 +350,11 @@ void disposer_table(struct Disposition *d, struct Boite *b, const struct Espace 
         b->contenu_h = b->h - cadre_h(b);
         return;
     }
-    if (s->tableau_fixe && !LG_SPECIALE(s->l)) {         /* table-layout: fixed : la première rangée décide */
+    if (fixe(b)) {
         int pris = 0, libres = 0;
         for (i = 0; i < nc; i++) c[i].lf = b->u.t.nb > i && !LG_SPECIALE(b->u.t.col[i].l) ? lg(b->u.t.col[i].l, w) : -1;
-        for (r = b->premiere; r && r->genre != G_RANGEE; r = r->suivante) {}
-        for (k = r ? r->premiere : 0; k; k = k->suivante) {
-            int v = LG_SPECIALE(k->s->l) ? -1 : lg(k->s->l, w) + (k->s->bord_compris || k->s->l.pc ? 0 : cadre_l(k));
+        for (r = premiere_rangee(b), k = r ? cases(r) : 0; k; k = k->suivante) {
+            int v = case_dite(k, w);
             for (i = k->colonne; v >= 0 && i < k->colonne + k->etendue && i < nc; i++) if (c[i].lf < 0) c[i].lf = v / k->etendue;
         }
         for (i = 0; i < nc; i++) if (c[i].lf < 0) libres++;
@@ -411,6 +439,7 @@ void disposer_table(struct Disposition *d, struct Boite *b, const struct Espace 
         r->l = c[nc - 1].x + c[nc - 1].lf - c[0].x;
         r->h = hr[i];
         r->base = -1;
+        bas = 0;
         for (k = cases(r); k; k = k->suivante) {
             int n = min2(k->rangs, nr - i), m, h = (n - 1) * ey, hn = naturelle(k), va = k->s->valign, dy = 0;
             for (m = 0; m < n; m++) h += hr[i + m];
@@ -421,9 +450,10 @@ void disposer_table(struct Disposition *d, struct Boite *b, const struct Espace 
             else if (va == VA_BAS) dy = h - hn;
             else if (BASE(va) && k->base >= 0) dy = br[i] - k->base;
             k->dy_contenu = max2(dy, 0);
-            if (k->base >= 0 && r->base < 0) r->base = k->base + k->dy_contenu;
+            if (k->base >= 0 && r->base < 0 && BASE(va)) r->base = k->base + k->dy_contenu;
+            bas = max2(bas, hr[i] - k->b[2] - k->r[2]);
         }
-        if (b->base < 0) b->base = b->base_fin = y + (r->base >= 0 ? r->base : hr[i]);
+        if (b->base < 0) b->base = b->base_fin = y + (r->base >= 0 ? r->base : bas);   /* sans case à aligner : le bas du contenu, comme Chrome */
         y += hr[i] + ey;
     }
     b->h = y + (s->fusion ? 0 : b->b[2] + b->r[2]);

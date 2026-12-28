@@ -480,7 +480,7 @@ static void texte(struct Arbre *a, const unsigned char *o, int n)
     struct Noeud *t, *p;
     char *d;
     int i, k, rien = 1;
-    if (n <= 0 || a->plein) return;
+    if (n <= 0 || a->plein || a->muet) return;
     for (i = 0; i < n && rien; i++) rien = blanc(o[i]);
     if (!a->corps) {
         if (rien) return;
@@ -627,12 +627,15 @@ static void ouvrante(struct Arbre *a, const unsigned char *o, const char *nom, i
     if (a->plein) return;
     if (b == B_AUTRE && dans_un_cadre(a) && page_de_cadre(nom, n)) nom += 2, n -= 2;   /* <html> ou <body> de la page d'un cadre */
     if (b == B_HTML || b == B_BODY) {
+        a->muet = 0;
         squelette(a, b == B_BODY);
         e = b == B_HTML ? a->racine : a->corps;
         if (e && !e->u.e.attrs) e->u.e.attrs = attributs(a, o, at, nb, e);
         return;
     }
     if (b == B_HEAD) return;
+    if (b == B_NOSCRIPT && !a->corps && !a->tete_lue) a->muet = 1;
+    if (a->muet && b != B_LINK && b != B_STYLE && b != B_META) return;   /* l'image d'une mesure d'audience : elle ouvrirait la page, à la taille que ses styles lui donnent */
     squelette(a, 0);
     if (!a->racine) return;
     if (en_tete(b) && !a->corps) {                       /* dans <head> */
@@ -742,6 +745,8 @@ static void fermante(struct Arbre *a, const char *nom, int n)
     unsigned e;
     if (b == B_AUTRE && dans_un_cadre(a) && page_de_cadre(nom, n)) nom += 2, n -= 2;
     e = (unsigned)css_empreinte(nom, n);
+    if (b == B_HEAD) a->tete_lue = 1;
+    if (b == B_HEAD || (b == B_NOSCRIPT && a->muet)) a->muet = 0;
     if (b == B_HTML || b == B_BODY || b == B_HEAD || !a->n_pile) return;
     if (b == B_BR) {                                     /* </br> vaut <br> */
         ouvrante(a, 0, "br", 2, 0, 0, 0);

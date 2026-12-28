@@ -1,0 +1,6 @@
+<!DOCTYPE html><html lang=fr><meta charset=utf-8><title>Feuilles différées</title><style>body{margin:20px;font:16px sans-serif}</style>
+<link id=a rel=stylesheet href=cadre/differee-a.css media=print onload="this.media='all'"><link id=b rel=preload as=style href=cadre/differee-a.css onload="this.onload=null;this.rel='stylesheet'">
+<p id=p>rien</p><p id=r>rien</p>
+<script>/* une feuille pour l'imprimante, puis pour tous ; une autre demandée d'avance : l'événement load de leur <link> les fait agir. Un Worker sans avenir n'arrête pas le script */
+const w = new Worker("jamais.js"); w.onerror = () => { r.textContent = "sans Worker, la page continue"; }; w.postMessage(1);
+addEventListener("load", () => setTimeout(() => { p.textContent = "pour " + a.media + ", " + b.rel; }, 100));</script>

@@ -5081,6 +5081,12 @@ static void essais_entete(void)
     free(decrire(ST("div { margin-top: 85px }", "<div>aa</div>"), 40, 0, 1 << 20));
     VERIFIER(y_du_mot_157("aa") == 85);
     page_fermer(&page);
+    free(decrire(ST(":root{--a:85px;--b:9px}div{margin:var(--a)0 var(--b)}", "<div>aa</div>"), 40, 0, 1 << 20));   /* S197 : deux valeurs collées */
+    VERIFIER(y_du_mot_157("aa") == 85);
+    page_fermer(&page);
+    free(decrire(ST("\xEF\xBB\xBF" "div { margin-top: 85px }", "<div>aa</div>"), 40, 0, 1 << 20));   /* S197 : la marque des octets devant la première règle */
+    VERIFIER(y_du_mot_157("aa") == 85);
+    page_fermer(&page);
     free(decrire(ST("div { margin-top: 30px } h1 { margin-top: 50px }", "<div><h1>aa</h1></div>"), 40, 0, 1 << 20));
     VERIFIER(y_du_mot_157("aa") == 50);
     page_fermer(&page);

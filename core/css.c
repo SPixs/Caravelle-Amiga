@@ -987,6 +987,10 @@ static int sans_var(const struct Css *c, const char *v, int nv, char *sortie, in
             }
             n += m;
             i = j + 1;
+            if (i < nv && (ident(v[i]) || v[i] == '.' || v[i] == '#')) {   /* « var(--a)0 » : deux valeurs, jamais une (S197) */
+                if (n >= max) return 0;
+                sortie[n++] = ' ';
+            }
         } else {
             if (n >= max) return 0;
             sortie[n++] = v[i++];
@@ -2584,6 +2588,7 @@ void css_finir(struct Css *c)
     c->n_prelude = c->prelude_trop = 0;
     c->n_decl = 0;
     c->dans_face = 0;
+    c->tete = 0;
 }
 
 static void ajouter(struct Css *c, char x)
@@ -2778,6 +2783,8 @@ unsigned long css_lire(struct Css *c, const char *texte, unsigned long n)
 {
     unsigned long i = 0, d;
     if (!c->reserve) return n;
+    while (i < n && c->tete < 3 && texte[i] == "\xEF\xBB\xBF"[c->tete]) i++, c->tete++;   /* la marque des octets, en tête (S197) */
+    if (i < n) c->tete = 3;
     while (i < n && !c->arret) {
         if (c->commentaire == 1) {
             while (i < n && texte[i] != '*') i++;

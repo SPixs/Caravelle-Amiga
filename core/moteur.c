@@ -1284,10 +1284,24 @@ long moteur_champ_script(const struct Moteur *m, int k)
     return n;
 }
 
+/* Ce que disent les <noscript> : « cette page a besoin de JavaScript ». Une fois ses scripts passés, ce texte n'a pas à manquer (S197). */
+static unsigned long lettres_sans_scripts(const struct Arbre *a)
+{
+    const struct Noeud *n, *k;
+    unsigned long nb = 0;
+    int i;
+    for (n = a->racine; n; n = suivant_de(n, a->racine)) {
+        if (n->genre != N_ELEMENT || n->balise != B_NOSCRIPT) continue;
+        for (k = n->premier; k; k = suivant_de(k, n))
+            if (k->genre == N_TEXTE) for (i = 0; i < k->u.t.n; i++) nb += (unsigned char)k->u.t.t[i] > ' ' && (unsigned char)k->u.t.t[i] != 0xA0;
+    }
+    return nb;
+}
+
 unsigned long moteur_lettres(const struct Moteur *m)
 {
     const struct Affiche *a = &m->affiche;
-    unsigned long nb = 0;
+    unsigned long nb = 0, sans;
     int p, k, i;
     if (!m->pret) return 0;
     for (p = 0; p < a->nb_paquets; p++)
@@ -1304,7 +1318,8 @@ unsigned long moteur_lettres(const struct Moteur *m)
             }
             for (i = 0; i < o->n; i++) nb += (unsigned char)t[i] > ' ' && (unsigned char)t[i] != 0xA0;
         }
-    return nb;
+    sans = lettres_sans_scripts(&m->arbre);
+    return nb > sans ? nb - sans : 0;
 }
 
 void moteur_fermer(struct Moteur *m)

@@ -71,6 +71,7 @@ struct Arbre {
     struct Noeud *racine, *corps, *tete;   /* <html>, <body>, <head> */
     struct Noeud *pile[ARBRE_PILE];
     int n_pile, profond;             /* combien d'éléments ouverts ; au plus, depuis le début */
+    int tete_lue, muet;              /* </head> est passé ; dans un <noscript> de l'en-tête : seules ses feuilles comptent (S197) */
     struct Noeud *rouvrir[8];        /* des balises de style fermées par un bloc : à rouvrir au prochain contenu */
     int n_rouvrir;
     /* La lecture */

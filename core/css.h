@@ -224,7 +224,7 @@ struct Css {
     unsigned nb_regles;
     int pleine;                      /* CSS_REGLES_MAX atteint, ou la réserve épuisée */
     /* La lecture en flux d'une feuille. */
-    int etat, commentaire, guillemet, echappe;
+    int etat, commentaire, guillemet, echappe, tete;   /* tete : combien d'octets de la marque « UTF-8 » en tête de la feuille, 3 une fois passée */
     int profondeur;                  /* accolades ouvertes : blocs @media/@supports actifs, puis le bloc sauté */
     int saut;                        /* profondeur où un bloc est sauté (0 : rien n'est sauté) */
     char prelude[CSS_SELECTEUR_MAX];

@@ -1380,9 +1380,17 @@ static void scripts_ouvrir(struct Navigateur *n)         /* une carte graphique,
 {
     char quoi[8] = "";
     ULONG t;
+    int k;
     GetVar((CONST_STRPTR)"CaravelleScripts", (STRPTR)quoi, sizeof(quoi), 0);   /* ENV:CaravelleScripts à 0 : jamais */
     if (quoi[0] == '0' || !n->res || !n->minuterie_ouverte || AvailMem(MEMF_FAST) < 16UL * MIO) return;
     t = machine_calcul(n->minuterie->tr_node.io_Device);
+    for (k = 0; k < 2 && t > SCRIPTS_CALCUL && t < 4 * SCRIPTS_CALCUL; k++) {   /* une autre tâche a pu passer pendant ce temps : le meilleur de trois (S197) */
+        ULONG u;
+        Delay(5);
+        u = machine_calcul(n->minuterie->tr_node.io_Device);
+        if (u && u < t) t = u;
+    }
+    noter_instant(n, "calcul", t);
     if (!t || (t > SCRIPTS_CALCUL && quoi[0] != '1')) return;   /* à 1 : même lentement */
     n->scripts = (struct ScriptsPage *)AllocMem(sizeof(struct ScriptsPage), MEMF_PUBLIC | MEMF_CLEAR);
     if (!n->scripts) return;

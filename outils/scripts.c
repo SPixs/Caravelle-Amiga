@@ -54,7 +54,7 @@ static int demander(const struct DemandeJs *d, struct ReponseJs *r)
     FILE *f;
     if (c < 0 || h < 0 || strchr(adresse, '\'') || write(c, d->corps, d->corps_n) != (ssize_t)d->corps_n || write(h, d->champs, strlen(d->champs)) < 0) return 0;
     close(c), close(h);
-    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.6' -H @%s %s%s -w '\n%%{http_code} %%{content_type}' '%s'", champs, poste ? "--data-binary @" : "", poste ? corps : "", adresse);
+    snprintf(ligne, sizeof(ligne), "curl -sL -m 30 --compressed -A 'Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.6.1' -H @%s %s%s -w '\n%%{http_code} %%{content_type}' '%s'", champs, poste ? "--data-binary @" : "", poste ? corps : "", adresse);
     if (!(f = popen(ligne, "r"))) return 0;
     r->texte = malloc(place + 1);
     while ((l = fread(r->texte + t, 1, place - t, f)) > 0) if ((t += l) == place) r->texte = realloc(r->texte, (place *= 2) + 1);
@@ -493,7 +493,7 @@ static void tas_liberer(void *p, unsigned long n, void *ctx) { (void)ctx; donne 
 int main(int argc, char **argv)
 {
     struct HoteJs h = {.lire = lire, .rendre = rendre, .prevoir = prevoir, .partir = 1, .journal = journal, .heure = heure, .largeur = 1702, .hauteur = 1000, .mesures = 12,
-                       .memoire = 256UL << 20, .pile = 4UL << 20, .patience = 60000, .agent = "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.6"};
+                       .memoire = 256UL << 20, .pile = 4UL << 20, .patience = 60000, .agent = "Mozilla/5.0 (AmigaOS; Rivage) Caravelle/0.6.1"};
     const char *adresse = "http://localhost/", *nom = NULL, *actes[64];
     int nb_actes = 0, i, fin, dire_avances = 0;
     long avance = 3000;

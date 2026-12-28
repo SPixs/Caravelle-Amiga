@@ -1519,7 +1519,7 @@ static void finir_entite(struct LecteurHtml *l, unsigned long c)
     } else if (n) {
         point = entite_nommee(e, n);
         /* Dans un attribut, « &copy=2 » sans point-virgule n'est pas une entité (règle de HTML pour les URL). */
-        if (point && !consomme && l->retour != E_TEXTE && c == '=') point = 0;
+        if (point && !consomme && (!entite_ancienne(e, n) || (l->retour != E_TEXTE && c == '='))) point = 0;
     }
     l->etat = l->retour;
     if (point) {

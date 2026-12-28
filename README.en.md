@@ -81,6 +81,7 @@ The code is described in [docs/CODE.md](docs/CODE.md), in French, like the names
 
 - Scripts still spoil a few pages: `SetEnv CaravelleScripts 0` turns them off.
 - Icons taken from an external SVG file (`<use href="file.svg#name">`) are missing, as on some forums.
+- An SVG drawing whose colours come from a style sheet (`.red { fill: red }`) may be missing or stay black.
 
 ## Licence
 
