@@ -1,7 +1,7 @@
 /* inflate.h : le décompresseur zlib de Caravelle, pour les PNG (étape « Images », sonde S22) et pour ce que les serveurs envoient compressé (gzip, S194).
  *
  * Blocs stockés, Huffman fixe et dynamique (RFC 1950 et 1951). Les codes de 9 bits au plus sont lus d'un coup dans
- * une table ; les plus longs, rares, bit par bit. Les octets sortent par la fenêtre circulaire de la taille que
+ * une table ; les plus longs, comparés à ceux de chaque longueur. Les octets sortent par la fenêtre circulaire de la taille que
  * l'en-tête zlib annonce (32 Kio au plus), donnée par l'appelant : aucune allocation. L'entrée peut venir par
  * morceaux (les blocs IDAT d'un PNG sont séparés dans le fichier). La somme Adler-32 n'est pas vérifiée. */
 #ifndef INFLATE_H
@@ -47,13 +47,14 @@ struct Inflate {
 /* La taille de la fenêtre annoncée par les deux octets d'en-tête zlib ; 0 si l'en-tête n'est pas valable. */
 unsigned long inflate_fenetre(const unsigned char *entete);
 /* Décompresse un flux zlib dont l'entrée commence en [debut, fin), suivie des morceaux que donne suite (qui peut
-   être NULL) ; fenetre doit avoir inflate_fenetre() octets au moins. */
+   être NULL) ; fenetre doit avoir inflate_fenetre() octets au moins, qui ne dépassent pas taille, et INFLATE_MARGE de plus : la dernière copie d'un tour peut la dépasser. */
+#define INFLATE_MARGE 264
 int inflate_zlib(struct Inflate *z, const unsigned char *debut, const unsigned char *fin, InflateSuite suite,
                  void *ctx_entree, unsigned char *fenetre, unsigned long taille, InflateSortie sortie,
                  void *ctx_sortie);
 
 /* gzip (RFC 1952), le premier membre seulement ; sa somme CRC-32 n'est pas vérifiée, sa longueur l'est.
-   Au fil de l'eau : fenetre fait GZIP_FENETRE octets ; z->fenetre et z->pos y disent ce qui est déjà prêt quand suite est appelée, avant d'attendre. */
+   Au fil de l'eau : fenetre fait GZIP_FENETRE + INFLATE_MARGE octets ; z->fenetre et z->pos y disent ce qui est déjà prêt quand suite est appelée, avant d'attendre. */
 #define GZIP_FENETRE 32768UL
 int inflate_gzip(struct Inflate *z, InflateSuite suite, void *ctx_entree, unsigned char *fenetre, InflateSortie sortie, void *ctx_sortie);
 /* Un fichier entier en mémoire : la longueur qu'il annonce (0 : aucune, ou ce n'en est pas un), puis ses octets, d'un trait, dans sortie ; *ecrits : combien.

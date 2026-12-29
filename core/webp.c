@@ -10,6 +10,7 @@
  * à droite (les pixels au-dessus à droite des blocs 4 × 4). */
 #include "webp.h"
 #include "vp8l.h"
+#include "couleur.h"
 #include "vp8_tables.h"
 
 static unsigned long arrondi(unsigned long n) { return (n + 7) & ~7UL; }
@@ -839,8 +840,17 @@ static unsigned long travail_vp8(int largeur, int hauteur)
            arrondi(mbl * 4) + arrondi(mbl * 9) + 2 * arrondi(mbl * sizeof(struct Mb)) + arrondi(25 * 16 * sizeof(short));
 }
 
+/* Rendre une ligne RVBA : vers rvba (essais), ou fondue sur fond vers ligne(). */
+struct Rendu {
+    const unsigned char *fond;
+    JpegLigne ligne;
+    void *ctx;
+    unsigned char *rvba, *tampon;
+    int largeur, ecran;                                  /* pour un écran à palette : en voies, sans lissage */
+};
+
 static int decoder_vp8(const unsigned char *v, unsigned long n, unsigned char *zone, unsigned long taille,
-                       struct Vp8 **sortie)
+                       const struct Rendu *rd, struct Vp8 **sortie)
 {
     struct Vp8 *d = (struct Vp8 *)zone;
     unsigned char *z = zone + arrondi(sizeof(struct Vp8));
@@ -849,6 +859,7 @@ static int decoder_vp8(const unsigned char *v, unsigned long n, unsigned char *z
     if (taille < arrondi(sizeof(struct Vp8))) return JPEG_TRAVAIL;
     if ((r = entete_vp8(d, v, n)) != JPEG_OK) return r;
     if (travail_vp8(d->largeur, d->hauteur) > taille) return JPEG_TRAVAIL;
+    if (rd->ecran) d->filtre_niveau = 0;
     d->pas_y = d->mbl * 16 + 5;
     d->pas_uv = d->mbl * 8 + 5;
     d->y = z + d->pas_y + 1;                             /* une rangée et une colonne de bordure */
@@ -871,6 +882,7 @@ static int decoder_vp8(const unsigned char *v, unsigned long n, unsigned char *z
     for (rangee = 0; rangee < d->mbh; rangee++) {
         struct Booleen *part = &d->part[rangee & (d->nb_part - 1)];
         struct Mb *mbr = d->mb[rangee & 1];
+        if (rd->ecran && rd->ligne(rd->ctx, -1, 0, 0)) return JPEG_ARRETE;
         for (i = 0; i < 4; i++) d->gauche_b[i] = B_DC;
         for (i = 0; i < 9; i++) d->gauche_nz[i] = 0;
         for (col = 0; col < d->mbl; col++) {
@@ -1027,20 +1039,49 @@ int webp_info(const unsigned char *o, unsigned long n, struct WebpInfo *info)
                         arrondi((unsigned long)e.largeur * 4);
     } else {
         info->travail = travail_vp8(e.largeur, e.hauteur) + 2 * arrondi((unsigned long)e.largeur * 3) +
-                        arrondi((unsigned long)e.largeur * 4);
+                        arrondi((unsigned long)e.largeur * 4) + 3 * 256 * sizeof(unsigned);
         if (e.alpha) info->travail += arrondi(px) + vp8l_travail(e.largeur, e.hauteur);
     }
     return JPEG_OK;
 }
 
-/* Rendre une ligne RVBA : vers rvba (essais), ou fondue sur fond vers ligne(). */
-struct Rendu {
-    const unsigned char *fond;
-    JpegLigne ligne;
-    void *ctx;
-    unsigned char *rvba, *tampon;
-    int largeur;
-};
+/* ---- pour un écran à palette (S200) ---- */
+
+/* Les tables de couleur.h, aux constantes de libwebp : 1,1644 Y ; 1,596 et 0,813 V ; 0,3918 et 2,0172 U, en 65536es. */
+static void couleurs_ecran(unsigned *gris, unsigned *rouge, unsigned *bleu)
+{
+    int i;
+    for (i = 0; i < 256; i++) {
+        const long y = (76309L * (i - 16) + 32768) >> 16, x = i - 128;
+        const long r = (104597L * x + 32768) >> 16, vr = (-53279L * x + 32768) >> 16, vb = (-25675L * x + 32768) >> 16;
+        long b = (132201L * x + 32768) >> 16;
+        b = b < -256 ? -256 : b > 255 ? 255 : b;
+        gris[i] = PARTOUT(y < 0 ? 0 : y);
+        rouge[i] = PARTOUT(256) + ((unsigned)r << 20) + ((unsigned)vr << 10);
+        bleu[i] = ((unsigned)vb << 10) + (unsigned)b;
+    }
+}
+
+/* n pixels en voies, d'opacités a, sur le fond. */
+static void fondre_voies(unsigned *o, const unsigned char *a, int n, const unsigned char *fond)
+{
+    const unsigned f = VOIES(fond[0], fond[1], fond[2]);
+    for (; n > 0; n--, o++) {
+        const int k = *a++;
+        if (k == 255) continue;
+        if (!k) *o = f;
+        else {
+            unsigned v = 0;
+            int d;
+            for (d = 20; d >= 0; d -= 10) {
+                const int fd = (int)(f >> d & 255);
+                const unsigned x = (unsigned)((short)((int)(*o >> d & 255) - fd) * (short)k + 255 * fd + 128);
+                v |= (x + (x >> 8)) >> 8 << d;
+            }
+            *o = v;
+        }
+    }
+}
 
 static int rendre(struct Rendu *r, int y, const unsigned char *rvb, const unsigned char *alpha)
 {
@@ -1066,6 +1107,7 @@ static int rendre(struct Rendu *r, int y, const unsigned char *rvb, const unsign
     return r->ligne(r->ctx, y, rvb, r->largeur);
 }
 
+static int arreter(void *ctx) { const struct Rendu *rd = (const struct Rendu *)ctx; return rd->ligne(rd->ctx, -1, 0, 0); }
 static int decoder(const unsigned char *o, unsigned long n, struct Rendu *rd, void *travail, unsigned long taille)
 {
     struct Enveloppe e;
@@ -1081,10 +1123,26 @@ static int decoder(const unsigned char *o, unsigned long n, struct Rendu *rd, vo
         unsigned char *reste = ligne + arrondi((unsigned long)e.largeur * 4);
         rd->tampon = ligne;
         alpha = ligne + e.largeur * 3;
-        r = vp8l_decoder(e.vp8, e.n_vp8, argb, reste, taille - (unsigned long)(reste - zone));
+        r = vp8l_decoder_arret(e.vp8, e.n_vp8, argb, reste, taille - (unsigned long)(reste - zone), rd->ecran ? arreter : 0, rd);
+        if (r == VP8L_ARRETE) return JPEG_ARRETE;
         if (r != VP8L_OK) return r == VP8L_TRAVAIL ? JPEG_TRAVAIL : r == VP8L_NON_PRIS ? JPEG_NON_PRIS : JPEG_ABIME;
         for (y = 0; y < e.hauteur; y++) {             /* la ligne RVB, et l'alpha juste après elle */
             const unsigned long *s = argb + (long)y * e.largeur;
+            if (rd->ecran) {
+                unsigned *v = (unsigned *)(void *)ligne, f = VOIES(rd->fond[0], rd->fond[1], rd->fond[2]);
+                for (x = e.largeur; x > 0; x--) {
+                    const unsigned p = (unsigned)*s++, a = p >> 24;
+                    *v = (p & 0xFF0000U) << 4 | (p & 0xFF00U) << 2 | (p & 0xFFU);
+                    if (e.alpha && a != 255) {
+                        const unsigned char un = (unsigned char)a;
+                        if (a) fondre_voies(v, &un, 1, rd->fond);
+                        else *v = f;
+                    }
+                    v++;
+                }
+                if (rd->ligne(rd->ctx, y, ligne, e.largeur)) return JPEG_ARRETE;
+                continue;
+            }
             for (x = 0; x < e.largeur; x++) {
                 ligne[3 * x] = (unsigned char)((s[x] >> 16) & 0xFF);
                 ligne[3 * x + 1] = (unsigned char)((s[x] >> 8) & 0xFF);
@@ -1113,12 +1171,25 @@ static int decoder(const unsigned char *o, unsigned long n, struct Rendu *rd, vo
                 etat = JPEG_ABIME;
             }
         }
-        if ((r = decoder_vp8(e.vp8, e.n_vp8, zone, tv, &d)) != JPEG_OK) return r;
+        if ((r = decoder_vp8(e.vp8, e.n_vp8, zone, tv, rd, &d)) != JPEG_OK) return r;
         h = e.hauteur;
 #define LY(k) (d->y + (long)(k) * d->pas_y)
 #define LU(k) (d->u + (long)(k) * d->pas_uv)
 #define LV(k) (d->v + (long)(k) * d->pas_uv)
 #define LA(k) (alpha ? alpha + (long)(k) * e.largeur : 0)
+        if (rd->ecran) {                                 /* l0 et l1 ensemble tiennent une ligne en voies */
+            unsigned *const tables = (unsigned *)(void *)((unsigned char *)travail + info.travail - 3 * 256 * sizeof(unsigned)), *const v = (unsigned *)(void *)l0;
+            const struct Couleurs t = {tables, tables + 256, tables + 512};
+            const int cl = (e.largeur + 1) / 2, ch = (h + 1) / 2;
+            couleurs_ecran(tables, tables + 256, tables + 512);
+            for (y = 0; y < h; y++) {
+                const int c = y >> 1, k = y & 1 ? c + 1 < ch ? c + 1 : c : c ? c - 1 : 0;   /* la rangée de couleur la plus proche, et l'autre */
+                couleur_double(v, LY(y), &t, LU(c), LV(c), LU(k), LV(k), cl, e.largeur, 1);
+                if (alpha) fondre_voies(v, LA(y), e.largeur, rd->fond);
+                if (rd->ligne(rd->ctx, y, l0, e.largeur)) return JPEG_ARRETE;
+            }
+            return etat;
+        }
         interpoler(LY(0), 0, LU(0), LV(0), LU(0), LV(0), l0, 0, e.largeur);
         if (rendre(rd, 0, l0, LA(0))) return JPEG_ARRETE;
         for (y = 1; y + 1 < h; y += 2) {
@@ -1146,6 +1217,19 @@ int webp_decoder(const unsigned char *o, unsigned long n, const unsigned char *f
     r.ligne = ligne;
     r.ctx = ctx;
     r.rvba = 0;
+    r.ecran = 0;
+    return decoder(o, n, &r, travail, taille);
+}
+
+int webp_decoder_ecran(const unsigned char *o, unsigned long n, const unsigned char *fond, void *travail,
+                       unsigned long taille, JpegLigne ligne, void *ctx)
+{
+    struct Rendu r;
+    r.fond = fond;
+    r.ligne = ligne;
+    r.ctx = ctx;
+    r.rvba = 0;
+    r.ecran = 1;
     return decoder(o, n, &r, travail, taille);
 }
 
@@ -1158,5 +1242,6 @@ int webp_decoder_rvba(const unsigned char *o, unsigned long n, void *travail, un
     r.ligne = 0;
     r.ctx = 0;
     r.rvba = rvba;
+    r.ecran = 0;
     return decoder(o, n, &r, travail, taille);
 }

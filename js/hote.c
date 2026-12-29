@@ -1182,6 +1182,7 @@ static int faute_de_place(JSContext *c, int error)
 }
 
 /* Le compile, à la fin de la mémoire comme ailleurs : ce qu'il lui faudra, trois fois son texte, se libère d'abord s'il le peut, puis une fois encore. JS_NULL : il n'y a pas la place. */
+static void lecture_finie(void *lecture) { free(lecture); }   /* free attend son paramètre sur la pile */
 static JSValue compiler_venu(struct PageJs *p, JSContext *c, struct ReponseJs *r, const char *adresse, int genre, unsigned long *lus)
 {
     JSSource s;
@@ -1193,7 +1194,7 @@ static JSValue compiler_venu(struct PageJs *p, JSContext *c, struct ReponseJs *r
     for (essai = 0; essai < 2; essai++) {
         if (essai || (p->h.libre && p->h.libre(p->h.ctx) < 3 * n + n / 4 && alourdi(p))) place_faire(p);
         memset(&s, 0, sizeof(s));
-        s.open = lecture_commencer, s.read = lecture_suite, s.close = free, s.opaque = r;
+        s.open = lecture_commencer, s.read = lecture_suite, s.close = lecture_finie, s.opaque = r;
         s.length = (uint32_t)n;
         s.behind = GZIP_FENETRE, s.window = FENETRE_SCRIPT;
         v = JS_EvalSource(c, &s, adresse, genre | JS_EVAL_FLAG_COMPILE_ONLY);

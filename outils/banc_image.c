@@ -58,7 +58,9 @@ static int ligne(void *ctx, int y, const unsigned char *rvb, int largeur)
         rvb = precedente;
     }
     if (tramer) {
-        trame_ligne(&trame, rvb, stylos);
+        static unsigned voies[4096];
+        for (i = 0; i < largeur; i++) voies[i] = VOIES(rvb[3 * i], rvb[3 * i + 1], rvb[3 * i + 2]);
+        trame_ligne(&trame, voies, stylos);
         for (i = 0; i < largeur; i++) somme = somme * 31 + stylos[i];
         return 0;
     }
@@ -117,9 +119,9 @@ int main(void)
         for (n = 0; n < palette.nb; n++)
             controle = controle * 31 + ((ULONG)palette.rvb[n][0] << 16 | (ULONG)palette.rvb[n][1] << 8 | palette.rvb[n][2]);
         Printf("palette : %ld couleurs, %ld stylos libres, %ld obtenus, %ld ms (stylos %ld ms, combler %ld ms), "
-               "contrôle %08lx, candidats %ld\n", (LONG)palette.nb, (LONG)libres, (LONG)nobtenus,
+               "contrôle %08lx\n", (LONG)palette.nb, (LONG)libres, (LONG)nobtenus,
                (LONG)(t * 1000ULL / frequence), (LONG)((t1 - t0) * 1000ULL / frequence),
-               (LONG)((t2 - t1) * 1000ULL / frequence), controle, (LONG)palette.nb_candidats);
+               (LONG)((t2 - t1) * 1000ULL / frequence), controle);
     }
     STRPTR *noms = (STRPTR *)args[0];
     for (; *noms; noms++) {
@@ -162,7 +164,7 @@ int main(void)
             int passe;
             if (jpeg_info(d, (unsigned long)n, 1, &info) == JPEG_OK && info.largeur <= 4096) {
                 void *travail = AllocMem(info.travail, MEMF_ANY);
-                short *erreurs = AllocMem(sizeof(short) * 2 * (info.largeur + 2) * 3, MEMF_ANY);
+                unsigned *erreurs = AllocMem(sizeof(*erreurs) * info.largeur, MEMF_ANY);
                 for (passe = 0; passe < 3; passe++) {
                     ULONG frequence;
                     trame_ouvrir(&trame, &palette, info.largeur, erreurs);
@@ -176,7 +178,7 @@ int main(void)
                            (ULONG)(passe == 0 ? "table vide" : passe == 1 ? "table remplie" : "moitié des lignes"),
                            (LONG)(t * 1000ULL / frequence), (LONG)r, somme);
                 }
-                FreeMem(erreurs, sizeof(short) * 2 * (info.largeur + 2) * 3);
+                FreeMem(erreurs, sizeof(*erreurs) * info.largeur);
                 FreeMem(travail, info.travail);
                 /* La chaîne de Caravelle (S21) : taille affichée = largeur × hauteur / 2 (écran Classic) ; d'abord
                    avec la table vide, comme à la première grande image d'une session, puis remplie. */

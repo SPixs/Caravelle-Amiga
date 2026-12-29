@@ -48,7 +48,7 @@ static int sortie_gzip(void *ctx, const unsigned char *o, unsigned long n)
 static void essais_gzip(void)
 {
     static struct Inflate z;
-    static unsigned char fenetre[GZIP_FENETRE], tout[GZIP_TEXTE + 16];
+    static unsigned char fenetre[GZIP_FENETRE + INFLATE_MARGE], tout[GZIP_TEXTE + 16];
     unsigned long n = sizeof(gzip_plein), k, ecrits = 0;
     unsigned char *copie = malloc(n);
     /* d'un coup, dans la place juste */

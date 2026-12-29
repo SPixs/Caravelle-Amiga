@@ -12,7 +12,7 @@ Faits à la compilation, et livrés dans l'archive :
 
 | Élément | Origine et licence |
 |---|---|
-| `Fonts/CaravelleA`, `C`, `D`, `G1` à `G4` | Dessinées depuis DejaVu Sans. Licence Bitstream Vera, modifications DejaVu dans le domaine public : fichiers `.licence` à côté |
+| `Fonts/CaravelleA`, `B`, `C`, `D`, `G1` à `G4` | Dessinées depuis DejaVu Sans. Licence Bitstream Vera, modifications DejaVu dans le domaine public : fichiers `.licence` à côté |
 | `Fonts/lisses/` | Réductions de Liberation (SIL Open Font License 1.1) et de DejaVu Sans Mono, renommées comme leurs licences le demandent : `Fonts/lisses/OFL.txt` |
 | `rivagehttp.library` | Du même auteur que Caravelle, fournie compilée. Elle contient BearSSL 0.6, © Thomas Pornin, licence MIT : `Licences/BearSSL.txt` dans l'archive |
 

@@ -105,6 +105,7 @@ void panneau_dessiner(struct Vue *v)
         struct DrawInfo *di = GetScreenDrawInfo(v->fenetre->WScreen);
         const UWORD *stylos = di ? di->dri_Pens : NULL;
         LONG fond = stylos ? stylos[BACKGROUNDPEN] : 0, encre = stylos ? stylos[TEXTPEN] : 1, pris = stylos ? stylos[FILLPEN] : 3, sur = stylos ? stylos[FILLTEXTPEN] : 2;
+        v->rangs_surs = 0;                               /* la page ne sait plus ce qu'elle a à l'écran (vue.h) */
         SetDrMd(rp, JAM1);
         SetAPen(rp, encre);
         RectFill(rp, p.x, p.y, p.x + p.l - 1, p.y + p.h - 1);

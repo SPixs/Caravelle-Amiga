@@ -1,5 +1,6 @@
 /* journal.c : les jetons d'une lecture, gardés pour être rejoués (S64). Voir journal.h. */
 #include "journal.h"
+#include "bits.h"
 
 struct BlocJournal {
     struct BlocJournal *suivant;
@@ -75,8 +76,7 @@ static unsigned long chaine(unsigned char *o, unsigned long n, const char *s)
 static unsigned long champs(unsigned char *o, unsigned long n, const struct Jeton *t, unsigned long m)
 {
     int f;
-    for (f = 0; m; f++, m >>= 1) {
-        if (!(m & 1)) continue;
+    CHAQUE_BIT(f, m) {
         switch (f) {
         case F_AUTO: n = entier(o, n, t->auto_fermante); break;
         case F_TEXTE: {
@@ -119,8 +119,7 @@ static unsigned long champs(unsigned char *o, unsigned long n, const struct Jeto
             n = entier(o, n, t->css_display);
             n = entier(o, n, t->css_flotte);
             n = entier(o, n, t->css_boite_pose);
-            for (k = 0; k < JB_NB; k++)
-                if (t->css_boite_pose & (1 << k)) n = entier(o, n, t->css_boite[k]);
+            CHAQUE_BIT(k, (unsigned)t->css_boite_pose) n = entier(o, n, t->css_boite[k]);   /* JB_NB : 32, un bit chacune */
             break;
         }
         }
@@ -151,11 +150,10 @@ static struct BlocJournal *bloc_neuf(struct Journal *j)
    regardés, et le journal reste celui qu'écriraient les 30 tests. */
 static unsigned long hors_defaut_parmi(const struct Jeton *t, unsigned long m)
 {
-    unsigned long r = m, k = m;
+    unsigned long r = m;
     int f;
-    for (f = 0; k; f++, k >>= 1) {
+    CHAQUE_BIT(f, m) {
         int garde;
-        if (!(k & 1)) continue;
         switch (f) {
         case F_AUTO: garde = t->auto_fermante != 0; break;
         case F_TEXTE: garde = t->longueur > 0; break;
@@ -329,8 +327,7 @@ static inline unsigned long lire(struct LectureJournal *l, struct Jeton *t)
     n += 2;
     m = (unsigned long)lire_entier(o, &n);
     l->precedent = m;
-    for (f = 0; m; f++, m >>= 1) {
-        if (!(m & 1)) continue;
+    CHAQUE_BIT(f, m) {
         switch (f) {
         case F_AUTO: t->auto_fermante = (int)lire_entier(o, &n); break;
         case F_TEXTE:
@@ -372,8 +369,7 @@ static inline unsigned long lire(struct LectureJournal *l, struct Jeton *t)
             t->css_display = (int)lire_entier(o, &n);
             t->css_flotte = (int)lire_entier(o, &n);
             t->css_boite_pose = (int)lire_entier(o, &n);
-            for (k = 0; k < JB_NB; k++)
-                if (t->css_boite_pose & (1 << k)) t->css_boite[k] = lire_entier(o, &n);
+            CHAQUE_BIT(k, (unsigned)t->css_boite_pose) t->css_boite[k] = lire_entier(o, &n);
             break;
         }
         }

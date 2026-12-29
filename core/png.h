@@ -25,4 +25,7 @@ int png_info(const unsigned char *octets, unsigned long n, struct PngInfo *info)
 /* fond : la couleur de la page, en RVB, sous les pixels transparents. */
 int png_decoder(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
                 unsigned long taille, JpegLigne ligne, void *ctx);
+/* Avec indices, s'il n'est pas NULL, au lieu de ligne quand l'image a une palette, ou des gris, de 8 bits au plus et sans entrelacement ; sauf pour les lignes qu'un fichier abîmé ne donne pas. */
+int png_decoder_indices(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
+                        unsigned long taille, JpegLigne ligne, LigneIndices indices, void *ctx);
 #endif

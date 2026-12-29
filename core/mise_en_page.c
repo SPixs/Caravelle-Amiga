@@ -67,6 +67,7 @@ static void initialiser(struct MiseEnPage *m, const struct Gabarit *g, struct Re
     m->limite = 0;
     m->nb_mises = 0;
     m->mises_y = 0;
+    m->bande_cote = m->bande_colonne = m->bande_suite = 0;
     m->nb_colonne = m->colonne_suivante = 0;
     m->colonne_rang = 0;
     m->nb_droite = m->droite_suivante = m->droite_x = 0;
@@ -102,7 +103,7 @@ void mep_ouvrir(struct MiseEnPage *m, const struct Gabarit *g, struct Reserve *r
 {
     unsigned long i;
     initialiser(m, g, reserve);
-    m->pixels = g->lisse != 0;                       /* RF90 */
+    m->pixels = g->lisse != 0 || g->au_pixel;        /* RF90, S200 */
     for (i = 0; i < MEP_PAQUETS; i++) m->paquets[i] = 0;
 }
 
@@ -178,13 +179,20 @@ static inline int chasse(const struct MiseEnPage *m, unsigned char c, int style)
     return (int)((chasse64(m->g, 0, c, style) + 32) >> 6);
 }
 
+const unsigned char *mep_chasses(const struct Gabarit *g, int style)
+{
+    return g->lisse && MEP_POLICE_DE(style) ? 0 : g->chasse[MEP_TABLE_T(style, MEP_TAILLE_DE(style))];
+}
+
 long mep_largeur64(const struct Gabarit *g, int style, const char *t, int n)
 {
+    const unsigned char *ch;
     long w = 0;
     int i;
     if (g->lisse && MEP_POLICE_DE(style)) return lisse_largeur(g->lisse, MEP_POLICE_DE(style), style, 0, t, n);
-    for (i = 0; i < n; i++) w += chasse64(g, (unsigned char)(i ? t[i - 1] : 0), (unsigned char)t[i], style);
-    return w;
+    ch = g->chasse[MEP_TABLE_T(style, MEP_TAILLE_DE(style))];
+    for (i = 0; i < n; i++) w += ch[(unsigned char)t[i] == 0xA0 ? ' ' : (unsigned char)t[i]];
+    return w << 6;
 }
 
 int mep_largeur_morceau(const struct Gabarit *g, const struct Morceau *d)
@@ -467,6 +475,7 @@ static int hauteur_de(const struct MiseEnPage *m, const struct Morceau *d, int n
         if (hh > haut) haut = hh > 255 ? 255 : hh;
         if (tranche > haut) haut = tranche;
     }
+    if (entiere && tranche > haut && haut) haut = tranche;   /* S200 : une image dans le texte, plus haute que lui */
     h = texte && haut ? haut : hl;
     if (!texte && tranche > 0 && (tranche < hl || entiere)) h = tranche;
     if (boite > h) h = boite;                            /* RF50 (un trait, 7 pixels au plus, n'y change rien) */
@@ -655,7 +664,8 @@ static struct Ligne *emettre(struct MiseEnPage *m, long y, int h, int type, stru
 }
 
 /* Les lignes des flottants jusqu'à l'ordonnée y, avant une ligne qui y commence. */
-static void flottants_poser(struct MiseEnPage *m, long y)
+#define flottants_poser(m, y) do { if ((m)->suite_flot[0] < (m)->nb_flot[0] || (m)->suite_flot[1] < (m)->nb_flot[1]) flottants_poser_vrai(m, y); } while (0)   /* presque jamais : pas un appel */
+static void flottants_poser_vrai(struct MiseEnPage *m, long y)
 {
     for (;;) {
         int c = -1, k;
@@ -670,7 +680,7 @@ static void flottants_poser(struct MiseEnPage *m, long y)
     }
 }
 
-static void bandes_dater(struct MiseEnPage *m)
+static inline void bandes_dater(struct MiseEnPage *m)
 {
     for (; m->bande_attente; m->bande_attente = m->bande_attente->suivante)
         if (m->bande_attente->y < 0) m->bande_attente->y = m->y;
@@ -726,7 +736,7 @@ static struct Ligne *ranger_px(struct MiseEnPage *m, int type, const struct Morc
     if (f) bande_de_fond(m, d);
     for (i = 0; i < nb; i++) d[f + i] = morceaux[i];
     h = nb ? hauteur_de(m, d, f + nb) : m->haut_texte;
-    if (nb && mep_hauteur_lisse(m->g, morceaux, nb, &i)) m->haut_texte = h;
+    if (nb && m->g->lisse && mep_hauteur_lisse(m->g, morceaux, nb, &i)) m->haut_texte = h;
     if (m->mise_de_cote && (m->nb_mises == MEP_COLONNE_CASE || bord_droit(m, morceaux, nb) > m->limite)) poser_mises(m);
     if (m->mise_de_cote) {
         m->mises_alignement[m->nb_mises] = (unsigned char)m->alignement;   /* S52 */
@@ -852,6 +862,7 @@ struct BandeFond *mep_bande_ouvrir(struct MiseEnPage *m, int couleur, int x, int
     b->couleur = (unsigned char)couleur;
     b->bord = (unsigned char)bord;
     b->rayon = (unsigned char)rayon;
+    b->cadre = b->trait = 0;
     if (m->derniere_bande) m->derniere_bande->suivante = b;
     else m->bandes = b;
     m->derniere_bande = b;
@@ -1169,7 +1180,7 @@ static void finir_ligne(struct MiseEnPage *m)
         return;
     }
     int i;
-    for (i = 0; i < m->n_texte; i++) texte[i] = m->texte[i];
+    for (i = 0; i < m->n_texte; i += 4) __builtin_memcpy(texte + i, m->texte + i, 4);   /* S200 : la réserve arrondit à quatre octets au moins */
     for (i = 0; i < m->nb_morceaux; i++) {           /* en position définitive, le texte dans la réserve */
         m->morceaux[i].x = (short)(m->morceaux[i].x + m->marge_ligne);
         if (!(m->morceaux[i].style & (STYLE_IMAGE | STYLE_FOND)))   /* RF46 : une bande n'a pas de texte */
@@ -1180,7 +1191,7 @@ static void finir_ligne(struct MiseEnPage *m)
     int pousse = m->pousse_x >= 0;
     if (pousse) pousser(m, m->mise_de_cote ? m->droite : droite_utile(m));   /* RF20 */
     tete = m->morceaux[0].x - tete;                      /* où commence la ligne */
-    {                                                /* au centre ou à droite (S52) */
+    if (m->pixels || m->alignement == MEP_CENTRE || m->alignement == MEP_DROITE) {   /* au centre ou à droite (S52) ; à gauche, sa largeur ne sert à rien (S200) */
         int droit, d, fin = m->marge_ligne + m->x + (m->reste > 0), simple = m->pixels && !pousse;
         for (i = 0; simple && i < m->nb_morceaux; i++) simple = !(m->morceaux[i].style & STYLE_IMAGE);
         droit = simple ? fin : bord_droit_images(m, m->morceaux, m->nb_morceaux);   /* du texte seul, à la file : il finit en fin */
@@ -1348,6 +1359,26 @@ static void placer_mot(struct MiseEnPage *m)
     int k;
     long w = m->largeur_mot, dispo;                      /* RF85 : en 64es de pixel */
     long sp = m->espace && m->nb_morceaux ? chasse64(m->g, 0, ' ', m->espace_style) : 0;
+    if (m->nb_segments == 1 && m->nb_morceaux && !m->couper && !m->apres_bouton && !m->g->lisse) {
+        /* S200 : presque toujours, un mot d'un seul tenant suit un texte de même allure sur sa ligne : l'espace et lui s'y ajoutent d'un coup. */
+        const struct SegmentMot *g = &m->segments[0];
+        struct Morceau *d = &m->morceaux[m->nb_morceaux - 1];
+        const int s = g->style, n = m->n_mot;
+        if (d->lien == g->lien && d->style == (s & 0xFF) && d->reserve_ == (unsigned char)(s >> 8) && d->interligne == (unsigned char)(s >> 16) &&
+            d->police == MEP_POLICE_DE(s) && (!sp || (m->espace_style == s && m->espace_lien == g->lien)) &&
+            m->n_texte + n + 1 <= MEP_LIGNE && m->nb_morceaux < MEP_MORCEAUX && PLACE64(m) + sp + w <= (long)(droite_utile(m) - m->marge_ligne) * 64) {
+            char *dest = m->texte + m->n_texte;
+            const char *q = m->mot;
+            if (sp) *dest++ = ' ', m->n_texte++, d->n++;
+            for (k = n; k > 0; k--) *dest++ = *q++;
+            m->n_texte += n;
+            d->n = (unsigned short)(d->n + n);
+            avancer(m, sp + w);
+            vider_mot(m);
+            m->espace = 0;
+            return;
+        }
+    }
     if (sp && m->g->lisse && MEP_POLICE_DE(m->espace_style)) {   /* RF85 : le crénage de l'espace avec ses deux voisines, chez Chrome */
         const struct Morceau *d = &m->morceaux[m->nb_morceaux - 1];
         int s = m->espace_style, t = m->segments[0].style;
@@ -1480,24 +1511,24 @@ void mep_texte(struct MiseEnPage *m, const char *texte, int n, int style, unsign
             g->lien = (unsigned short)lien;
             g->largeur = 0;
         }
-        int k = m->n_mot;
         long w = 0;
-        int lisse = m->g->lisse && MEP_POLICE_DE(style);
-        char *mot = m->mot;
-        while (i < n && k < MEP_MOT) {
-            c = (unsigned char)texte[i];
-            if (c == ' ' || c == '\n' || c == '\t') break;
+        char *const mot = m->mot + m->n_mot, *d = mot, *const max = m->mot + MEP_MOT;
+        const char *q = texte + i, *const fin = texte + n;
+        while (q < fin && d < max) {
+            c = (unsigned char)*q;
+            if (c <= ' ' && (c == ' ' || c == '\n' || c == '\t')) break;
             if (c == 0xA0) c = ' ';
-            if (!lisse) w += (long)ch[c] * 64;
-            mot[k++] = (char)c;
-            i++;
+            w += ch[c];
+            *d++ = (char)c;
+            q++;
         }
-        if (lisse)                                       /* RF85 : d'un bloc, le crénage avec la lettre d'avant */
-            w = lisse_largeur(m->g->lisse, MEP_POLICE_DE(style), style, (unsigned char)(m->n_mot > g->debut ? mot[m->n_mot - 1] : 0),
-                              mot + m->n_mot, k - m->n_mot);
+        i = (int)(q - texte);
+        w = m->g->lisse && MEP_POLICE_DE(style)          /* RF85 : d'un bloc, le crénage avec la lettre d'avant */
+            ? lisse_largeur(m->g->lisse, MEP_POLICE_DE(style), style, (unsigned char)(m->n_mot > g->debut ? mot[-1] : 0), mot, (int)(d - mot))
+            : w << 6;
         g->largeur += w;
         m->largeur_mot += w;
-        m->n_mot = k;
+        m->n_mot = (int)(d - m->mot);
     }
 }
 
@@ -1508,7 +1539,8 @@ void mep_bloc(struct MiseEnPage *m, int lignes_avant, int marge)
     finir_ligne(m);
     m->espace = 0;
     if (lignes_avant > m->espace_avant) m->espace_avant = lignes_avant;
-    int moitie = m->gauche + (m->droite - m->gauche) / 2;
+    /* la marge laisse de quoi écrire ; S200 : au pixel, une centaine de points et pas la moitié de la largeur : la dernière colonne d'une grille y perdait ses retraits */
+    int moitie = m->pixels && m->droite - m->gauche > 200 ? m->droite - 100 : m->gauche + (m->droite - m->gauche) / 2;
     if (marge > moitie) marge = moitie;                         /* des listes très imbriquées restent lisibles */
     m->marge = marge < m->gauche ? m->gauche : marge;
 }
@@ -1613,9 +1645,10 @@ void mep_regle(struct MiseEnPage *m)
     mep_bloc(m, 0, m->marge);
     if (m->pleine) return;
     if (m->pixels) {                                     /* RF90 : un trait fin et ses marges de 8 pixels */
-        mep_bloc(m, 8, m->marge);
-        mep_separateur(m, 1, 0, 2);
-        mep_bloc(m, 8, m->marge);
+        const int h = m->g->hauteur_pixel == 2 ? 4 : 8;  /* S200 : en rangées */
+        mep_bloc(m, h, m->marge);
+        mep_separateur(m, 1, 0, h / 4);
+        mep_bloc(m, h, m->marge);
         return;
     }
     /* RF4 : dans une zone plus étroite que la page, ou à côté d'un flottant : un trait de sa marge à son bord, fait
@@ -2085,11 +2118,12 @@ int mep_mettre_de_cote(struct MiseEnPage *m, int limite)
     finir_ligne(m);
     m->espace = 0;
     m->mise_de_cote = 1;
+    m->bande_cote = m->derniere_bande;
     m->limite = limite;
     m->nb_mises = 0;
     /* le haut de la rangée : après les vides demandés avant elle, qui restent en attente pour se fondre avec ceux
        du contenu de la case si elle est posée telle quelle (on garde la plus grande demande) */
-    m->mises_y = m->y + (m->posees ? (long)m->espace_avant * m->g->hauteur_ligne : 0);
+    m->mises_y = m->y + (m->posees ? (long)m->espace_avant * (m->pixels ? 1 : m->g->hauteur_ligne) : 0);
     return 1;
 }
 
@@ -2110,7 +2144,7 @@ void mep_poser(struct MiseEnPage *m)
     poser_mises(m);
 }
 
-void mep_colonne(struct MiseEnPage *m, int largeur)
+void mep_colonne(struct MiseEnPage *m, int largeur, int couleur)
 {
     int i, k;
     long decalage, hl = m->g->hauteur_ligne, rang = -1, fin = 0;
@@ -2133,6 +2167,27 @@ void mep_colonne(struct MiseEnPage *m, int largeur)
                     d->n = (unsigned short)(d->x >= largeur ? 0 : d->x + d->n > largeur ? largeur - d->x : d->n);
             }
             if (!i || l->y + l->hauteur > m->bas_flot[0]) m->bas_flot[0] = l->y + l->hauteur;
+        }
+        {                                                /* S200 : les fonds de ce qu'elle contient s'y arrêtent aussi ; le sien, dessous, va jusqu'à sa fin */
+            struct BandeFond *b, *c, *derniere = m->derniere_bande;
+            for (b = m->bande_cote ? m->bande_cote->suivante : m->bandes; b; b = b->suivante) {
+                if (b->y >= 0) b->y -= decalage;
+                if (b->x + b->l > largeur) b->l = (short)(largeur > b->x ? largeur - b->x : 0);
+            }
+            if (couleur && couleur != m->fond_page) {
+                mep_bande_poser(m, couleur, 0, largeur, m->mises_y, -1);
+                c = m->derniere_bande;
+                if (c != derniere) {
+                    m->bande_colonne = c;
+                    if (derniere != m->bande_cote) {     /* avant ceux de son contenu */
+                        struct BandeFond **debut = m->bande_cote ? &m->bande_cote->suivante : &m->bandes;
+                        derniere->suivante = 0;
+                        m->derniere_bande = derniere;
+                        c->suivante = *debut;
+                        *debut = c;
+                    }
+                }
+            }
         }
         m->nb_flot[0] = m->nb_mises;
         m->suite_flot[0] = 0;
@@ -2177,6 +2232,14 @@ void mep_colonne(struct MiseEnPage *m, int largeur)
     m->vides.niveau = -1;
 }
 
+void mep_fond_suite(struct MiseEnPage *m, int couleur, int x, int d)
+{
+    const struct BandeFond *avant = m->derniere_bande;
+    if (!m->pixels || !couleur || couleur == m->fond_page) return;
+    mep_bande_poser(m, couleur, x, d, m->y, -1);
+    if (m->derniere_bande != avant) m->bande_suite = m->derniere_bande;
+}
+
 void mep_fin_colonne(struct MiseEnPage *m)
 {
     placer_mot(m);
@@ -2186,6 +2249,9 @@ void mep_fin_colonne(struct MiseEnPage *m)
     if (m->pixels) {                                     /* RF90 */
         flottants_poser(m, 0x7FFFFFFFL);
         if (m->bas_flot[0] > m->y) m->y = m->bas_flot[0];
+        if (m->bande_colonne) m->bande_colonne->h = m->y - m->bande_colonne->y;
+        if (m->bande_suite) m->bande_suite->h = m->y - m->bande_suite->y;
+        m->bande_colonne = m->bande_suite = 0;
         return;
     }
     sauter_vides(m);

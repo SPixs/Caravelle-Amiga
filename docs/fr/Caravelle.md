@@ -88,7 +88,7 @@ Google ne convient pas : sa page de résultats est vide sans JavaScript. DuckDuc
 | Maj + clic sur un lien | copier son adresse |
 | Alt + flèche gauche, ou touche d'effacement | page précédente |
 | Alt + flèche droite | page suivante |
-| I | charger les grandes images de la page |
+| I | charger toutes les images de la page |
 | C | passer des couleurs de la page à celles du bureau, et retour |
 | Échap | arrêter le chargement ; sans chargement, quitter |
 
@@ -160,15 +160,23 @@ effacés quand vous quittez la page. Gardez une quinzaine de Mio libres sur ce d
 
 ## Sur un écran de 256 couleurs ou moins
 
-C'est le cas du Workbench en AGA, de Rivage Classic et de Rivage Studio. Caravelle emploie ici son **moteur en flux** : il affiche la page à mesure qu'elle arrive, et la simplifie.
+C'est le cas du Workbench en AGA, de Rivage Classic et de Rivage Studio. Caravelle emploie ici son **moteur en flux** : il affiche la page à mesure qu'elle arrive, et la simplifie. Il est fait
+pour un 68020 à 28 MHz.
 
-- **Texte** : une police livrée avec le programme, CaravelleA, en trois tailles. Le petit texte est à la taille normale, car il serait illisible.
+- **Texte** : une police livrée avec le programme, CaravelleA, et son gras, CaravelleB, dessiné pour que ses lettres ne se touchent pas. Le texte courant a une seule taille : plus petit, il serait illisible. Les titres en ont
+  trois sur un écran dont les points sont deux fois plus hauts que larges (640 × 256), aux largeurs de Chrome ; deux ailleurs.
 - **Couleurs** : celles de la page, tant que l'écran a des couleurs libres ; sinon, la plus proche. Un écran de 256 couleurs change beaucoup le résultat ; sur 16 couleurs, un gris
   clair peut devenir blanc. Un texte qui serait illisible sur son fond garde la couleur du bureau.
-- **Images** : celles de moins de 100 pixels de haut se chargent d'office ; la touche I charge les autres. Elles sont réduites à la largeur de la page et tramées.
+- **Images** : après le texte, celles qui sont à l'écran se chargent seules, puis les suivantes quand vous descendez ; la touche I les charge toutes. Elles sont réduites à la largeur de la page
+  et tramées. Une photo demande de une à huit secondes de calcul à 28 MHz : elle se dessine de haut en bas à mesure, et vous pouvez lire, défiler ou suivre un lien pendant ce temps. Pour ne plus charger seules que celles de moins de 100 pixels de haut, comme avant :
+
+      SetEnv CaravelleImages 0
+      Copy ENV:CaravelleImages ENVARC:
+
+- **Marges, hauteurs et cadres** : ceux de la page, à la rangée de points près.
 - **Colonnes** : flottants, grilles et rangées flexibles sont mis côte à côte quand leurs largeurs sont données. Les tableaux gardent leurs colonnes ; un tableau trop large
   déborde, et la page défile sur le côté.
-- **Positions absolues, ombres, coins arrondis, polices du site** : non.
+- **Positions absolues, ombres, polices du site** : non.
 
 ## Sur l'écran d'une carte graphique
 

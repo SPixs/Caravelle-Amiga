@@ -22,4 +22,7 @@ int gif_signature(const unsigned char *octets, unsigned long n);
 int gif_info(const unsigned char *octets, unsigned long n, struct GifInfo *info);
 int gif_decoder(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
                 unsigned long taille, JpegLigne ligne, void *ctx);
+/* Avec indices, s'il n'est pas NULL, au lieu de ligne pour chaque ligne que le cadre remplit. */
+int gif_decoder_indices(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
+                        unsigned long taille, JpegLigne ligne, LigneIndices indices, void *ctx);
 #endif

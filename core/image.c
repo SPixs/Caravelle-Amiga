@@ -1,8 +1,10 @@
 /* image.c : d'un fichier JPEG, PNG, GIF ou WebP à l'image affichée, en stylos ou en RVB24 (image.h). */
+#include <string.h>
 #include "image.h"
 #include "echelle.h"
 #include "gif.h"
 #include "png.h"
+#include "reduire.h"
 #include "svg.h"
 #include "webp.h"
 
@@ -17,12 +19,34 @@ static int choisir(const struct JpegInfo *info, int largeur, int hauteur)
     return 1;
 }
 
-/* Le travail : celui du décodeur, puis les tampons de la réduction et du tramage. */
-static unsigned long besoin(unsigned long jpeg, int largeur)
+/* Pour un écran à palette, dont les points peuvent être plus hauts que larges : chaque dimension a la sienne. La zone de travail de choisir suffit toujours. */
+static int moitie_de(int taille, int voulue)
 {
-    return arrondi(jpeg) + arrondi(sizeof(struct Echelle)) + arrondi(sizeof(struct Trame)) +
-           arrondi((unsigned long)largeur * 3 * sizeof(long)) + arrondi((unsigned long)largeur * 3) +
-           arrondi((unsigned long)largeur * 2 * sizeof(short)) + arrondi((unsigned long)(largeur + 2) * 6 * sizeof(short));
+    int s;
+    for (s = 8; s > 1; s /= 2) if ((taille + s - 1) / s >= voulue) return s;
+    return 1;
+}
+#define CHOISIR_ECRAN(info, l, h) JPEG_ECRAN(moitie_de((info)->largeur, l), moitie_de((info)->hauteur, h))
+
+/* Pour un écran à palette, ces décodeurs-là rendent des voies (trame.h) ; les autres, du RVB ou des indices. */
+#define EN_VOIES(format) ((format) == IMAGE_JPEG || (format) == IMAGE_WEBP)
+
+/* Ce que rend le décodeur : une image de nl × nh pixels, réduite fx × fy fois, en sl × sh. */
+struct Forme { int nl, nh, fx, fy, sl, sh; };
+static struct Forme forme(int l, int h, int fx, int fy)
+{
+    const struct Forme f = {l, h, fx, fy, (l + fx - 1) / fx, (h + fy - 1) / fy};
+    return f;
+}
+
+/* Les tampons entre lui et l'image affichée : en couleurs vraies, la réduction ; pour un écran à palette, la sienne, puis la trame. */
+static unsigned long suite_vraies(int largeur)
+{
+    return arrondi(sizeof(struct Echelle)) + arrondi((unsigned long)largeur * 3 * sizeof(long)) + arrondi((unsigned long)largeur * 3) + arrondi((unsigned long)largeur * sizeof(short));
+}
+static unsigned long suite_ecran(const struct Forme *f, int largeur, int hauteur, int rvb)
+{
+    return arrondi(sizeof(struct Reduire)) + arrondi(sizeof(struct Trame)) + arrondi((unsigned long)largeur * sizeof(unsigned)) + (rvb ? 256 * sizeof(unsigned) : 0) + reduire_travail(f->nl, f->nh, f->fx, f->fy, f->sl, largeur, hauteur, rvb);
 }
 
 int image_format(const unsigned char *o, unsigned long n)
@@ -176,7 +200,8 @@ void image_taille_html(int largeur, int hauteur, int attr_largeur, int attr_haut
 unsigned long image_travail(const unsigned char *octets, unsigned long n, int largeur, int hauteur, int *erreur)
 {
     int format = image_format(octets, n), r, l, h;
-    unsigned long travail = 0;
+    unsigned long travail = 0, vraies, ecran;
+    struct Forme f = {1, 1, 1, 1, 1, 1};
     if (largeur <= 0 || hauteur <= 0) {
         r = JPEG_ABIME;
     } else if (format == IMAGE_SVG) {
@@ -185,51 +210,101 @@ unsigned long image_travail(const unsigned char *octets, unsigned long n, int la
     } else if (format == IMAGE_JPEG) {
         struct JpegInfo info;
         r = jpeg_info(octets, n, 1, &info);
-        if (r == JPEG_OK) r = jpeg_info(octets, n, choisir(&info, largeur, hauteur), &info);
+        if (r == JPEG_OK) {
+            f = forme(info.largeur, info.hauteur, moitie_de(info.largeur, largeur), moitie_de(info.hauteur, hauteur));
+            r = jpeg_info(octets, n, choisir(&info, largeur, hauteur), &info);   /* autant que pour un écran à palette, ou plus */
+        }
         travail = info.travail;
     } else if (format == IMAGE_PNG || format == IMAGE_GIF || format == IMAGE_WEBP) {
         r = sans_echelle(octets, n, format, &l, &h, &travail);
+        if (r == JPEG_OK) f = forme(l, h, 1, 1);
     } else {
         r = JPEG_NON_PRIS;
     }
     if (erreur) *erreur = r;
-    return r == JPEG_OK ? besoin(travail, largeur) : 0;
+    if (r != JPEG_OK) return 0;
+    vraies = suite_vraies(largeur), ecran = suite_ecran(&f, largeur, hauteur, !EN_VOIES(format));
+    return arrondi(travail) + (vraies > ecran ? vraies : ecran);
 }
 
 struct Chaine {
-    struct Echelle *echelle;
+    struct Echelle *echelle;                              /* en couleurs vraies */
+    struct Reduire *reduire;                              /* pour un écran à palette */
     struct Trame *trame;
+    unsigned *couleurs;                                   /* celles d'une image à palette, en voies : 256, à la première ligne */
     unsigned char *stylos;
     int largeur, hauteur, rangee;
+    ImageSuivi suivi;                                     /* NULL : personne */
+    void *suivi_ctx;
+    int arret;
 };
 
-static void sortie_echelle(void *ctx, int y, const unsigned char *rvb)
+static void suivre(struct Chaine *c, int y) { if (c->suivi && c->suivi(c->suivi_ctx, y)) c->arret = 1; }
+static void sortie_vraies(void *ctx, int y, const unsigned char *rvb)   /* S81 : la ligne telle quelle */
 {
     struct Chaine *c = (struct Chaine *)ctx;
-    if (y >= c->hauteur) return;
-    if (c->trame) {
-        trame_ligne(c->trame, rvb, c->stylos + (long)y * c->rangee);
-    } else {                                              /* couleurs vraies (S81) : la ligne telle quelle */
-        unsigned char *d = c->stylos + (long)y * c->rangee;
-        long k, n = (long)c->largeur * 3;
-        for (k = 0; k < n; k++) d[k] = rvb[k];
-    }
+    if (y >= c->hauteur || c->arret) return;
+    memcpy(c->stylos + (long)y * c->rangee, rvb, (unsigned long)c->largeur * 3);
+    suivre(c, y);
+}
+static void sortie_ecran(void *ctx, int y, const unsigned *voies)
+{
+    struct Chaine *c = (struct Chaine *)ctx;
+    if (y >= c->hauteur || c->arret) return;
+    trame_ligne(c->trame, voies, c->stylos + (long)y * c->rangee);
+    suivre(c, y);
 }
 
-static int ligne_jpeg(void *ctx, int y, const unsigned char *rvb, int largeur)
+static int ligne_vraies(void *ctx, int y, const unsigned char *rvb, int largeur)
 {
+    struct Chaine *c = (struct Chaine *)ctx;
     (void)y;
     (void)largeur;
-    echelle_ligne(((struct Chaine *)ctx)->echelle, rvb);
-    return 0;
+    echelle_ligne(c->echelle, rvb);
+    return c->arret;
+}
+static int ligne_rvb(void *ctx, int y, const unsigned char *rvb, int largeur)
+{
+    struct Chaine *c = (struct Chaine *)ctx;
+    (void)y;
+    (void)largeur;
+    reduire_rvb(c->reduire, rvb);
+    return c->arret;
+}
+static int ligne_indices(void *ctx, int y, const unsigned char *indices, const unsigned *couleurs, int largeur)
+{
+    struct Chaine *c = (struct Chaine *)ctx;
+    int i;
+    (void)y;
+    (void)largeur;
+    if (c->couleurs[0] == ~0U) for (i = 0; i < 256; i++) c->couleurs[i] = VOIES(couleurs[i] >> 24, couleurs[i] >> 16 & 255, couleurs[i] >> 8 & 255);
+    reduire_indices(c->reduire, indices, c->couleurs);
+    return c->arret;
+}
+static int ligne_voies(void *ctx, int y, const unsigned char *voies, int largeur)   /* JPEG_ECRAN, webp_decoder_ecran */
+{
+    struct Chaine *c = (struct Chaine *)ctx;
+    (void)largeur;
+    if (y < 0) suivre(c, y);
+    else reduire_voies(c->reduire, (const unsigned *)(const void *)voies);
+    return c->arret;
 }
 
 int image_preparer(const unsigned char *octets, unsigned long n, int largeur, int hauteur, struct Palette *p,
                    void *travail, unsigned long taille, unsigned char *stylos, int rangee,
                    const unsigned char *fond)
 {
-    int format = image_format(octets, n), r, s = 1, sl, sh;
+    return image_preparer_suivie(octets, n, largeur, hauteur, p, travail, taille, stylos, rangee, fond, 0, 0);
+}
+
+int image_preparer_suivie(const unsigned char *octets, unsigned long n, int largeur, int hauteur, struct Palette *p,
+                          void *travail, unsigned long taille, unsigned char *stylos, int rangee,
+                          const unsigned char *fond, ImageSuivi suivi, void *ctx)
+{
+    int format = image_format(octets, n), r, s = 1, y, fini;
     unsigned long decodeur;
+    struct Forme f;
+    JpegLigne ligne;
     if (largeur <= 0 || hauteur <= 0) return JPEG_ABIME;
     if (format == IMAGE_SVG) {                           /* RF88 */
         if (p) return JPEG_NON_PRIS;
@@ -239,42 +314,59 @@ int image_preparer(const unsigned char *octets, unsigned long n, int largeur, in
     if (format == IMAGE_JPEG) {
         struct JpegInfo info, reduite;
         if ((r = jpeg_info(octets, n, 1, &info)) != JPEG_OK) return r;
-        s = choisir(&info, largeur, hauteur);
+        s = p ? CHOISIR_ECRAN(&info, largeur, hauteur) : choisir(&info, largeur, hauteur);
         if ((r = jpeg_info(octets, n, s, &reduite)) != JPEG_OK) return r;
-        sl = (info.largeur + s - 1) / s;
-        sh = (info.hauteur + s - 1) / s;
+        f = forme(info.largeur, info.hauteur, JPEG_ECHELLE_X(s), JPEG_ECHELLE_Y(s));
         decodeur = reduite.travail;
     } else if (format == IMAGE_PNG || format == IMAGE_GIF || format == IMAGE_WEBP) {
-        if ((r = sans_echelle(octets, n, format, &sl, &sh, &decodeur)) != JPEG_OK) return r;
+        int l, h;
+        if ((r = sans_echelle(octets, n, format, &l, &h, &decodeur)) != JPEG_OK) return r;
+        f = forme(l, h, 1, 1);
     } else {
         return JPEG_NON_PRIS;
     }
-    if (besoin(decodeur, largeur) > taille) return JPEG_TRAVAIL;
+    if (arrondi(decodeur) + (p ? suite_ecran(&f, largeur, hauteur, !EN_VOIES(format)) : suite_vraies(largeur)) > taille) return JPEG_TRAVAIL;
     unsigned char *z = (unsigned char *)travail + arrondi(decodeur);
-    struct Echelle *e = (struct Echelle *)z;
-    z += arrondi(sizeof(struct Echelle));
-    struct Trame *t = (struct Trame *)z;
-    z += arrondi(sizeof(struct Trame));
-    long *sommes = (long *)z;
-    z += arrondi((unsigned long)largeur * 3 * sizeof(long));
-    unsigned char *ligne = z;
-    z += arrondi((unsigned long)largeur * 3);
-    short *bornes = (short *)z;
-    z += arrondi((unsigned long)largeur * 2 * sizeof(short));
-    short *erreurs = (short *)z;
-    int utiles = p ? largeur : largeur * 3;               /* sans palette : RVB24, trois octets par pixel (S81) */
-    struct Chaine c = {e, p ? t : 0, stylos, largeur, hauteur, rangee < utiles ? utiles : rangee};
-    int y;
-    if (p) trame_ouvrir(t, p, largeur, erreurs);
-    echelle_ouvrir(e, sl, sh, largeur, hauteur, sommes, ligne, bornes, sortie_echelle, &c);
-    if (format == IMAGE_JPEG) r = jpeg_decoder(octets, n, s, travail, decodeur, ligne_jpeg, &c);
-    else if (format == IMAGE_PNG) r = png_decoder(octets, n, fond, travail, decodeur, ligne_jpeg, &c);
-    else if (format == IMAGE_WEBP) r = webp_decoder(octets, n, fond, travail, decodeur, ligne_jpeg, &c);
-    else r = gif_decoder(octets, n, fond, travail, decodeur, ligne_jpeg, &c);
-    if (e->y_arr < hauteur) {                             /* une image tronquée : le reste en gris clair */
-        unsigned char gris = !p ? 192 : p->nb ? p->stylo[palette_proche(p, 192, 192, 192)] : 0;
-        for (y = e->y_arr; y < hauteur; y++)
-            for (s = 0; s < utiles; s++) stylos[(long)y * c.rangee + s] = gris;
+    const int utiles = p ? largeur : largeur * 3;         /* sans palette : RVB24, trois octets par pixel (S81) */
+    struct Chaine c = {0, 0, 0, 0, stylos, largeur, hauteur, rangee < utiles ? utiles : rangee, suivi, ctx, 0};
+    if (p) {
+        c.reduire = (struct Reduire *)(void *)z;
+        z += arrondi(sizeof(struct Reduire));
+        c.trame = (struct Trame *)(void *)z;
+        z += arrondi(sizeof(struct Trame));
+        trame_ouvrir(c.trame, p, largeur, (unsigned *)(void *)z);
+        z += arrondi((unsigned long)largeur * sizeof(unsigned));
+        if (!EN_VOIES(format)) {
+            c.couleurs = (unsigned *)(void *)z;
+            c.couleurs[0] = ~0U;
+            z += 256 * sizeof(unsigned);
+        }
+        reduire_ouvrir(c.reduire, f.nl, f.nh, f.fx, f.fy, f.sl, f.sh, largeur, hauteur, !EN_VOIES(format), z, sortie_ecran, &c);
+        ligne = EN_VOIES(format) ? ligne_voies : ligne_rvb;
+    } else {
+        long *sommes;
+        unsigned char *moyenne;
+        c.echelle = (struct Echelle *)(void *)z;
+        z += arrondi(sizeof(struct Echelle));
+        sommes = (long *)(void *)z;
+        z += arrondi((unsigned long)largeur * 3 * sizeof(long));
+        moyenne = z;
+        z += arrondi((unsigned long)largeur * 3);
+        echelle_ouvrir(c.echelle, f.sl, f.sh, largeur, hauteur, sommes, moyenne, (short *)(void *)z, sortie_vraies, &c);
+        ligne = ligne_vraies;
+    }
+    if (format == IMAGE_JPEG) r = jpeg_decoder(octets, n, s, travail, decodeur, ligne, &c);
+    else if (format == IMAGE_PNG) r = png_decoder_indices(octets, n, fond, travail, decodeur, ligne, p ? ligne_indices : 0, &c);
+    else if (format == IMAGE_WEBP) r = (p ? webp_decoder_ecran : webp_decoder)(octets, n, fond, travail, decodeur, ligne, &c);
+    else r = gif_decoder_indices(octets, n, fond, travail, decodeur, ligne, p ? ligne_indices : 0, &c);
+    if (c.arret) return JPEG_ARRETE;
+    fini = p ? c.reduire->y_arr : c.echelle->y_arr;
+    if (fini < hauteur) {                                 /* une image tronquée : le reste en gris clair */
+        const int gris = !p ? 192 : p->nb ? p->stylo[palette_proche(p, 192, 192, 192)] : 0;
+        for (y = fini; y < hauteur; y++) {
+            memset(stylos + (long)y * c.rangee, gris, (unsigned long)utiles);
+            suivre(&c, y);
+        }
     }
     return r;
 }

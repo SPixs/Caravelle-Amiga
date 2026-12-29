@@ -24,6 +24,10 @@ int webp_info(const unsigned char *octets, unsigned long n, struct WebpInfo *inf
 /* Les lignes RVB, la transparence fondue sur fond (la couleur de la page). Rend un code de jpeg.h. */
 int webp_decoder(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
                  unsigned long taille, JpegLigne ligne, void *ctx);
+/* Pour un écran à palette (S200) : les lignes en voies (trame.h ; ligne reçoit des mots de 32 bits), et sans le lissage des bords de blocs, que la trame cache et qui prend la moitié du temps. Avant la
+   première, ligne est appelée avec y = -1, sans pixels : faut-il s'arrêter ? */
+int webp_decoder_ecran(const unsigned char *octets, unsigned long n, const unsigned char *fond, void *travail,
+                       unsigned long taille, JpegLigne ligne, void *ctx);
 /* Pour les essais : l'image en RVBA 8 bits (largeur × hauteur × 4 octets), sans fond. */
 int webp_decoder_rvba(const unsigned char *octets, unsigned long n, void *travail, unsigned long taille,
                       unsigned char *rvba);

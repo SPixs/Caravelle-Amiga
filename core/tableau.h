@@ -20,19 +20,23 @@
 #define TABLEAU_LIGNES 128       /* lignes de case d'une rangée */
 #define TABLEAU_PAR_LIGNE 64     /* morceaux d'une ligne composée */
 #define TABLEAU_CONNUS 32        /* tableaux dont la mesure complète est retenue pour une relecture (S56) */
+#define TABLEAU_BOITES 8         /* S200 : blocs à fond ouverts dans une case ; au-delà, sans fond ni remplissage */
 #define TABLEAU_RANGEES 8        /* RF21 : places que les mesures de largeur laissent aux mesures des rangées (RF16) */
 
 /* La mesure de toutes les rangées d'un tableau (S56) : son numéro dans la page (ses <table> dans l'ordre, à partir
-   de 1), ses colonnes, leur plus long mot et leur ligne entière. */
+   de 1), ses colonnes, leur plus long mot, leur ligne entière, la largeur que leurs cases demandent (S200 ; 0 sans) et leurs remplissages
+   de côté. */
 struct MesureTableau {
     unsigned short numero, nb;
-    short mini[TABLEAU_COLONNES], maxi[TABLEAU_COLONNES];
+    short mini[TABLEAU_COLONNES], maxi[TABLEAU_COLONNES], voulu[TABLEAU_COLONNES], bords[TABLEAU_COLONNES];
 };
 
 struct LigneCase {
     short fente;                 /* rang de la ligne dans la rangée */
     short debut, nb;             /* ses morceaux dans morceaux[] */
 };
+
+#define TABLEAU_TRAVEES 16       /* S200 : cases sur plusieurs rangées, ouvertes en même temps ; au-delà, elles n'en prennent qu'une */
 
 /* RF90 : une ligne d'une case, à son ordonnée dans la rangée. */
 struct LigneCasePx {
@@ -41,6 +45,15 @@ struct LigneCasePx {
     struct Morceau *morceaux;
     unsigned short h, nb;
     unsigned char type;
+};
+
+/* S200 : une case sur plusieurs rangées (rowspan) : mise en page avec la première, posée avec la dernière, quand sa hauteur est connue. */
+struct Travee {
+    struct LigneCasePx *lignes;
+    struct BandeFond *fonds;
+    long y, haut;                /* où elle commence, ce que prend son contenu */
+    short x0, x1;
+    unsigned char reste, fond, valign;
 };
 
 struct Tableau {
@@ -71,8 +84,8 @@ struct Tableau {
     int cible_px, cible_pc;
     unsigned numero;
     int connu;
-    int mini_tout[TABLEAU_COLONNES], maxi_tout[TABLEAU_COLONNES], nb_tout;
-    int mini_ech[TABLEAU_COLONNES], maxi_ech[TABLEAU_COLONNES], nb_ech;   /* celle de l'échantillon */
+    int mini_tout[TABLEAU_COLONNES], maxi_tout[TABLEAU_COLONNES], voulu_tout[TABLEAU_COLONNES], bords_tout[TABLEAU_COLONNES], nb_tout;
+    int mini_ech[TABLEAU_COLONNES], maxi_ech[TABLEAU_COLONNES], voulu_ech[TABLEAU_COLONNES], nb_ech;   /* celle de l'échantillon */
     struct MesureTableau retenues[TABLEAU_CONNUS];
     int nb_retenues;
     int differences;             /* tableaux dont la mesure complète diffère de celle qui a servi (S60) */
@@ -81,11 +94,18 @@ struct Tableau {
     int sures;                   /* les mesures connues viennent des mêmes octets (la relecture) : pas à refaire (S62) */
     int droite_max;
     /* RF90 : entre deux rangées, en pixels ; la case en cours de mise en page. */
-    int ecart_rangs, commence;
+    int ecart_rangs, commence, ecart_colonnes;   /* S200 : et entre deux colonnes */
+    int serre;                   /* S200 : ses plus longs mots ne tiennent pas : un pixel d'écart et de remplissage */
+    struct { struct BandeFond *fond; short droite; } boites[TABLEAU_BOITES];   /* S200 : les blocs à fond ouverts là où les commandes se rejouent */
+    int nb_boites;
     struct LigneCasePx *premiere_px, *derniere_px;
+    struct Travee travees[TABLEAU_TRAVEES];
+    int nb_travees;
+    unsigned char prises_mesure[TABLEAU_COLONNES], prises[TABLEAU_COLONNES];   /* les rangées à venir où chaque colonne est prise : à la mesure, à la pose */
 };
 
 #define TABLEAU_AUCUN 0xFFFFFFFFUL
+#define TABLEAU_CASE 9           /* octets de ce qui ouvre une case, dans les commandes gardées (CMD_CASE) */
 
 void tableau_ouvrir(struct Tableau *t, struct MiseEnPage *page, struct Reserve *reserve);
 /* Commence un tableau en colonnes, de marge gauche base et de fond donné ; rend 0 sans mémoire (le tableau reste
@@ -108,8 +128,19 @@ void tableau_case(struct Tableau *t, int colspan, int fond, int sans_coupure, in
 void tableau_fin_rangee(struct Tableau *t);
 /* RF90 : l'écart des rangées du tableau qui commence ; la hauteur demandée et les remplissages, en pixels, de la rangée ou de la
    case qui vient d'être ouverte. Sans effet hors du mode au pixel. */
-void tableau_ecart(struct Tableau *t, int px);
+void tableau_ecart(struct Tableau *t, int px, int colonnes);
+/* S200 : la largeur que demande la case qui vient d'être ouverte (width : 0 sans, remplissages compris) ses remplissages de côté, en pixels, et combien de rangées
+   elle prend (rowspan), juste après tableau_case. Sans effet hors du mode au pixel. */
+void tableau_largeur(struct Tableau *t, long px, int gauche, int droite, int rangees);
+/* S200 : à partir d'ici (1), ou plus (0), les blancs ne coupent pas (white-space: nowrap) : la colonne se fait à la place de la ligne. */
+void tableau_insecable(struct Tableau *t, int oui);
+/* S200 : les lignes qui suivent dans la case, au centre (MEP_CENTRE), à droite (MEP_DROITE) ou à gauche (0). */
+void tableau_aligner(struct Tableau *t, int alignement);
 void tableau_pixels(struct Tableau *t, int hauteur, int haut, int bas);
+/* S200 : un bloc à fond (indice de couleur, 0 sans ; coins : BandeFond.rayon) ou à remplissages s'ouvre dans la case en cours, de l'abscisse gauche au bord de la case ; haut et bas :
+   ses remplissages, en rangées ; droite : celui de droite. Chaque tableau_boite a son tableau_fin_boite. */
+void tableau_boite(struct Tableau *t, int fond, int coins, int haut, int gauche, int droite);
+void tableau_fin_boite(struct Tableau *t, int bas);
 /* Ce que la page met dans une case. Hors case, les blocs et sauts sont ignorés, et le texte ouvre une case. Si le
    tableau est déroulé en cours de route, ces appels vont directement à la mise en page de la page. */
 void tableau_texte(struct Tableau *t, const char *texte, int n, int style, unsigned lien);
@@ -125,6 +156,10 @@ void tableau_lineariser(struct Tableau *t);          /* déroule ce qui est gard
    colspan, et la position de leurs commandes dans le tampon ; tableau_derouler rejoue [a, b) comme déroulé (CMD_CASE
    fait 3 octets) ; tableau_garde : la fin du tampon ; tableau_fin_deroule : le tableau n'est plus actif. */
 int tableau_deux_cases(const struct Tableau *t, unsigned long *c1, unsigned long *c2);
+int tableau_une_case(const struct Tableau *t, unsigned long *c1);    /* S200 : la rangée en cours n'a-t-elle encore qu'une case ? Où elle commence */
+int tableau_fond_case(const struct Tableau *t, unsigned long c);   /* S200 : le fond de la case qui y commence (le sien, celui de sa rangée, celui du tableau), 0 sans */
+/* S200 : la largeur que demande la case dont la commande est en c, 0 sans. */
+int tableau_voulu_case(const struct Tableau *t, unsigned long c);
 void tableau_derouler(struct Tableau *t, unsigned long a, unsigned long b);
 unsigned long tableau_garde(const struct Tableau *t);
 void tableau_fin_deroule(struct Tableau *t);

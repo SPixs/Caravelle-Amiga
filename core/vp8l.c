@@ -121,6 +121,8 @@ struct Decodeur {
     struct Transformation t[TRANSFORMATIONS];
     int nb_t, vues;
     unsigned char *vert;         /* S171 : la sortie n'est que le vert de chaque pixel */
+    int (*arret)(void *ctx);     /* faut-il s'arrêter ? NULL : jamais */
+    void *arret_ctx;
 };
 
 static const unsigned char ordre_longueurs[19] = {17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -337,19 +339,22 @@ static int pixels(struct Decodeur *d, unsigned long *px, int largeur, int hauteu
     struct Lecteur *l = &d->l;
     unsigned long total = (unsigned long)largeur * (unsigned long)hauteur, i = 0;
     unsigned long taille_cache = cache ? 1UL << bits_cache : 0;
-    int x = 0, y = 0, ancien_y = -1;
+    int x = 0, y = 0, ancien_y = -1, change = 0;         /* change : la colonne où le groupe peut changer, sur cette rangée */
     const struct Groupe *g = groupes;
     while (i < total) {
         int s;
-        if (meta) {
+        if (y != ancien_y) {                              /* une rangée de plus : les données suivent-elles ? */
+            if (depasse(l)) return VP8L_ABIME;
+            if (d->arret && d->arret(d->arret_ctx)) return VP8L_ARRETE;
+            ancien_y = y;
+            change = 0;
+        }
+        if (meta && x >= change) {
             unsigned long k = (meta[(unsigned long)(y >> meta_bits) * (unsigned long)meta_l + (unsigned long)(x >> meta_bits)]
                                >> 8) & 0xFFFF;
             if (k >= (unsigned long)nb) return VP8L_ABIME;
             g = &groupes[k];
-        }
-        if (y != ancien_y) {                              /* une rangée de plus : les données suivent-elles ? */
-            if (depasse(l)) return VP8L_ABIME;
-            ancien_y = y;
+            change = ((x >> meta_bits) + 1) << meta_bits;
         }
         {                                                 /* RC6 : les bits dans des variables, les quatre codes à la suite */
             unsigned long acc = l->acc;
@@ -591,11 +596,6 @@ static unsigned long moyenne(unsigned long a, unsigned long b)
     return (((a ^ b) & 0xFEFEFEFEUL) >> 1) + (a & b);
 }
 
-static int comp(unsigned long p, int decalage)
-{
-    return (int)((p >> decalage) & 0xFF);
-}
-
 static int borne255(int v)
 {
     return v < 0 ? 0 : v > 255 ? 255 : v;
@@ -619,24 +619,33 @@ static unsigned long choisir(unsigned long g, unsigned long h, unsigned long hg)
     return d < 0 ? g : h;
 }
 
-static unsigned long ajout_sous_complet(unsigned long a, unsigned long b, unsigned long c)
+/* S200 : deux composantes à la fois, chacune sur 16 bits (DEUX, puis DEUX du pixel décalé de 8), 256 de plus que leur valeur, qui ne descend alors pas sous zéro. */
+#define DEUX(p) ((p) & 0x00FF00FFUL)
+#define PAR_DEUX(n) ((n) * 0x00010001UL)
+/* Ramenées entre 0 et 255 : 255 si le bit 9 est mis, 0 si ni lui ni le bit 8 ne le sont. */
+static inline unsigned long borner_deux(unsigned long v)
 {
-    unsigned long r = 0;
-    int k;
-    for (k = 0; k < 32; k += 8)
-        r |= (unsigned long)borne255(comp(a, k) + comp(b, k) - comp(c, k)) << k;
-    return r;
+    if ((v ^ PAR_DEUX(256UL)) & PAR_DEUX(768UL)) {
+        const unsigned long trop = v >> 1 & PAR_DEUX(256UL), bon = (v & PAR_DEUX(256UL)) | trop;
+        v = (v & (bon - (bon >> 8))) | (trop - (trop >> 8));
+    }
+    return DEUX(v);
 }
 
+static unsigned long ajout_sous_complet(unsigned long a, unsigned long b, unsigned long c)
+{
+    return borner_deux(DEUX(a) + DEUX(b) + PAR_DEUX(256UL) - DEUX(c)) | borner_deux(DEUX(a >> 8) + DEUX(b >> 8) + PAR_DEUX(256UL) - DEUX(c >> 8)) << 8;
+}
+
+/* x + (x - y) / 2, l'écart divisé vers zéro. */
+static inline unsigned long moitie_deux(unsigned long x, unsigned long y)
+{
+    const unsigned long e = x + PAR_DEUX(256UL) - y;     /* l'écart ; négatif, son bit 8 est nul, et il lui faut une unité de plus */
+    return borner_deux(x + ((e + (~e >> 8 & PAR_DEUX(1UL))) >> 1 & PAR_DEUX(511UL)) + PAR_DEUX(128UL));
+}
 static unsigned long ajout_sous_moitie(unsigned long a, unsigned long b)
 {
-    unsigned long r = 0;
-    int k;
-    for (k = 0; k < 32; k += 8) {
-        int x = comp(a, k), y = comp(b, k);
-        r |= (unsigned long)borne255(x + (x - y) / 2) << k;
-    }
-    return r;
+    return moitie_deux(DEUX(a), DEUX(b)) | moitie_deux(DEUX(a >> 8), DEUX(b >> 8)) << 8;
 }
 
 static unsigned long predire(int mode, unsigned long g, unsigned long h, unsigned long hg, unsigned long hd)
@@ -659,7 +668,9 @@ static unsigned long predire(int mode, unsigned long g, unsigned long h, unsigne
     }
 }
 
-static void defaire_predicteur(const struct Transformation *t, unsigned long *px, int hauteur)
+/* Les deux plus longues demandent, toutes les seize rangées, s'il faut s'arrêter : l'image reste alors à moitié faite, et flux le dit. */
+#define ARRETER(d) ((d)->arret && (d)->arret((d)->arret_ctx))
+static int defaire_predicteur(const struct Decodeur *d, const struct Transformation *t, unsigned long *px, int hauteur)
 {
     int w = t->largeur, tw = (int)arrondi_haut((unsigned long)w, t->bits), x, y;
     px[0] = additionner(px[0], 0xFF000000UL);
@@ -667,6 +678,7 @@ static void defaire_predicteur(const struct Transformation *t, unsigned long *px
     for (y = 1; y < hauteur; y++) {
         unsigned long *ligne = px + (unsigned long)y * (unsigned long)w, *haut = ligne - w;
         const unsigned long *modes = t->donnees + (unsigned long)(y >> t->bits) * (unsigned long)tw;
+        if (!(y & 15) && ARRETER(d)) return VP8L_ARRETE;
         ligne[0] = additionner(ligne[0], haut[0]);
         /* haut[w] est ligne[0], déjà défait : le pixel haut-droit de la dernière colonne (RFC 9649, 3.5.1) */
         for (x = 1; x < w;) {                             /* RC6 : une tuile a un seul mode */
@@ -682,31 +694,49 @@ static void defaire_predicteur(const struct Transformation *t, unsigned long *px
             }
         }
     }
+    return VP8L_OK;
 }
 
 /* Le delta d'une transformation de couleur : (t × c) >> 5 en entiers de 8 bits signés ; seuls ses 8 bits faibles
    servent, que le décalage étende le signe ou non (RFC 9649, 3.5.2). */
-static int delta_couleur(int t, int c)
+static inline unsigned delta_couleur(int t, unsigned long c)   /* c : ses huit bits de poids faible */
 {
-    long p = (long)(t >= 128 ? t - 256 : t) * (long)(c >= 128 ? c - 256 : c);
-    return (int)(((unsigned long)p >> 5) & 0xFF);
+    int p = (signed char)c;
+#ifdef __mc68020__
+    __asm__("muls%.w %1,%0" : "+d"(p) : "d"(t) : "cc");  /* gcc le ferait en 32 bits */
+#else
+    p *= t;
+#endif
+    return (unsigned)p >> 5;
 }
 
-static void defaire_couleur(const struct Transformation *t, unsigned long *px, int hauteur)
+static int defaire_couleur(const struct Decodeur *d, const struct Transformation *t, unsigned long *px, int hauteur)
 {
     int w = t->largeur, tw = (int)arrondi_haut((unsigned long)w, t->bits), x, y;
     for (y = 0; y < hauteur; y++) {
+        if (!(y & 15) && ARRETER(d)) return VP8L_ARRETE;
         const unsigned long *m = t->donnees + (unsigned long)(y >> t->bits) * (unsigned long)tw;
         unsigned long *p = px + (unsigned long)y * (unsigned long)w;
-        for (x = 0; x < w; x++) {
-            unsigned long e = m[x >> t->bits], a = p[x];
-            int vert = comp(a, 8), rouge = comp(a, 16), bleu = comp(a, 0);
-            rouge = (rouge + delta_couleur((int)(e & 0xFF), vert)) & 0xFF;
-            bleu = (bleu + delta_couleur((int)((e >> 8) & 0xFF), vert) + delta_couleur((int)((e >> 16) & 0xFF), rouge))
-                   & 0xFF;
-            p[x] = (a & 0xFF00FF00UL) | ((unsigned long)rouge << 16) | (unsigned long)bleu;
+        for (x = 0; x < w;) {                             /* par tuile : ses trois facteurs, souvent nuls */
+            const unsigned long e = m[x >> t->bits];
+            const int vr = (signed char)e, vb = (signed char)(e >> 8), rb = (signed char)(e >> 16);
+            int fin = ((x >> t->bits) + 1) << t->bits;
+            if (fin > w) fin = w;
+            if (!(vr | vb | rb)) {
+                x = fin;
+                continue;
+            }
+            for (; x < fin; x++) {
+                const unsigned long a = p[x], v = a >> 8;
+                unsigned long rouge = a >> 16, bleu = a;
+                if (vr) rouge += delta_couleur(vr, v);
+                if (vb) bleu += delta_couleur(vb, v);
+                if (rb) bleu += delta_couleur(rb, rouge);
+                p[x] = (a & 0xFF00FF00UL) | (rouge & 0xFF) << 16 | (bleu & 0xFF);
+            }
         }
     }
+    return VP8L_OK;
 }
 
 static void defaire_vert(unsigned long *px, unsigned long n)
@@ -834,16 +864,17 @@ static int flux(struct Decodeur *d, int largeur, int hauteur, unsigned long *arg
         if (d->vert) {
             if (t->type == T_PREDICTEUR) defaire_predicteur_vert(t, d->vert, hauteur);
             else if (t->type == T_INDEX) defaire_index_vert(t, d->vert, hauteur);
-        } else if (t->type == T_PREDICTEUR) defaire_predicteur(t, argb, hauteur);
-        else if (t->type == T_COULEUR) defaire_couleur(t, argb, hauteur);
+        } else if (t->type == T_PREDICTEUR) r = defaire_predicteur(d, t, argb, hauteur);
+        else if (t->type == T_COULEUR) r = defaire_couleur(d, t, argb, hauteur);
         else if (t->type == T_VERT) defaire_vert(argb, (unsigned long)t->largeur * (unsigned long)hauteur);
         else defaire_index(t, argb, hauteur);
+        if (r != VP8L_OK || ARRETER(d)) return VP8L_ARRETE;
     }
     return VP8L_OK;
 }
 
 static int decoder(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb, unsigned char *vert,
-                   void *travail, unsigned long taille, int entete)
+                   void *travail, unsigned long taille, int entete, int (*arret)(void *ctx), void *ctx)
 {
     struct Pile p;
     struct Decodeur *dec;
@@ -856,6 +887,8 @@ static int decoder(const unsigned char *d, unsigned long n, int largeur, int hau
     if (!dec) return VP8L_TRAVAIL;
     dec->pile = p;
     dec->vert = vert;
+    dec->arret = arret;
+    dec->arret_ctx = ctx;
     lecteur_ouvrir(&dec->l, d, n);
     if (entete) {
         if (n < 5 || d[0] != 0x2F) return VP8L_ABIME;
@@ -892,19 +925,24 @@ unsigned long vp8l_travail(int largeur, int hauteur)
 
 int vp8l_decoder(const unsigned char *d, unsigned long n, unsigned long *argb, void *travail, unsigned long taille)
 {
+    return vp8l_decoder_arret(d, n, argb, travail, taille, 0, 0);
+}
+
+int vp8l_decoder_arret(const unsigned char *d, unsigned long n, unsigned long *argb, void *travail, unsigned long taille, int (*arret)(void *ctx), void *ctx)
+{
     int largeur, hauteur, alpha, r;
     if ((r = vp8l_info(d, n, &largeur, &hauteur, &alpha)) != VP8L_OK) return r;
-    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 1);
+    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 1, arret, ctx);
 }
 
 int vp8l_decoder_brut(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned long *argb,
                       void *travail, unsigned long taille)
 {
-    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 0);
+    return decoder(d, n, largeur, hauteur, argb, 0, travail, taille, 0, 0, 0);
 }
 
 int vp8l_decoder_vert(const unsigned char *d, unsigned long n, int largeur, int hauteur, unsigned char *vert,
                       void *travail, unsigned long taille)
 {
-    return decoder(d, n, largeur, hauteur, 0, vert, travail, taille, 0);
+    return decoder(d, n, largeur, hauteur, 0, vert, travail, taille, 0, 0, 0);
 }

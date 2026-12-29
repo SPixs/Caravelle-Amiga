@@ -47,6 +47,7 @@ struct Gabarit {
     int ligne_taille[7];         /* la hauteur de ligne de chaque taille (S43) ; [0] = hauteur_ligne (MEP_TAILLES) */
     struct Lisse *lisse;         /* RF85 : les lettres lissées (Rivage Horizon), à leur vraie taille ; NULL : les tables chasse */
     int interligne_css;          /* RF11 : 1 si une ligne prend aussi le line-height de ses morceaux (Horizon) */
+    int au_pixel;                /* S200 : 1 si des polices en points se mettent aussi en page au pixel (RF90) ; les lettres lissées, toujours */
 };
 
 /* La table de chasse d'un style : le gras et l'italique (deux bits), et la police du texte préformaté (S31). */
@@ -101,8 +102,34 @@ struct BandeFond {
     struct BandeFond *suivante;
     long y, h;                   /* y : -1 tant que rien n'est posé dans le bloc */
     short x, l;
-    unsigned char couleur, bord, rayon;   /* indice de fond ; jusqu'aux bords de la vue (RF57) ; coins arrondis (RF89) */
+    unsigned char couleur, bord, rayon;   /* indice de fond, 0 : rien que son cadre ; jusqu'aux bords de la vue (RF57) ; coins arrondis (RF89) */
+    unsigned char cadre, trait;  /* S200 : la couleur de sa bordure (indice de la page, 0 sans), et son épaisseur en pixels du CSS */
 };
+
+/* S200 : ce qu'une rangée d'un cadre a de peint, pour les deux peintres (peinture.c, src/vue.c) : le même, au point près. Un coin rond prend les points dont le centre est dedans ; hp :
+   la hauteur d'un point de l'écran en pixels du CSS. */
+static inline int mep_retrait_coin(int r, int hp, int j)     /* ce que le coin laisse vide dans sa rangée j, comptée du bord */
+{
+    const long dy = 2L * r - (2L * j + 1) * hp;
+    int i = 0;
+    while (i < r && (2L * (r - i) - 1) * (2L * (r - i) - 1) + dy * dy > 4L * r * r) i++;
+    return i;
+}
+struct CadreRangee { int g0, d0, g1, d1; };                  /* peint de g0 à d0, sauf de g1 à d1 (d1 < g1 : tout) */
+static inline void mep_cadre_rangee(int l, int h, int hp, int rayon, int trait, int y, struct CadreRangee *c)
+{
+    const int ey = (trait + hp - 1) / hp, max = (l < h * hp ? l : h * hp) / 2, b = h - 1 - y, j = y < b ? y : b;   /* j : du bord le plus proche */
+    int r = rayon & 31, k;
+    if (r > max) r = max;
+    if (rayon & (y < b ? 0x20 : 0x40)) r = 0;                /* des coins carrés */
+    c->g0 = j * hp < r ? mep_retrait_coin(r, hp, j) : 0;
+    c->d0 = l - 1 - c->g0;
+    c->g1 = 1, c->d1 = 0;
+    if (j < ey) return;
+    k = r - trait;
+    c->g1 = trait + (k > 0 && (j - ey) * hp < k ? mep_retrait_coin(k, hp, j - ey) : 0);
+    c->d1 = l - 1 - c->g1;
+}
 
 #define MEP_PAQUET 256           /* lignes par paquet de l'index */
 #define MEP_PAQUETS 512          /* donc 131 072 lignes au plus */
@@ -231,6 +258,8 @@ struct MiseEnPage {
        (mep_poser) ou de devenir la colonne (mep_colonne) : chaque ligne suivante de la page porte alors, devant
        ses morceaux, ceux de la ligne de même rang de la colonne, tant qu'il en reste. */
     int mise_de_cote;            /* une mise de côté est en cours */
+    struct BandeFond *bande_cote, *bande_colonne;   /* S200 : le dernier fond posé avant elle ; celui de la colonne, jusqu'à ce qu'elle finisse */
+    struct BandeFond *bande_suite;                  /* S203 : celui de ce qui est à côté d'elle, de même */
     int limite;                  /* au-delà de ce bord droit, la mise de côté s'arrête : trop large */
     struct Ligne mises[MEP_COLONNE];
     unsigned char mises_alignement[MEP_COLONNE];   /* l'alignement de chacune, appliqué si elle est posée (S52) */
@@ -336,6 +365,7 @@ int mep_mettre_de_cote(struct MiseEnPage *m, int limite);
 /* RF85 : la largeur d'un morceau de texte, en pixels (arrondie), avec les polices du gabarit ; celle d'un texte, en 64es. */
 int mep_largeur_morceau(const struct Gabarit *g, const struct Morceau *d);
 long mep_largeur64(const struct Gabarit *g, int style, const char *t, int n);
+const unsigned char *mep_chasses(const struct Gabarit *g, int style);   /* les chasses d'un style, en pixels, par caractère (0xA0 : celle de l'espace) ; NULL si ses lettres sont lissées */
 /* RF85 : la hauteur que demandent les textes lissés d'une ligne et, dans *base, leur ligne de base commune : chacun prend son
    line-height, partagé au-dessus et au-dessous de ses lettres, comme chez Chrome. 0 sans texte lissé. */
 int mep_hauteur_lisse(const struct Gabarit *g, const struct Morceau *d, int nb, int *base);
@@ -343,7 +373,9 @@ int mep_bord_images(const struct MiseEnPage *m, const struct Morceau *morceaux, 
 int mep_bord_droit(const struct MiseEnPage *m, const struct Morceau *morceaux, int nb);
 int mep_fin_de_cote(struct MiseEnPage *m);
 void mep_poser(struct MiseEnPage *m);
-void mep_colonne(struct MiseEnPage *m, int largeur);
+void mep_colonne(struct MiseEnPage *m, int largeur, int couleur);
+/* S203 : au pixel, juste après mep_colonne : le fond de ce qui vient à côté d'elle, de x à d, jusqu'au bas de la plus haute des deux. */
+void mep_fond_suite(struct MiseEnPage *m, int couleur, int x, int d);
 void mep_fin_colonne(struct MiseEnPage *m);
 void mep_regle(struct MiseEnPage *m);         /* <hr> */
 /* RF43 : un trait épais (une bordure du bas CSS) : une ligne qui porte une bande de fond de la marge au bord, de

@@ -54,7 +54,7 @@ extern struct ExecBase *SysBase;
 /* Une alerte du système : son numéro, la tâche, sa pile ; écrite si la tâche peut parler à AmigaDOS. Puis la vraie alerte. */
 static APTR alerte_avant;
 static ULONG alerte_prise;
-__attribute__((used)) void alerte_dire(ULONG numero, ULONG *pile)
+__attribute__((used)) __stdargs void alerte_dire(ULONG numero, ULONG *pile)
 {
     static ULONG o[4 + 256];
     static char nom[40];

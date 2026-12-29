@@ -9,6 +9,8 @@
  *   'H'                        une règle horizontale
  *   'I' image(2) lien(2) largeur(2) lignes   une image (S24)
  *   'P' hauteur(2) haut bas   au pixel (RF90) : la hauteur demandée d'une rangée ou d'une case, ses remplissages
+ *   'O' fond coins haut gauche(2) droite   au pixel (S200) : un bloc à fond ou à remplissages s'ouvre dans la case, à gauche du bord du tableau (signé), à droite de celui de la case
+ *   'F' bas                    il se ferme
  * Les nombres de deux octets sont rangés poids fort en tête, pour un résultat identique sur l'Amiga et le PC. */
 #include "html.h"
 #include "tableau.h"
@@ -20,7 +22,7 @@
 #define CASE_SANS_COUPURE 0x80
 
 enum { CMD_RANGEE = 'R', CMD_CASE = 'C', CMD_TEXTE = 'T', CMD_BLOC = 'B', CMD_SAUT = 'S', CMD_REGLE = 'H',
-       CMD_IMAGE = 'I', CMD_PIXELS = 'P' };
+       CMD_IMAGE = 'I', CMD_PIXELS = 'P', CMD_BOITE = 'O', CMD_FIN_BOITE = 'F', CMD_INSECABLE = 'N', CMD_ALIGNE = 'A' };
 
 static unsigned lire2(const unsigned char *p) { return ((unsigned)p[0] << 8) | p[1]; }
 
@@ -30,24 +32,21 @@ static void ecrire2(unsigned char *p, unsigned v)
     p[1] = (unsigned char)v;
 }
 
-/* Longueur de la commande qui commence en p. */
-static unsigned long taille(const unsigned char *p)
+/* Longueur de la commande qui commence en p. CMD_CASE : colspan, fond et alignement, alignement vertical (S54), largeur demandée et remplissages de côté (S200) ; CMD_TEXTE : 9 et son texte (RF11 : l'octet de l'interligne ;
+   RF85 : celui de la police). */
+static const unsigned char tailles[128] = {[CMD_RANGEE] = 2, [CMD_CASE] = TABLEAU_CASE, [CMD_TEXTE] = 9, [CMD_BLOC] = 4, [CMD_SAUT] = 1, [CMD_REGLE] = 1, [CMD_IMAGE] = 8, [CMD_PIXELS] = 5,
+                                           [CMD_BOITE] = 7, [CMD_FIN_BOITE] = 2, [CMD_INSECABLE] = 2, [CMD_ALIGNE] = 2};
+static inline unsigned long taille(const unsigned char *p)
 {
-    switch (p[0]) {
-    case CMD_RANGEE: return 2;
-    case CMD_CASE: return 4;                         /* colspan, fond et alignement, alignement vertical (S54) */
-    case CMD_TEXTE: return 9 + lire2(p + 5);   /* RF11 : l'octet de l'interligne ; RF85 : celui de la police */
-    case CMD_BLOC: return 4;
-    case CMD_IMAGE: return 8;
-    case CMD_PIXELS: return 5;
-    default: return 1;
-    }
+    const unsigned c = p[0], n = c < 128 && tailles[c] ? tailles[c] : 1;
+    return c == CMD_TEXTE ? n + lire2(p + 5) : n;
 }
 
 static int espace(const struct Tableau *t, int style)
 {
     static const char blanc = ' ';
-    int w = (int)((mep_largeur64(t->page->g, style, &blanc, 1) + 32) >> 6);
+    const unsigned char *ch = mep_chasses(t->page->g, style);
+    int w = ch ? ch[' '] : (int)((mep_largeur64(t->page->g, style, &blanc, 1) + 32) >> 6);
     return w ? w : 8;
 }
 
@@ -105,8 +104,9 @@ int tableau_debut(struct Tableau *t, int base, int fond, int place)
     t->numero = 0;
     t->connu = 0;
     t->nb_tout = 0;
-    t->ecart_rangs = t->commence = 0;
-    for (int j = 0; j < TABLEAU_COLONNES; j++) t->mini_tout[j] = t->maxi_tout[j] = 0;
+    t->ecart_rangs = t->commence = t->nb_boites = 0;
+    for (int j = 0; j < TABLEAU_COLONNES; j++) t->mini_tout[j] = t->maxi_tout[j] = t->voulu_tout[j] = t->bords_tout[j] = t->prises[j] = t->prises_mesure[j] = 0;
+    t->nb_travees = 0;
     return 1;
 }
 
@@ -124,11 +124,14 @@ void tableau_cible(struct Tableau *t, int px, int pc, unsigned numero)
             for (k = 0; k < t->connues[j].nb; k++) {
                 t->mini_tout[k] = t->connues[j].mini[k];
                 t->maxi_tout[k] = t->connues[j].maxi[k];
+                t->voulu_tout[k] = t->connues[j].voulu[k];
+                t->bords_tout[k] = t->connues[j].bords[k];
             }
             t->nb_tout = t->connues[j].nb;
             for (k = 0; k < TABLEAU_COLONNES; k++) {     /* celle qui sert, pour comparer à la fin (S60) */
                 t->mini_ech[k] = k < t->nb_tout ? t->connues[j].mini[k] : 0;
                 t->maxi_ech[k] = k < t->nb_tout ? t->connues[j].maxi[k] : 0;
+                t->voulu_ech[k] = k < t->nb_tout ? t->connues[j].voulu[k] : 0;
             }
             t->nb_ech = t->nb_tout;
             t->connu = 1;
@@ -138,6 +141,28 @@ void tableau_cible(struct Tableau *t, int px, int pc, unsigned numero)
 }
 
 /* ---- rejouer des commandes dans une mise en page ---- */
+
+/* S200 : un bloc à fond ou à remplissages dans une case : son rectangle, ses vides, le bord droit de son contenu. */
+static void boite_ouvrir(struct Tableau *t, struct MiseEnPage *m, const unsigned char *c, int x0)
+{
+    const int k = t->nb_boites++;
+    if (k >= TABLEAU_BOITES) return;
+    t->boites[k].droite = (short)m->droite;
+    t->boites[k].fond = 0;
+    if (c[1]) t->boites[k].fond = mep_bande_ouvrir(m, c[1], x0 + (short)lire2(c + 4), m->droite, 0, c[2]);
+    if (c[3]) mep_ligne_cale(m, c[3]);
+    if (c[6]) mep_largeur(m, m->droite - c[6]);
+}
+
+static void boite_fermer(struct Tableau *t, struct MiseEnPage *m, int bas)
+{
+    const int k = --t->nb_boites;
+    if (k < 0) t->nb_boites = 0;
+    if (k < 0 || k >= TABLEAU_BOITES) return;
+    if (bas) mep_ligne_cale(m, bas);
+    if (t->boites[k].fond) mep_bande_fermer(m, t->boites[k].fond);
+    mep_largeur(m, t->boites[k].droite);
+}
 
 /* Les commandes [a, b) ; deroule : un tableau déroulé (rangées et cases deviennent des blocs), sinon une case
    placée à partir de x0 (une case de trop, fondue dans la précédente, en est séparée par une espace). */
@@ -182,6 +207,15 @@ static void rejouer(struct Tableau *t, struct MiseEnPage *m, unsigned long a, un
         case CMD_IMAGE:
             mep_image(m, lire2(c + 1), lire2(c + 3), (int)lire2(c + 5), c[7]);
             break;
+        case CMD_BOITE:
+            boite_ouvrir(t, m, c, x0);
+            break;
+        case CMD_FIN_BOITE:
+            boite_fermer(t, m, c[1]);
+            break;
+        case CMD_ALIGNE:
+            mep_aligner(m, c[1]);
+            break;
         default:
             break;
         }
@@ -215,6 +249,24 @@ int tableau_deux_cases(const struct Tableau *t, unsigned long *c1, unsigned long
     return nb == 2;
 }
 
+int tableau_une_case(const struct Tableau *t, unsigned long *c1)
+{
+    unsigned long a = t->debut;
+    int nb = 0;
+    if (!t->actif || !t->en_rangee || !t->en_case) return 0;
+    for (; a < t->n; a += taille(t->tampon + a))
+        if (t->tampon[a] == CMD_CASE && !nb++) *c1 = a;
+    return nb == 1;
+}
+
+int tableau_voulu_case(const struct Tableau *t, unsigned long c) { return (int)lire2(t->tampon + c + 4); }
+
+int tableau_fond_case(const struct Tableau *t, unsigned long c)
+{
+    const int f = t->tampon[c + 2] & CASE_FOND;
+    return f ? f : t->tampon[t->debut + 1] ? t->tampon[t->debut + 1] : t->fond;
+}
+
 void tableau_derouler(struct Tableau *t, unsigned long a, unsigned long b)
 {
     if (t->actif) rejouer(t, t->page, a, b < t->n ? b : t->n, t->base, 1);
@@ -246,12 +298,14 @@ static void mesurer(const struct Tableau *t, unsigned long a, unsigned long b, i
     /* RF85 : en 64es de pixel ; blanc : la largeur d'une espace en attente avant la suite */
     long mot = 0, ligne = 0, blanc = 0;
     int collees = 0;                                /* largeur des images qui se suivent sans blanc */
+    int insecable = 0;                              /* S200 : white-space: nowrap : la ligne entière est un mot */
     while (a < b) {
         const unsigned char *c = t->tampon + a;
         if (c[0] == CMD_TEXTE) {
             int n = (int)lire2(c + 5), i, style = c[1] | MEP_COULEUR(c[2]) | MEP_POLICE(c[8]);   /* la taille avec la couleur (S44) */
             static const char espace_seule = ' ';
-            long sp = mep_largeur64(t->page->g, style, &espace_seule, 1);
+            const unsigned char *ch = mep_chasses(t->page->g, style);   /* S200 : lettre par lettre, sans appel */
+            long sp = ch ? (long)ch[' '] << 6 : mep_largeur64(t->page->g, style, &espace_seule, 1);
             if (n) collees = 0;                      /* un blanc ou du texte sépare les images */
             for (i = 0; i < n; i++) {
                 unsigned char x = c[9 + i];              /* RF11, RF85 : après l'interligne et la police */
@@ -265,13 +319,20 @@ static void mesurer(const struct Tableau *t, unsigned long a, unsigned long b, i
                     ligne += blanc + sp;
                     blanc = 0;
                 } else if (x == ' ' || x == '\n' || x == '\t') {
+                    if (ligne) blanc = sp;
+                    if (insecable > 0) continue;
                     if (PX(mot) > *mini) *mini = PX(mot);
                     mot = 0;
-                    if (ligne) blanc = sp;
                 } else {
-                    long w = mep_largeur64(t->page->g, style, (const char *)c + 9 + i - (i && mot), 1 + (i && mot));
-                    if (i && mot) w -= mep_largeur64(t->page->g, style, (const char *)c + 8 + i, 1);   /* avec son crénage */
+                    long w;
+                    if (ch) {
+                        w = (long)ch[x == 0xA0 ? ' ' : x] << 6;
+                    } else {
+                        w = mep_largeur64(t->page->g, style, (const char *)c + 9 + i - (i && mot), 1 + (i && mot));
+                        if (i && mot) w -= mep_largeur64(t->page->g, style, (const char *)c + 8 + i, 1);   /* avec son crénage */
+                    }
                     ligne += blanc;
+                    if (mot) mot += blanc;               /* un blanc qui ne coupe pas */
                     blanc = 0;
                     mot += w;
                     ligne += w;
@@ -292,6 +353,12 @@ static void mesurer(const struct Tableau *t, unsigned long a, unsigned long b, i
             if (collees > *mini) *mini = collees;
             ligne += blanc + (long)w * 64;
             blanc = 0;
+        } else if (c[0] == CMD_INSECABLE) {
+            insecable += c[1] ? 1 : -1;
+            if (insecable <= 0 && blanc) {
+                if (PX(mot) > *mini) *mini = PX(mot);
+                mot = 0;
+            }
         }
         a += taille(c);
     }
@@ -302,7 +369,7 @@ static void mesurer(const struct Tableau *t, unsigned long a, unsigned long b, i
 /* Les cases d'une rangée [a, b) : début et fin de leurs commandes, colspan, fond. */
 struct Case {
     unsigned long debut, fin;
-    int span, fond, sans_coupure, alignement, valign;
+    int span, fond, sans_coupure, alignement, valign, voulu, rg, rd, rangees, col;
 };
 
 static int cases_de(const struct Tableau *t, unsigned long a, unsigned long b, struct Case *cases)
@@ -312,7 +379,11 @@ static int cases_de(const struct Tableau *t, unsigned long a, unsigned long b, s
         const unsigned char *c = t->tampon + a;
         if (c[0] == CMD_CASE && nb < TABLEAU_CASES) {
             if (nb) cases[nb - 1].fin = a;
-            cases[nb].debut = a + 4;
+            cases[nb].debut = a + TABLEAU_CASE;
+            cases[nb].voulu = (int)lire2(c + 4);
+            cases[nb].rg = c[6];
+            cases[nb].rd = c[7];
+            cases[nb].rangees = c[8];
             cases[nb].span = c[1];
             cases[nb].fond = c[2] & CASE_FOND;
             cases[nb].sans_coupure = (c[2] & CASE_SANS_COUPURE) != 0;
@@ -326,28 +397,48 @@ static int cases_de(const struct Tableau *t, unsigned long a, unsigned long b, s
     return nb;
 }
 
+/* La colonne de chaque case d'une rangée : celles qu'une case d'au-dessus prend encore (rowspan) se sautent (S200). Rend le nombre de colonnes vues. */
+static int placer_colonnes(struct Case *cases, int nc, unsigned char *prises)
+{
+    unsigned char neuves[TABLEAU_COLONNES] = {0};
+    int k, j, col = 0, fin = 0;
+    for (k = 0; k < nc; k++) {
+        const int span = cases[k].span ? cases[k].span : 1;
+        while (col < TABLEAU_COLONNES && prises[col]) col++;
+        cases[k].col = col;
+        for (j = col; cases[k].rangees > 1 && j < col + span && j < TABLEAU_COLONNES; j++) neuves[j] = (unsigned char)(cases[k].rangees - 1);
+        col += span;
+    }
+    for (j = 0; j < TABLEAU_COLONNES; j++) {
+        if (prises[j]) fin = j + 1, prises[j]--;
+        if (neuves[j]) prises[j] = neuves[j];
+    }
+    return col > fin ? col : fin;
+}
+
 /* Ajoute à mini et maxi la mesure des rangées complètes [a, fin) du tampon : par colonne, le plus long mot et la
    ligne entière. Rend le nombre de colonnes vues. */
-static int mesurer_rangees(const struct Tableau *t, unsigned long a, unsigned long fin, int *mini, int *maxi)
+static int mesurer_rangees(struct Tableau *t, unsigned long a, unsigned long fin, int *mini, int *maxi, int *voulu, int *bords)
 {
     int nb = 0;
     struct Case cases[TABLEAU_CASES];
     while (a < fin) {                                    /* une rangée à la fois */
         unsigned long b = a + 1;
         while (b < fin && t->tampon[b] != CMD_RANGEE) b += taille(t->tampon + b);
-        int nc = cases_de(t, a, b, cases), k, col = 0;
+        int nc = cases_de(t, a, b, cases), k, col, colonnes = placer_colonnes(cases, nc, t->prises_mesure);
         for (k = 0; k < nc; k++) {
-            int span = cases[k].span ? cases[k].span : 1;
+            col = cases[k].col;
             if (cases[k].span == 1 && col < TABLEAU_COLONNES) {
                 int mot = 0, ligne = 0;
                 mesurer(t, cases[k].debut, cases[k].fin, &mot, &ligne);
                 if (cases[k].sans_coupure) mot = ligne;  /* <td nowrap> : la ligne entière (S39) */
+                if (cases[k].rg + cases[k].rd > bords[col]) bords[col] = cases[k].rg + cases[k].rd;   /* S200 */
                 if (mot > mini[col]) mini[col] = mot;
                 if (ligne > maxi[col]) maxi[col] = ligne;
+                if (cases[k].voulu > voulu[col]) voulu[col] = cases[k].voulu;
             }
-            col += span;
         }
-        if (col > nb) nb = col;
+        if (colonnes > nb) nb = colonnes;
         a = b;
     }
     return nb;
@@ -360,47 +451,72 @@ static int mesurer_rangees(const struct Tableau *t, unsigned long a, unsigned lo
    - les plus longs mots tiennent : chaque colonne reçoit son plus long mot, puis le reste au prorata de ce qui lui
      manque pour tenir sur une ligne ;
    - sinon chaque colonne à son plus long mot, et le tableau déborde de sa place (Chrome ne coupe pas les mots).
-   Une colonne vide partout a une largeur nulle. */
+   Une colonne vide partout a une largeur nulle.
+   S200 : une colonne dont une case demande une largeur (width) la prend à la place de sa ligne entière, sans descendre sous son plus long mot ; quand tout ne tient pas, elle passe
+   avant les autres ; et la place qui reste va à celles qui n'ont rien demandé, s'il y en a. */
 static void fixer(struct Tableau *t)
 {
     int mini[TABLEAU_COLONNES], maxi[TABLEAU_COLONNES], j, nb = t->nb_tout, pleines = 0;
-    long smin = 0, smax = 0;
+    long smin, smax, sdit, slibre;       /* sdit : les colonnes à largeur demandée à cette largeur, les autres à leur plus long mot ; slibre : ces autres, entières */
     if (nb > TABLEAU_COLONNES) nb = TABLEAU_COLONNES;
     if (nb < 1) nb = 1;
     int place = t->page->droite - t->base, largeur = place;
     if (t->cible_pc) largeur = (int)((long)place * t->cible_pc / 100);
     else if (t->cible_px) largeur = t->cible_px;
     if (largeur < 1) largeur = 1;
-    for (j = 0; j < nb; j++) {
-        mini[j] = t->mini_tout[j];
-        maxi[j] = t->maxi_tout[j];
-        if (maxi[j] < mini[j]) maxi[j] = mini[j];
-        if (maxi[j]) pleines++;
-        smin += mini[j];
-        smax += maxi[j];
-    }
-    /* Deux espaces entre les colonnes, sauf dans un tableau serré : une espace quand les plus longs mots ne tiennent
-       pas, ou quand la place laissée aux colonnes qui se coupent est plus petite que ce que libérerait une espace
-       par écart (S25, Aminet). */
-    long ecarts = pleines > 1 ? pleines - 1 : 0;
-    t->ecart = 2 * espace(t, 0);
-    long dispo = largeur - ecarts * t->ecart;
-    if (smin > dispo || (smax > dispo && dispo - smin < ecarts * espace(t, 0))) {
-        t->ecart = espace(t, 0);
+    t->serre = 0;
+    long dispo;
+    for (;;) {
+        smin = smax = sdit = slibre = 0;
+        pleines = 0;
+        for (j = 0; j < nb; j++) {
+            const int bords = t->serre && t->bords_tout[j] > 2 ? 2 : t->bords_tout[j], voulu = t->voulu_tout[j];   /* S200 : ses remplissages de côté */
+            mini[j] = t->mini_tout[j];
+            maxi[j] = t->maxi_tout[j];
+            if (maxi[j] < mini[j]) maxi[j] = mini[j];
+            if (maxi[j]) mini[j] += bords, maxi[j] += bords;
+            if (voulu) maxi[j] = voulu > mini[j] ? voulu : mini[j];
+            else slibre += maxi[j];
+            sdit += voulu ? maxi[j] : mini[j];
+            if (maxi[j]) pleines++;
+            smin += mini[j];
+            smax += maxi[j];
+        }
+        if (t->page->pixels) {                           /* S200 : cellspacing, autour des colonnes aussi */
+            t->ecart = t->serre && t->ecart_colonnes > 1 ? 1 : t->ecart_colonnes;
+            dispo = largeur - (long)(pleines + 1) * t->ecart;
+            if (smin <= dispo || t->serre) break;
+            t->serre = 1;                                /* les plus longs mots ne tiennent pas : ce qui les sépare d'abord */
+            continue;
+        }
+        /* Deux espaces entre les colonnes, sauf dans un tableau serré : une espace quand les plus longs mots ne tiennent
+           pas, ou quand la place laissée aux colonnes qui se coupent est plus petite que ce que libérerait une espace
+           par écart (S25, Aminet). */
+        long ecarts = pleines > 1 ? pleines - 1 : 0;
+        t->ecart = 2 * espace(t, 0);
         dispo = largeur - ecarts * t->ecart;
+        if (smin > dispo || (smax > dispo && dispo - smin < ecarts * espace(t, 0))) {
+            t->ecart = espace(t, 0);
+            dispo = largeur - ecarts * t->ecart;
+        }
+        break;
     }
     if (dispo < pleines) dispo = pleines;
     int etire = (t->cible_px || t->cible_pc) && smax > 0 && smax < dispo;
     for (j = 0; j < nb; j++) {
         long l;
         if (!maxi[j]) l = 0;
+        else if (smax <= dispo && slibre && slibre < smax) l = etire && !t->voulu_tout[j] ? maxi[j] + (long)maxi[j] * (dispo - smax) / slibre : maxi[j];
+        else if (sdit > smin && smax > dispo)
+            l = sdit <= dispo ? t->voulu_tout[j] ? maxi[j] : mini[j] + (long)(maxi[j] - mini[j]) * (dispo - sdit) / (smax - sdit)
+                : smin <= dispo && t->voulu_tout[j] ? mini[j] + (long)(maxi[j] - mini[j]) * (dispo - smin) / (sdit - smin) : mini[j];
         else if (smax <= dispo) l = etire ? maxi[j] + (long)maxi[j] * (dispo - smax) / smax : maxi[j];
         else if (smin <= dispo) l = mini[j] + (long)(maxi[j] - mini[j]) * (dispo - smin) / (smax - smin);
         else l = mini[j];                                /* le tableau déborde (S56) */
         if (maxi[j] && l < 1) l = 1;
         t->largeur[j] = (short)l;
     }
-    int x = t->base;
+    int x = t->base + (t->page->pixels ? t->ecart : 0);
     for (j = 0; j < nb; j++) {
         t->x[j] = (short)x;
         x += t->largeur[j] + (t->largeur[j] ? t->ecart : 0);
@@ -410,7 +526,7 @@ static void fixer(struct Tableau *t)
     /* Au centre ou à droite de la page (S53) : toutes les colonnes d'un même décalage ; pas pendant une mise de
        côté (S28), ni dans une case mise en page à part. */
     t->bord = 0;
-    int droit = t->x[nb - 1] + t->largeur[nb - 1], libre = t->page->droite - droit;
+    int droit = t->x[nb - 1] + t->largeur[nb - 1] + (t->page->pixels ? t->ecart : 0), libre = t->page->droite - droit;
     if ((t->place == MEP_CENTRE || t->place == MEP_DROITE) && !t->page->mise_de_cote && !t->page->sortie && libre > 0) {
         int d = t->place == MEP_CENTRE ? libre / 2 : libre;
         for (j = 0; j < nb; j++) t->x[j] = (short)(t->x[j] + d);
@@ -424,11 +540,11 @@ static void fixer(struct Tableau *t)
 /* À la fin du tableau : la mesure de toutes ses rangées est retenue (S56 ; S60 : pour tous les tableaux, pour s'en
    souvenir). Si elle diffère de celle qui a servi (l'échantillon, ou une mesure connue plus petite que le contenu),
    la page doit être relue, et le bord droit du tableau avec elle peut élargir la page. */
-static void retenir(struct Tableau *t, const int *mini0, const int *maxi0, int nb0)
+static void retenir(struct Tableau *t, const int *mini0, const int *maxi0, const int *voulu0, int nb0)
 {
     int j, autre = nb0 != t->nb_tout;
     if (!t->numero || t->nb_tout < 1) return;
-    for (j = 0; j < TABLEAU_COLONNES && !autre; j++) autre = mini0[j] != t->mini_tout[j] || maxi0[j] != t->maxi_tout[j];
+    for (j = 0; j < TABLEAU_COLONNES && !autre; j++) autre = mini0[j] != t->mini_tout[j] || maxi0[j] != t->maxi_tout[j] || voulu0[j] != t->voulu_tout[j];
     if (autre) t->differences++;
     if (autre) {                                                    /* son bord droit avec la mesure complète : la page */
         short l[TABLEAU_COLONNES], x[TABLEAU_COLONNES];  /* s'élargit s'il déborde alors */
@@ -453,6 +569,8 @@ static void retenir(struct Tableau *t, const int *mini0, const int *maxi0, int n
     for (j = 0; j < TABLEAU_COLONNES; j++) {
         r->mini[j] = (short)t->mini_tout[j];
         r->maxi[j] = (short)t->maxi_tout[j];
+        r->voulu[j] = (short)t->voulu_tout[j];
+        r->bords[j] = (short)t->bords_tout[j];
     }
 }
 
@@ -525,9 +643,11 @@ static void lire_pixels(const struct Tableau *t, unsigned long a, unsigned long 
     *bas = c[4];
 }
 
-void tableau_ecart(struct Tableau *t, int px)
+void tableau_ecart(struct Tableau *t, int px, int colonnes)
 {
-    if (t->actif) t->ecart_rangs = px;
+    if (!t->actif) return;
+    t->ecart_rangs = px;
+    t->ecart_colonnes = colonnes;
 }
 
 static int place(struct Tableau *t, unsigned long k);
@@ -541,6 +661,36 @@ void tableau_pixels(struct Tableau *t, int hauteur, int haut, int bas)
     d[3] = (unsigned char)haut;
     d[4] = (unsigned char)bas;
     t->n += 5;
+    t->dernier = TABLEAU_AUCUN;
+}
+
+void tableau_boite(struct Tableau *t, int fond, int coins, int haut, int gauche, int droite)
+{
+    unsigned char d[7];
+    int i;
+    if (t->actif && !t->en_case) tableau_case(t, 1, 0, 0, 0, 0);
+    d[0] = CMD_BOITE;
+    d[1] = (unsigned char)fond;
+    d[2] = (unsigned char)coins;
+    d[3] = (unsigned char)haut;
+    ecrire2(d + 4, (unsigned)(gauche - t->base) & 0xFFFFu);
+    d[6] = (unsigned char)(droite > 255 ? 255 : droite);
+    if (!t->actif || !place(t, 7)) {                     /* place le déroule quand il est plein */
+        boite_ouvrir(t, t->page, d, t->base);
+        return;
+    }
+    for (i = 0; i < 7; i++) t->tampon[t->n++] = d[i];
+    t->dernier = TABLEAU_AUCUN;
+}
+
+void tableau_fin_boite(struct Tableau *t, int bas)
+{
+    if (!t->actif || !place(t, 2)) {
+        boite_fermer(t, t->page, bas);
+        return;
+    }
+    t->tampon[t->n++] = CMD_FIN_BOITE;
+    t->tampon[t->n++] = (unsigned char)bas;
     t->dernier = TABLEAU_AUCUN;
 }
 
@@ -565,18 +715,33 @@ static void aligner(struct Tableau *t, const struct MiseEnPage *m, int premiere,
     }
 }
 
+#define FOND_VU(c) ((c) && ((c) != t->page->fond_page || t->page->ouvertes))
+/* Une case sur plusieurs rangées finit à l'ordonnée bas : son fond, ceux de ses blocs, et ses lignes à leur place, à poser. */
+static struct LigneCasePx *travee_poser(struct Tableau *t, const struct Travee *v, long bas)
+{
+    const long total = bas - v->y, d = v->valign == VALIGNE_BAS ? total - v->haut : v->valign == VALIGNE_HAUT ? 0 : (total - v->haut) / 2;
+    struct LigneCasePx *l;
+    if (v->fond != t->fond && FOND_VU(v->fond)) mep_bande_poser(t->page, v->fond, v->x0, v->x1, v->y, total);
+    for (l = v->lignes; l; l = l->suivante) l->y += v->y + (d > 0 ? d : 0);
+    mep_poser_bandes(t->page, v->fonds, v->y + (d > 0 ? d : 0));
+    return v->lignes;
+}
+
 static int rangee_px(struct Tableau *t, unsigned long a, unsigned long b, const struct Case *cases, int nc, const int *x0,
                      const int *x1, const int *zone)
 {
-    struct LigneCasePx *lignes[TABLEAU_CASES];
+    struct LigneCasePx *lignes[TABLEAU_CASES + TABLEAU_TRAVEES];
     long haut[TABLEAU_CASES], h = 0, y;
-    int zh[TABLEAU_CASES], valign[TABLEAU_CASES], nz = 0, k, q, hr, r0, r1, fond_rangee = t->tampon[a + 1];
+    struct BandeFond *fonds[TABLEAU_CASES];              /* S200 : ceux des blocs de chaque case */
+    unsigned char seule[TABLEAU_CASES] = {0};            /* S200 : une case sur plusieurs rangées : 1 */
+    int valign[TABLEAU_CASES], nz = 0, k, q, hr, r0, r1, fond_rangee = t->tampon[a + 1];
+    const int travees = t->nb_travees;
+    int tg, td;                                          /* la place du texte d'une case, entre ses remplissages */
     lire_pixels(t, a + 2, b, &hr, &r0, &r1);
     h = hr;
     for (k = 0; k < nc;) {
         int z = zone[k], fin = k, hc = 0, rh = 0, rb = 0;
         struct MiseEnPage *m = &t->cellule;
-        struct LigneCasePx *l;
         while (fin < nc && zone[fin] == z) fin++;
         for (q = k; q < fin; q++) {
             lire_pixels(t, cases[q].debut, cases[q].fin, &hr, &r0, &r1);
@@ -584,7 +749,10 @@ static int rangee_px(struct Tableau *t, unsigned long a, unsigned long b, const 
             if (r0 > rh) rh = r0;
             if (r1 > rb) rb = r1;
         }
-        mep_ouvrir_zone(m, t->page->g, x0[z], x1[z], 0, t);
+        tg = x0[z] + (t->serre && cases[z].rg > 1 ? 1 : cases[z].rg);
+        td = x1[z] - (t->serre && cases[fin - 1].rd > 1 ? 1 : cases[fin - 1].rd);
+        if (td - tg < espace(t, 0)) tg = x0[z], td = x1[z];
+        mep_ouvrir_zone(m, t->page->g, tg, td, 0, t);
         m->pixels = 1;
         m->sortie_px = recevoir_px;
         m->reserve = t->reserve;
@@ -592,51 +760,72 @@ static int rangee_px(struct Tableau *t, unsigned long a, unsigned long b, const 
         m->hauteur_image = t->page->hauteur_image;
         m->ctx_image = t->page->ctx_image;
         m->y = rh;
+        m->fond_page = t->page->fond_page;
         t->premiere_px = t->derniere_px = 0;
-        for (q = k; k < fin; k++) {
+        t->nb_boites = 0;
+        if (fin == k + 1) mep_aligner(m, cases[z].alignement == ALIGNE_CENTRE ? MEP_CENTRE : cases[z].alignement == ALIGNE_DROITE ? MEP_DROITE : 0);   /* une case fondue dans une autre reste à gauche */
+        for (; k < fin; k++) {
             if (k > z) mep_texte(m, " ", 1, 0, 0);
-            rejouer(t, m, cases[k].debut, cases[k].fin, x0[z], 0);
+            rejouer(t, m, cases[k].debut, cases[k].fin, tg, 0);
         }
         mep_terminer(m);
         if (m->pleine) t->page->pleine = 1;
-        if (m->trop_large) return 0;                     /* une image plus large que sa case (S24) */
-        if (fin == q + 1 && (cases[z].alignement == ALIGNE_CENTRE || cases[z].alignement == ALIGNE_DROITE))
-            for (l = t->premiere_px; l; l = l->suivante) {
-                int libre = x1[z] - mep_bord_droit(m, l->morceaux, l->nb), image = 0;
-                for (q = 0; q < l->nb; q++) image |= (l->morceaux[q].style & STYLE_IMAGE) != 0;
-                if (image || libre <= 0) continue;
-                if (cases[z].alignement == ALIGNE_CENTRE) libre /= 2;
-                for (q = 0; q < l->nb; q++) l->morceaux[q].x = (short)(l->morceaux[q].x + libre);
-            }
+        if (m->trop_large) {                             /* une image plus large que sa case (S24) */
+            t->nb_travees = travees;
+            return 0;
+        }
+        while (t->nb_boites > 0) boite_fermer(t, m, 0);  /* la case finit avant ses blocs */
+        fonds[nz] = m->bandes;
         lignes[nz] = t->premiere_px;
         haut[nz] = m->y + (m->posees ? m->espace_avant : 0) + rb;
-        zh[nz] = z;
         valign[nz] = cases[z].valign;
+        if (cases[z].rangees > 1 && fin == z + 1 && t->nb_travees < TABLEAU_TRAVEES) {   /* elle attend sa dernière rangée */
+            struct Travee *v = &t->travees[t->nb_travees++];
+            v->lignes = lignes[nz];
+            v->fonds = fonds[nz];
+            v->y = 0;
+            v->haut = haut[nz] > hc ? haut[nz] : hc;
+            v->x0 = (short)x0[z];
+            v->x1 = (short)x1[z];
+            v->reste = (unsigned char)(cases[z].rangees - 1);
+            v->fond = (unsigned char)(cases[z].fond ? cases[z].fond : fond_rangee);
+            v->valign = (unsigned char)cases[z].valign;
+            seule[z] = 1;
+            continue;
+        }
         if (haut[nz] > h) h = haut[nz];
         if (hc > h) h = hc;
         nz++;
     }
     y = mep_ordonnee(t->page) + (t->commence ? 0 : t->ecart_rangs);
     t->commence = 1;
-    /* Les fonds (S26) : la couleur de chaque case (la sienne, sinon celle de la rangée, sinon celle du tableau, qui passe aussi entre
-       les rangées), jusqu'au début de la suivante. */
-    for (k = 0; k < nc;) {
-        int c = cases[k].fond ? cases[k].fond : fond_rangee ? fond_rangee : t->fond, du_tableau = !cases[k].fond && !fond_rangee;
-        int g = x0[k], d;
-        for (;;) {
-            d = k + 1 < nc ? x0[k + 1] : x1[k];
-            k++;
-            if (k >= nc || (cases[k].fond ? cases[k].fond : fond_rangee ? fond_rangee : t->fond) != c) break;
-        }
-        if (!c || d <= g || (c == t->page->fond_page && !t->page->ouvertes)) continue;
-        mep_bande_poser(t->page, c, g, d, y - (du_tableau ? t->ecart_rangs : 0), h + (du_tableau ? 2 * t->ecart_rangs : 0));
+    for (k = 0; k < t->nb_travees; k++) {                /* celles qui finissent ici : la rangée va jusqu'à leur bas */
+        struct Travee *v = &t->travees[k];
+        if (k >= travees) v->y = y;
+        else if (!--v->reste && v->y + v->haut - y > h) h = v->y + v->haut - y;
     }
-    (void)zh;
+    /* Les fonds (S26) : celui du tableau sous toute la rangée et entre elles, puis la couleur de chaque case (la sienne, sinon celle de la rangée), de son bord à l'autre : l'écart des
+       colonnes laisse voir celui du tableau, comme chez Chrome (S200). Des cases de même couleur qui se touchent font un seul rectangle. */
+    if (FOND_VU(t->fond)) mep_bande_poser(t->page, t->fond, t->base, t->x[t->nb_colonnes - 1] + t->largeur[t->nb_colonnes - 1] + t->ecart, y - t->ecart_rangs, h + 2 * t->ecart_rangs);
+    for (k = 0; k < nc;) {
+        const int c = cases[k].fond ? cases[k].fond : fond_rangee, g = x0[k];
+        int d = x1[k];
+        if (seule[k++]) continue;
+        for (; k < nc && !seule[k] && x0[k] <= d && (cases[k].fond ? cases[k].fond : fond_rangee) == c; k++) if (x1[k] > d) d = x1[k];
+        if (d > g && c != t->fond && FOND_VU(c)) mep_bande_poser(t->page, c, g, d, y, h);
+    }
     for (k = 0; k < nz; k++) {                           /* l'alignement vertical (S54) */
         long d = valign[k] == VALIGNE_BAS ? h - haut[k] : valign[k] == VALIGNE_HAUT ? 0 : (h - haut[k]) / 2;
         struct LigneCasePx *l;
         for (l = lignes[k]; l; l = l->suivante) l->y += y + d;
+        mep_poser_bandes(t->page, fonds[k], y + d);
     }
+    for (q = k = 0; k < t->nb_travees; k++) {
+        struct Travee *v = &t->travees[k];
+        if (v->reste) t->travees[q++] = *v;
+        else lignes[nz++] = travee_poser(t, v, y + h);
+    }
+    t->nb_travees = q;
     for (;;) {                                           /* les lignes des cases, par ordonnée */
         int c = -1;
         struct LigneCasePx *l;
@@ -656,16 +845,18 @@ static void mettre_rangee(struct Tableau *t, unsigned long a, unsigned long b)
 {
     struct Case cases[TABLEAU_CASES];
     int x0[TABLEAU_CASES], x1[TABLEAU_CASES], zone[TABLEAU_CASES];
+    const int px = t->page->pixels;
     int nc = cases_de(t, a, b, cases), k, col = 0, nb = t->nb_colonnes;
+    placer_colonnes(cases, nc, t->prises);
     int sp = espace(t, 0), droite = t->bord ? t->bord : t->page->droite;   /* un tableau décalé : son bord (S53) */
     if (!nc || t->page->pleine) return;
     /* La place de chaque case : ses colonnes ; la dernière case va jusqu'au bord de la page. */
     for (k = 0; k < nc; k++) {
-        int j = col < nb ? col : nb - 1;
+        int j = (col = px ? cases[k].col : col) < nb ? col : nb - 1;
         int s = cases[k].span ? cases[k].span : nb - j;
         if (j + s > nb) s = nb - j;
         x0[k] = t->x[j];
-        x1[k] = k == nc - 1 ? droite : t->x[j + s - 1] + t->largeur[j + s - 1];
+        x1[k] = k == nc - 1 && !px ? droite : t->x[j + s - 1] + t->largeur[j + s - 1];
         /* une colonne vide dans l'échantillon (largeur nulle) : la case prend aussi les suivantes */
         while (x1[k] - x0[k] < sp && j + s < nb) {
             s++;
@@ -683,10 +874,11 @@ static void mettre_rangee(struct Tableau *t, unsigned long a, unsigned long b)
     /* Une case plus étroite que son plus long mot (rangée venue après l'échantillon) déborde dans l'écart qui la
        sépare de la suivante, jusqu'à une espace de celle-ci. */
     for (k = 0; k + 1 < nc; k++) {
-        int mot = 0, ligne = 0, limite = x0[k + 1] - sp;
+        int mot = 0, ligne = 0, limite = x0[k + 1] - (px ? 0 : sp);
         /* Mesuré en entier sur les mêmes octets (S62) : une case d'une colonne tient son plus long mot. */
         if (t->connu && t->sures && cases[k].span == 1) continue;
         mesurer(t, cases[k].debut, cases[k].fin, &mot, &ligne);
+        mot += t->serre && cases[k].rg + cases[k].rd > 2 ? 2 : cases[k].rg + cases[k].rd;
         if (x1[k] - x0[k] < mot && x1[k] < limite) x1[k] = x0[k] + mot < limite ? x0[k] + mot : limite;
     }
     /* Des cases qui se chevauchent (colonne trop étroite, cases en trop) forment une seule zone. */
@@ -792,12 +984,13 @@ static void mettre_rangee(struct Tableau *t, unsigned long a, unsigned long b)
 static void vider(struct Tableau *t)
 {
     unsigned long a = 0, fin = t->en_rangee ? t->debut : t->n, i;
-    int nb = t->connu && t->sures ? 0 : mesurer_rangees(t, 0, fin, t->mini_tout, t->maxi_tout), j;   /* S56, S62 */
+    int nb = t->connu && t->sures ? 0 : mesurer_rangees(t, 0, fin, t->mini_tout, t->maxi_tout, t->voulu_tout, t->bords_tout), j;   /* S56, S62 */
     if (nb > t->nb_tout) t->nb_tout = nb;
     if (!t->fixe) {                                      /* l'échantillon : sa mesure, gardée pour comparer */
         for (j = 0; j < TABLEAU_COLONNES; j++) {
             t->mini_ech[j] = t->mini_tout[j];
             t->maxi_ech[j] = t->maxi_tout[j];
+            t->voulu_ech[j] = t->voulu_tout[j];
         }
         t->nb_ech = t->nb_tout;
         fixer(t);
@@ -847,7 +1040,7 @@ void tableau_case(struct Tableau *t, int colspan, int fond, int sans_coupure, in
         return;
     }
     if (!t->en_rangee) tableau_rangee(t, 0);
-    if (!t->actif || !place(t, 4)) {
+    if (!t->actif || !place(t, TABLEAU_CASE)) {
         mep_bloc(t->page, 0, t->base);
         return;
     }
@@ -856,9 +1049,35 @@ void tableau_case(struct Tableau *t, int colspan, int fond, int sans_coupure, in
     t->tampon[t->n++] = (unsigned char)((fond & CASE_FOND) | ((alignement & 3) << 5) |
                                         (sans_coupure ? CASE_SANS_COUPURE : 0));
     t->tampon[t->n++] = (unsigned char)valign;       /* S54 */
+    t->tampon[t->n++] = 0;                           /* la largeur, les remplissages, les rangées : tableau_largeur */
+    t->tampon[t->n++] = 0;
+    t->tampon[t->n++] = 0;
+    t->tampon[t->n++] = 0;
+    t->tampon[t->n++] = 0;
     t->en_case = 1;
     t->dernier = TABLEAU_AUCUN;
 }
+
+void tableau_largeur(struct Tableau *t, long px, int gauche, int droite, int rangees)
+{
+    unsigned char *c;
+    if (!t->actif || !t->page->pixels || !t->en_case || t->n < TABLEAU_CASE || (c = t->tampon + t->n - TABLEAU_CASE)[0] != CMD_CASE) return;
+    if (px > 0 && px < 4000) ecrire2(c + 4, (unsigned)px);
+    c[6] = (unsigned char)(gauche < 0 ? 0 : gauche > 255 ? 255 : gauche);
+    c[7] = (unsigned char)(droite < 0 ? 0 : droite > 255 ? 255 : droite);
+    c[8] = (unsigned char)rangees;
+}
+
+static void commande_courte(struct Tableau *t, int c, int v)
+{
+    if (!t->actif || !t->en_case || !place(t, 2)) return;
+    t->tampon[t->n++] = (unsigned char)c;
+    t->tampon[t->n++] = (unsigned char)v;
+    t->dernier = TABLEAU_AUCUN;
+}
+
+void tableau_insecable(struct Tableau *t, int oui) { commande_courte(t, CMD_INSECABLE, oui); }
+void tableau_aligner(struct Tableau *t, int alignement) { commande_courte(t, CMD_ALIGNE, alignement); }
 
 void tableau_fin_rangee(struct Tableau *t)
 {
@@ -967,6 +1186,22 @@ void tableau_image(struct Tableau *t, unsigned numero, unsigned lien, int largeu
 void tableau_saut(struct Tableau *t) { commande_seule(t, CMD_SAUT); }
 void tableau_regle(struct Tableau *t) { commande_seule(t, CMD_REGLE); }
 
+/* Le tableau finit avant elles : jusqu'au bas de leur contenu, ou de la dernière rangée. */
+static void travees_finir(struct Tableau *t)
+{
+    long bas;
+    int k;
+    if (!t->nb_travees) return;
+    bas = mep_ordonnee(t->page) - t->ecart_rangs;
+    for (k = 0; k < t->nb_travees; k++) if (t->travees[k].y + t->travees[k].haut > bas) bas = t->travees[k].y + t->travees[k].haut;
+    for (k = 0; k < t->nb_travees; k++) {
+        struct LigneCasePx *l;
+        for (l = travee_poser(t, &t->travees[k], bas); l; l = l->suivante) mep_poser_ligne(t->page, l->y, l->h, l->type, l->morceaux, l->nb);
+    }
+    t->nb_travees = 0;
+    if (bas + t->ecart_rangs > t->page->y) mep_descendre(t->page, bas + t->ecart_rangs - t->page->y);
+}
+
 void tableau_fin(struct Tableau *t)
 {
     if (!t->actif) return;
@@ -975,7 +1210,8 @@ void tableau_fin(struct Tableau *t)
         t->rangees++;
     }
     if (t->n) vider(t);
-    if (t->fixe) retenir(t, t->mini_ech, t->maxi_ech, t->nb_ech);   /* S56 */
+    travees_finir(t);
+    if (t->fixe) retenir(t, t->mini_ech, t->maxi_ech, t->voulu_ech, t->nb_ech);   /* S56 */
     t->actif = 0;
     t->n = t->debut = 0;
     t->dernier = TABLEAU_AUCUN;

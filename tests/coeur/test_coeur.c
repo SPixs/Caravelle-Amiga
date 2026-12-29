@@ -21,6 +21,7 @@
 #include "cache.h"
 #include "trame.h"
 #include "echelle.h"
+#include "reduire.h"
 #include "html.h"
 #include "peinture.h"
 #include "page.h"
@@ -57,7 +58,7 @@ static void liberer(void *bloc, unsigned long taille, void *ctx)
 /* Un gabarit à chasse fixe : 8 pixels par caractère, lignes de 10 pixels. */
 static struct Gabarit gabarit(int colonnes)
 {
-    struct Gabarit g;
+    struct Gabarit g = {0};
     int s, c;
     g.largeur = colonnes * 8;
     g.hauteur_ligne = 10;
@@ -779,6 +780,70 @@ static int decoder_jpeg(const unsigned char *d, unsigned long n, int echelle)
     return r;
 }
 
+/* S200 : une image d'une seule couleur, 32 × 32, dont chaque bloc n'a que sa composante continue : à toutes les échelles, tous ses pixels sont pareils, quoi que la pile contienne. Au quart, et pour
+   des couleurs de forme inégale, les autres coefficients étaient ceux qui y traînaient (S194). */
+static int uni_faux;
+static unsigned char uni_premier[3];
+static int ligne_unie(void *ctx, int y, const unsigned char *rvb, int largeur)
+{
+    int i;
+    (void)ctx;
+    if (!y) memcpy(uni_premier, rvb, 3);
+    for (i = 0; i < largeur; i++) uni_faux += memcmp(rvb + 3 * i, uni_premier, 3) != 0;
+    return 0;
+}
+
+static void __attribute__((noinline)) salir_la_pile(void)
+{
+    volatile int sale[2048];
+    int i;
+    for (i = 0; i < 2048; i++) sale[i] = (i * 7919) % 2000 - 1000;
+    (void)sale[0];
+}
+
+static void essais_jpeg_uni(void)
+{
+    static const unsigned char formes[4] = {0x22, 0x21, 0x12, 0x11};
+    static const unsigned char tete[] = {0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0};
+    static const unsigned char tables[] = {0xFF, 0xC4, 0, 22, 0x00, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7,   /* 00 : 0 bit ; 01 : 6 ; 10 : 7 */
+                                           0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,          /* 0 : fin du bloc */
+                                           0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0};
+    int f, e;
+    for (f = 0; f < 4; f++) {
+        unsigned char o[400];
+        const int blocs = (formes[f] >> 4) * (formes[f] & 15), mcus = 32 / (8 * (formes[f] >> 4)) * (32 / (8 * (formes[f] & 15)));
+        const unsigned char cadre[] = {0xFF, 0xC0, 0, 17, 8, 0, 32, 0, 32, 3, 1, formes[f], 0, 2, 0x11, 0, 3, 0x11, 0};
+        unsigned long n = 0, acc = 0;
+        int i, k, nb = 0;
+#define METTRE(v, q) do { acc = acc << (q) | (unsigned long)(v); for (nb += (q); nb >= 8; nb -= 8) o[n++] = (unsigned char)(acc >> (nb - 8)); acc &= 255; } while (0)
+        memcpy(o, tete, sizeof(tete)), n = sizeof(tete);
+        for (i = 0; i < 64; i++) o[n++] = 8;
+        memcpy(o + n, cadre, sizeof(cadre)), n += sizeof(cadre);
+        memcpy(o + n, tables, sizeof(tables)), n += sizeof(tables);
+        for (i = 0; i < mcus; i++)
+            for (k = 0; k < blocs + 2; k++) {            /* le premier bloc de chaque plan porte sa couleur (-50, 40, -45), les autres la répètent */
+                if (i || (k && k < blocs)) METTRE(0, 2);
+                else METTRE(64 | (!k ? 13 : k == blocs ? 40 : 18), 8);
+                METTRE(0, 1);
+            }
+        METTRE(127, 7);
+#undef METTRE
+        o[n++] = 0xFF, o[n++] = 0xD9;
+        for (e = 1; e <= 8; e *= 2) {
+            struct JpegInfo info;
+            void *travail;
+            VERIFIER(jpeg_info(o, n, e, &info) == JPEG_OK && info.largeur == 32);
+            travail = malloc(info.travail);
+            memset(travail, 90, info.travail);
+            uni_faux = 0;
+            salir_la_pile();
+            VERIFIER(jpeg_decoder(o, n, e, travail, info.travail, ligne_unie, 0) == JPEG_OK && !uni_faux);
+            VERIFIER(abs(uni_premier[0] - 15) <= 2 && abs(uni_premier[1] - 96) <= 2 && abs(uni_premier[2] - 149) <= 2);
+            free(travail);
+        }
+    }
+}
+
 static void essais_jpeg(void)
 {
     struct JpegInfo info;
@@ -1015,13 +1080,16 @@ static void essais_webp_perte(void)
 /* --- Le tramage (sonde S20) --- */
 static struct Palette pal_essai;
 
-/* Le nombre de cases de la table (sur 32 768) où palette_proche rend la couleur d'une recherche exhaustive. */
+/* Le nombre de cases de la table (sur 8 192) où la trame prend, pour la couleur du milieu, celle d'une recherche exhaustive : la première en cas d'égalité. */
 static int table_exhaustive(struct Palette *p)
 {
     int i, k, justes = 0;
-    for (k = 0; k < 32768; k++) {
-        int r = (k >> 10) << 3, v = ((k >> 5) & 31) << 3, b = (k & 31) << 3;
-        int rr = r | (r >> 5), vv = v | (v >> 5), bb = b | (b >> 5);
+    for (k = 0; k < 8192; k++) {
+        const int rr = 17 * (k * 5 >> 9 & 15), vv = (k >> 4 & 31) << 3 | (k >> 6 & 7), bb = 17 * (k & 15);   /* dans le désordre */
+        const unsigned voies = VOIES(rr, vv, bb);
+        unsigned erreur;
+        struct Trame t;
+        unsigned char stylo;
         long meilleure = -1;
         int attendu = 0;
         for (i = 0; i < p->nb; i++) {
@@ -1029,7 +1097,9 @@ static int table_exhaustive(struct Palette *p)
             long d = 2 * dr * dr + 4 * dv * dv + 3 * db * db;
             if (meilleure < 0 || d < meilleure) { meilleure = d; attendu = i; }
         }
-        justes += palette_proche(p, r, v, b) == attendu;
+        trame_ouvrir(&t, p, 1, &erreur);
+        trame_ligne(&t, &voies, &stylo);
+        justes += stylo == p->stylo[attendu] && palette_proche(p, rr, vv, bb) == attendu;
     }
     return justes;
 }
@@ -1079,7 +1149,7 @@ static int combler_reference(const struct Palette *p, int n, unsigned char rvb[]
 static void essais_trame(void)
 {
     int i, k;
-    /* La table rend la couleur la plus proche au sens pondéré, comme une recherche exhaustive. */
+    /* La couleur la plus proche au sens pondéré, comme une recherche exhaustive. */
     palette_ouvrir(&pal_essai);
     unsigned long graine = 7;
     for (i = 0; i < 200; i++) {
@@ -1089,8 +1159,7 @@ static void essais_trame(void)
     int justes = 0;
     for (k = 0; k < 3000; k++) {
         graine = graine * 1103515245UL + 12345UL;
-        int r = (int)(graine >> 8) & 0xF8, v = (int)(graine >> 16) & 0xF8, b = (int)(graine >> 24) & 0xF8;
-        int rr = r | (r >> 5), vv = v | (v >> 5), bb = b | (b >> 5);   /* la couleur représentant sa case */
+        const int rr = (int)(graine >> 8) & 255, vv = (int)(graine >> 16) & 255, bb = (int)(graine >> 24) & 255;
         long meilleure = -1;
         int attendu = 0;
         for (i = 0; i < pal_essai.nb; i++) {
@@ -1098,7 +1167,7 @@ static void essais_trame(void)
             long d = 2 * dr * dr + 4 * dv * dv + 3 * db * db;
             if (meilleure < 0 || d < meilleure) { meilleure = d; attendu = i; }
         }
-        justes += palette_proche(&pal_essai, r, v, b) == attendu;
+        justes += palette_proche(&pal_essai, rr, vv, bb) == attendu;
     }
     VERIFIER(justes == 3000);
     /* Toutes les cases de la table, avec 256 couleurs dont des doubles (égalités : la première) et des amas qui
@@ -1118,8 +1187,8 @@ static void essais_trame(void)
                             (int)(graine >> 24) & 255);
         }
     }
-    VERIFIER(table_exhaustive(&pal_essai) == 32768);
-    /* Deux dégradés de 128 teintes : les listes débordent les deux réserves (9 grands cubes, 317 petits). */
+    VERIFIER(table_exhaustive(&pal_essai) == 8192);
+    /* Deux dégradés de 128 teintes, tous sur deux lignes du cube : beaucoup d'égalités. */
     palette_ouvrir(&pal_essai);
     graine = 11;
     for (k = 0; k < 2; k++) {
@@ -1127,17 +1196,25 @@ static void essais_trame(void)
         int r1 = (int)(graine >> 8) & 255, v1 = (int)(graine >> 16) & 255, b1 = (int)(graine >> 24) & 255;
         for (i = 0; i < 128; i++) palette_ajouter(&pal_essai, pal_essai.nb, r1 * i / 127, v1 * i / 127, b1 * i / 127);
     }
-    VERIFIER(table_exhaustive(&pal_essai) == 32768);
-    for (i = 0, k = 0; i < 64; i++) k += pal_essai.parent_nb[i] == 0xFFFF;
-    VERIFIER(k > 0);
+    VERIFIER(table_exhaustive(&pal_essai) == 8192);
+    /* Une couleur ajoutée refait la table ; une seule sert à tout ; sans aucune, la première. */
+    palette_ouvrir(&pal_essai);
+    VERIFIER(palette_proche(&pal_essai, 200, 100, 50) == 0);
+    palette_ajouter(&pal_essai, 0, 90, 90, 90);
+    VERIFIER(table_exhaustive(&pal_essai) == 8192);
+    palette_ajouter(&pal_essai, 1, 250, 0, 7);
+    VERIFIER(table_exhaustive(&pal_essai) == 8192);
+    palette_vider(&pal_essai);
+    VERIFIER(table_exhaustive(&pal_essai) == 8192);
     /* Noir et blanc : un gris moyen donne à peu près moitié de chaque, rien d'autre. */
     palette_ouvrir(&pal_essai);
     palette_ajouter(&pal_essai, 1, 0, 0, 0);
     palette_ajouter(&pal_essai, 2, 255, 255, 255);
-    short erreurs[2 * (64 + 2) * 3];
-    unsigned char gris[64 * 3], stylos[64];
+    unsigned erreurs[64];
+    unsigned gris[64];
+    unsigned char stylos[64];
     struct Trame t;
-    for (i = 0; i < 64 * 3; i++) gris[i] = 128;
+    for (i = 0; i < 64; i++) gris[i] = PARTOUT(128);
     trame_ouvrir(&t, &pal_essai, 64, erreurs);
     int blancs = 0, autres = 0, y;
     for (y = 0; y < 8; y++) {
@@ -4747,6 +4824,11 @@ static void essais_petite(void)
     VERIFIER(strstr(d, " 768 0 2 gh\n") != NULL && strstr(d, " 512 0 2 ij\n") != NULL);   /* 14 et 24 pixels */
     free(d);
     page_fermer(&page);
+    /* S200 : 1,125 rem ou em font 18 pixels, pas 17,9 ; 1,12 rem, non. */
+    d = decrire_g(&g, "<p style=\"font-size:1.125rem\">gh</p><p style=\"font-size:1.125em\">ij</p><p style=\"font-size:112.5%\">kl</p><p style=\"font-size:1.12rem\">mn</p>");
+    VERIFIER(strstr(d, " 256 0 2 gh\n") != NULL && strstr(d, " 256 0 2 ij\n") != NULL && strstr(d, " 256 0 2 kl\n") != NULL && strstr(d, " 0 0 2 mn\n") != NULL);
+    free(d);
+    page_fermer(&page);
     /* Une colonne de côté (S28) en petites lignes à côté d'un grand titre : chacune a son rang (la deuxième, à 7
        pixels sur 10, était prise pour le rang de la première et sautée : le menu d'Aminet). */
     d = decrire_g(&g, "<table><tr><td><small>ka<br>kb<br>kc<br>kd</small></td><td><h1>Titre</h1>"
@@ -5130,6 +5212,7 @@ static void essais_entete(void)
 }
 
 #include "test_pixel.inc"
+#include "test_aga.inc"
 #include "test_quotidien.inc"
 #include "bouts.h"
 #include "masque.h"
@@ -5191,6 +5274,7 @@ int main(void)
     essais_titres();
     essais_langues();
     essais_jpeg();
+    essais_jpeg_uni();
     essais_grand();
     essais_progressif();
     essais_gzip();
@@ -5261,6 +5345,7 @@ int main(void)
     essais_css_moderne();
     essais_entete();
     essais_quotidien();
+    essais_aga();
     essais_s159();
     essais_alignement_flux();
     essais_valign();

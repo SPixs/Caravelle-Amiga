@@ -16,7 +16,8 @@ enum {
     VP8L_OK = 0,
     VP8L_ABIME = -1,             /* données incohérentes ou tronquées */
     VP8L_NON_PRIS = -2,          /* une version du format autre que 0 */
-    VP8L_TRAVAIL = -3            /* zone de travail trop petite */
+    VP8L_TRAVAIL = -3,           /* zone de travail trop petite */
+    VP8L_ARRETE = -4             /* arret l'a demandé */
 };
 
 /* L'en-tête d'un flux VP8L complet (le contenu du chunk 'VP8L' : signature 0x2F, 14 + 14 bits de taille moins un,
@@ -34,6 +35,8 @@ unsigned long vp8l_travail(int largeur, int hauteur);
 /* Décode un flux VP8L complet (avec son en-tête de 5 octets) en pixels ARGB dans argb (largeur × hauteur unsigned
    long, la taille donnée par vp8l_info) ; travail : la zone de travail, taille octets. */
 int vp8l_decoder(const unsigned char *d, unsigned long n, unsigned long *argb, void *travail, unsigned long taille);
+/* Le même ; arret, s'il n'est pas NULL, est appelée à chaque rangée : non nul, on s'arrête. */
+int vp8l_decoder_arret(const unsigned char *d, unsigned long n, unsigned long *argb, void *travail, unsigned long taille, int (*arret)(void *ctx), void *ctx);
 
 /* Le même, pour un flux d'image SANS l'en-tête de 5 octets, de largeur et hauteur données : le canal alpha compressé
    d'un chunk 'ALPH' (la valeur alpha est alors dans la composante verte de chaque pixel, avant le filtre de l'ALPH,

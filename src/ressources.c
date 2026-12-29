@@ -6,7 +6,7 @@
 #include "image.h"
 #include "svg.h"
 #include "ressources.h"
-#include "rivagehttp.h"
+#include "http_kit.h"
 #include "scripts.h"
 #include "source.h"
 

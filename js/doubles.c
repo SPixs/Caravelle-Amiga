@@ -8,6 +8,9 @@
 #ifndef NOM
 #define NOM(n) __##n
 #endif
+#ifndef __stdargs                /* sur l'Amiga : les paramètres sur la pile, où le compilateur les met pour ces fonctions-là */
+#define __stdargs
+#endif
 /* Sur 68020, les additions et les produits ordinaires ont un chemin en assembleur (à la fin) ; le C garde les cas à part, sous un autre nom. */
 #if defined(__mc68020__) && !defined(SANS_ASSEMBLEUR)
 #define ASSEMBLEUR
@@ -24,10 +27,10 @@ typedef union { double d; uint64_t u; } Mot;
 #define PAS_UN 0x7FF80000UL
 #define CACHE 0x00100000UL
 
-double LENT(adddf3)(double a, double b);
-double LENT(subdf3)(double a, double b);
-double LENT(muldf3)(double a, double b);
-double NOM(divdf3)(double a, double b);
+__stdargs double LENT(adddf3)(double a, double b);
+__stdargs double LENT(subdf3)(double a, double b);
+__stdargs double LENT(muldf3)(double a, double b);
+__stdargs double NOM(divdf3)(double a, double b);
 
 static inline double rendre(uint32_t h, uint32_t l)
 {
@@ -155,7 +158,7 @@ static double sommer(uint32_t ha, uint32_t la, uint32_t hb, uint32_t lb)
     return assembler(s, ea, ma, la);
 }
 
-double LENT(adddf3)(double a, double b)
+__stdargs double LENT(adddf3)(double a, double b)
 {
     Mot x, y;
     x.d = a;
@@ -163,7 +166,7 @@ double LENT(adddf3)(double a, double b)
     return sommer(HAUT(x.u), BAS(x.u), HAUT(y.u), BAS(y.u));
 }
 
-double LENT(subdf3)(double a, double b)
+__stdargs double LENT(subdf3)(double a, double b)
 {
     Mot x, y;
     x.d = a;
@@ -201,7 +204,7 @@ static int cas(uint32_t ha, uint32_t la, uint32_t hb, uint32_t lb, int quotient,
     return 1;
 }
 
-double LENT(muldf3)(double a, double b)
+__stdargs double LENT(muldf3)(double a, double b)
 {
     Mot x, y;
     uint32_t ha, la, hb, lb, s;
@@ -272,7 +275,7 @@ static inline uint32_t chiffre(uint32_t *rh, uint32_t *rl, uint32_t vh, uint32_t
     return q;
 }
 
-double NOM(divdf3)(double a, double b)
+__stdargs double NOM(divdf3)(double a, double b)
 {
     Mot x, y;
     uint32_t ha, la, hb, lb, s, q1, q0;
@@ -324,25 +327,25 @@ static inline int comparer(double a, double b, int autrement)
     return ha & SIGNE ? -r : r;
 }
 
-int NOM(eqdf2)(double a, double b);
-int NOM(nedf2)(double a, double b);
-int NOM(ltdf2)(double a, double b);
-int NOM(ledf2)(double a, double b);
-int NOM(gtdf2)(double a, double b);
-int NOM(gedf2)(double a, double b);
-int NOM(eqdf2)(double a, double b) { return comparer(a, b, 1); }
-int NOM(nedf2)(double a, double b) { return comparer(a, b, 1); }
-int NOM(ltdf2)(double a, double b) { return comparer(a, b, 1); }
-int NOM(ledf2)(double a, double b) { return comparer(a, b, 1); }
-int NOM(gtdf2)(double a, double b) { return comparer(a, b, -1); }
-int NOM(gedf2)(double a, double b) { return comparer(a, b, -1); }
+__stdargs int NOM(eqdf2)(double a, double b);
+__stdargs int NOM(nedf2)(double a, double b);
+__stdargs int NOM(ltdf2)(double a, double b);
+__stdargs int NOM(ledf2)(double a, double b);
+__stdargs int NOM(gtdf2)(double a, double b);
+__stdargs int NOM(gedf2)(double a, double b);
+__stdargs int NOM(eqdf2)(double a, double b) { return comparer(a, b, 1); }
+__stdargs int NOM(nedf2)(double a, double b) { return comparer(a, b, 1); }
+__stdargs int NOM(ltdf2)(double a, double b) { return comparer(a, b, 1); }
+__stdargs int NOM(ledf2)(double a, double b) { return comparer(a, b, 1); }
+__stdargs int NOM(gtdf2)(double a, double b) { return comparer(a, b, -1); }
+__stdargs int NOM(gedf2)(double a, double b) { return comparer(a, b, -1); }
 
 /* --- entiers --- */
 
-double NOM(floatunsidf)(uint32_t v);
-double NOM(floatsidf)(int32_t v);
-int32_t NOM(fixdfsi)(double a);
-uint32_t NOM(fixunsdfsi)(double a);
+__stdargs double NOM(floatunsidf)(uint32_t v);
+__stdargs double NOM(floatsidf)(int32_t v);
+__stdargs int32_t NOM(fixdfsi)(double a);
+__stdargs uint32_t NOM(fixunsdfsi)(double a);
 
 static inline double entier(uint32_t s, uint32_t v)
 {
@@ -352,8 +355,8 @@ static inline double entier(uint32_t s, uint32_t v)
     v <<= n;
     return rendre((s | (uint32_t)(1022 + 31 - n) << 20) + (v >> 11), v << 21);   /* le bit de tête compte pour un dans l'exposant */
 }
-double NOM(floatunsidf)(uint32_t v) { return entier(0, v); }
-double NOM(floatsidf)(int32_t v) { return v < 0 ? entier(SIGNE, 0U - (uint32_t)v) : entier(0, (uint32_t)v); }
+__stdargs double NOM(floatunsidf)(uint32_t v) { return entier(0, v); }
+__stdargs double NOM(floatsidf)(int32_t v) { return v < 0 ? entier(SIGNE, 0U - (uint32_t)v) : entier(0, (uint32_t)v); }
 
 /* Vers zéro ; hors des bornes, la borne. */
 static inline uint32_t tronquer(uint32_t h, uint32_t l)
@@ -362,7 +365,7 @@ static inline uint32_t tronquer(uint32_t h, uint32_t l)
     uint32_t m = (h & (CACHE - 1)) << 11 | SIGNE | l >> 21;
     return e < 0 ? 0 : e > 31 ? 0xFFFFFFFFUL : m >> (31 - e);
 }
-int32_t NOM(fixdfsi)(double a)
+__stdargs int32_t NOM(fixdfsi)(double a)
 {
     Mot x;
     uint32_t v;
@@ -371,7 +374,7 @@ int32_t NOM(fixdfsi)(double a)
     if (HAUT(x.u) & SIGNE) return v >= SIGNE ? (int32_t)(-2147483647 - 1) : -(int32_t)v;
     return v >= SIGNE ? 2147483647 : (int32_t)v;
 }
-uint32_t NOM(fixunsdfsi)(double a)
+__stdargs uint32_t NOM(fixunsdfsi)(double a)
 {
     Mot x;
     x.d = a;
@@ -385,10 +388,10 @@ uint32_t NOM(fixunsdfsi)(double a)
  * log10(10) et n'ont pas de sens au-delà de quelques milliards. Elle range ses codes d'erreur derrière ce pointeur ; personne ne les lit ici. */
 static long erreurs[256];
 void *_impure_ptr = erreurs;
-double frexp(double, int *);
-double log(double);
-double log2(double x);
-double log2(double x)                                    /* juste pour les puissances de deux, sur quoi des scripts comptent */
+__stdargs double frexp(double, int *);
+__stdargs double log(double);
+__stdargs double log2(double x);
+__stdargs double log2(double x)                                    /* juste pour les puissances de deux, sur quoi des scripts comptent */
 {
     int e;
     double m = frexp(x, &e);

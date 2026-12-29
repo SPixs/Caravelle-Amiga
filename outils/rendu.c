@@ -151,7 +151,7 @@ static void ecrire_mots(const struct Page *p)
         ecrire_mots_horizon(p);
         return;
     }
-    printf("PAGE %ld %d\n", page_hauteur(p), g->largeur);
+    printf("PAGE %ld %d\n", page_hauteur(p) * g->hauteur_pixel, g->largeur);
     for (i = 0; i < page_nb_lignes(p); i++) {
         const struct Ligne *l = page_ligne(p, i);
         int base = 0, h = mep_hauteur_lisse(g, l->morceaux, l->nb, &base), k, a, b, c;
@@ -159,15 +159,16 @@ static void ecrire_mots(const struct Page *p)
         for (k = 0; k < l->nb; k++) {
             const struct Morceau *m = &l->morceaux[k];
             const struct LisseSorte *s = g->lisse && m->police ? &g->lisse->sortes[m->police] : NULL;
+            const int hp = g->hauteur_pixel, taille = MORCEAU_TAILLE(m), hm = g->ligne_taille[taille] * hp;   /* S200 : des polices en points, en pixels CSS */
             if (m->style & STYLE_FOND) continue;
             if (m->style & STYLE_IMAGE) {
                 const struct ImagePage *im = page_image(p, m->n);
                 if (im && !m->reserve_)
-                    printf("IMG %d %ld %d %d %s\n", m->x, l->y + (im->hauteur < l->hauteur ? (l->hauteur - im->hauteur) / 2 : 0), im->largeur,
-                           im->hauteur, im->src);
+                    printf("IMG %d %ld %d %d %s\n", m->x, hp * (l->y + (im->hauteur < l->hauteur ? (l->hauteur - im->hauteur) / 2 : 0)), im->largeur,
+                           hp * im->hauteur, im->src);
                 continue;
             }
-            if (!s) continue;
+            if (!s && g->lisse) continue;
             for (a = 0; a < m->n; a = b) {
                 long x, w, rvb = MORCEAU_COULEUR(m) ? page_couleur(p, MORCEAU_COULEUR(m)) : m->lien ? 0x0000EE : 0;
                 b = a;
@@ -178,8 +179,8 @@ static void ecrire_mots(const struct Page *p)
                 while (b < m->n && m->texte[b] != ' ') b++;
                 x = mep_largeur64(g, MORCEAU_STYLE(m), m->texte, a);
                 w = mep_largeur64(g, MORCEAU_STYLE(m), m->texte, b) - x;
-                printf("MOT %ld %ld %ld %d %d %06lx ", (m->x * 64L + x) * 10 / 64, (l->y + base - s->montee) * 10, w * 10 / 64,
-                       (s->montee + s->descente) * 10, s->px10, (unsigned long)rvb);
+                printf("MOT %ld %ld %ld %d %d %06lx ", (m->x * 64L + x) * 10 / 64, s ? (l->y + base - s->montee) * 10 : (l->y * hp + (l->hauteur * hp - hm) / 2) * 10,
+                       w * 10 / 64, s ? (s->montee + s->descente) * 10 : hm * 10, s ? s->px10 : 160, (unsigned long)rvb);
                 for (c = a; c < b; c++) utf8(lisse_point((unsigned char)m->texte[c]));
                 putchar('\n');
             }
@@ -1044,7 +1045,7 @@ int main(int argc, char **argv)
         if (gabarit_lisse()) lisse_preparer(&g, argv[0]);
     } else {
         g.lisse = NULL;
-        g.interligne_css = 0;
+        g.interligne_css = g.au_pixel = 0;
         g.hauteur_pixel = 1;
         g.largeur = (int)largeur;
         g.hauteur_ligne = 10;

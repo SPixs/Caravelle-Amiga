@@ -21,6 +21,8 @@
 #include "symboles.h"
 #include "langue.h"
 #include "image.h"
+#include "plans.h"
+#include "raster.h"
 
 #define MARGE 8
 
@@ -463,18 +465,20 @@ static void barres_lacher(struct Vue *v)
     if (tenue && !v->horizon) ReportMouse(FALSE, v->fenetre);   /* Horizon garde le sien */
 }
 
-/* RF62 : la police grasse d'une taille de CaravelleC (« CaravelleC/23 » : « CaravelleD/23 »), ou NULL. */
+/* RF62 : la police grasse d'une taille de CaravelleC (« CaravelleC/23 » : « CaravelleD/23 ») ; S200 et S201 : de CaravelleA (« CaravelleA/12 » :
+   « CaravelleB/12 ») ; NULL sans : le gras est alors celui de l'Amiga, décalé. */
 static struct TextFont *police_grasse(const char *nom)
 {
-    static const char maigre[] = "CaravelleC/";
+    static const char famille[] = "Caravelle";
     char gras[32];
     int k;
     if (!nom) return NULL;
-    for (k = 0; maigre[k]; k++)
-        if (nom[k] != maigre[k]) return NULL;
+    for (k = 0; famille[k]; k++)
+        if (nom[k] != famille[k]) return NULL;
+    if ((nom[k] != 'A' && nom[k] != 'C') || nom[k + 1] != '/') return NULL;
     for (k = 0; nom[k] && k < (int)sizeof(gras) - 1; k++) gras[k] = nom[k];
     gras[k] = 0;
-    gras[9] = 'D';
+    gras[9]++;                                           /* A : B ; C : D */
     return ouvrir_police(gras);
 }
 
@@ -489,7 +493,10 @@ static void page_disposer(struct Vue *v)
     v->largeur = disposition.page.w;
     v->page_hauteur = disposition.page.h;
     v->hauteur = v->page_hauteur / v->hligne * v->hligne;
+    v->rangs_surs = 0;
 }
+
+static void proches_prendre(struct Vue *v);
 
 BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG idcmp, const char *demande,
                 const char *const *grandes)
@@ -508,6 +515,9 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     for (t = 0; t < 7; t++) v->gras[t] = NULL;
     WORD dessus = s->BarHeight + 1;
     v->ligne_prete = 0;                                   /* avant tout échec : vue_fermer s'y fie */
+    v->a_plans = v->rangs_surs = 0;
+    v->plans = 0;
+    v->rangs = NULL;
     v->brouillon = NULL;
     v->brouillon_taille = 0;
     /* Rivage Horizon (G5, S78) : sa fenêtre si le bureau offre un service compatible ; sinon Intuition (L5). */
@@ -556,8 +566,11 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
                 v->geantes[t] = NULL;
             }
     }
-    if (v->rvb && v->police)                             /* RF62 : le vrai gras de chaque taille */
-        for (t = 0; t < 7; t++) v->gras[t] = police_grasse(!t ? demande : grandes ? grandes[t - 1] : NULL);
+    for (t = 0; t < 7 && v->police; t++) {               /* RF62 : le vrai gras de chaque taille */
+        const char *nom = !t ? demande : grandes ? grandes[t - 1] : NULL;
+        if (!nom && grandes && t > 3) nom = grandes[1];  /* une taille sans police à elle est la très grande */
+        v->gras[t] = police_grasse(!t || v->grandes[t - 1] ? nom : demande);   /* sans police à elle, une taille prend celle du texte, et son gras */
+    }
     for (t = 0; t < 6; t++)
         if (v->grandes[t]) {
             SetFont(v->rp, v->grandes[t]);
@@ -568,11 +581,8 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->styles = AskSoftStyle(v->rp);
     v->base = police->tf_Baseline > pre->tf_Baseline ? police->tf_Baseline : pre->tf_Baseline;
     WORD dessous = police->tf_YSize - police->tf_Baseline, dessous_pre = pre->tf_YSize - pre->tf_Baseline;
-    int vraies = vue_couleurs_vraies(s);
-    /* RF12 (au plus près de Chrome) : sur un écran en couleurs vraies, plus
-       d'interligne ajouté (1,15 fois la police depuis G3, un pixel avant) ; une ligne a la hauteur de ses polices, ou
-       celle que demande la page (RF11). */
-    v->hligne = v->base + (dessous > dessous_pre ? dessous : dessous_pre) + (vraies ? 0 : 1);
+    /* RF12 (au plus près de Chrome) : pas d'interligne ajouté ; une ligne a la hauteur de ses polices, ou celle que demande la page (RF11). */
+    v->hligne = v->base + (dessous > dessous_pre ? dessous : dessous_pre);
     WORD interieur = 0;
     if (v->rvb) {                                        /* le cadre de Rivage UI 0.99, ou le nôtre (S166) : outils, champ, bande */
         vue_echelle = 1;                                 /* tout y est en pixels */
@@ -664,7 +674,7 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     }
     barre_v = barre_h = (UiScroll){0};
     glisse = 0;
-    v->marge = MARGE;
+    v->marge = 0;                                        /* RF91 : la marge est celle de <body> */
     v->defilement = 0;
     v->texte = (UBYTE)e->dri->dri_Pens[TEXTPEN];
     v->fond = (UBYTE)e->dri->dri_Pens[BACKGROUNDPEN];
@@ -692,6 +702,8 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     v->nb_stylos_images = 0;
     v->images_servies = 0;
     v->nb_stylos_page = 0;
+    v->proche = -1;
+    v->nb_proches = v->proches_choisis = 0;
     v->lien_choisi = 0;
     v->couleurs_page = 0;
     v->palette = NULL;
@@ -705,12 +717,10 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
     g->hauteur_ligne = v->hligne;
     for (t = 0; t < MEP_TAILLES; t++) {                  /* la hauteur de ligne de chaque taille (S43) */
         struct TextFont *gr = t ? v->grandes[t - 1] : NULL;
-        g->ligne_taille[t] = gr ? gr->tf_YSize + (vraies ? 0 : 1) : v->hligne;
-        /* RF12 : le texte normal, sa propre police (le préformaté et les lignes vides gardent hauteur_ligne) */
-        if (!t && vraies) g->ligne_taille[0] = police->tf_YSize;
+        g->ligne_taille[t] = gr ? gr->tf_YSize : police->tf_YSize;   /* RF12 : sans sa police, celle du texte (le préformaté garde hauteur_ligne) */
     }
     g->hauteur_pixel = e->facteur == 1 ? 2 : 1;      /* écran non entrelacé : pixels deux fois plus hauts (S21) */
-    g->interligne_css = vraies;                      /* RF11 : le line-height de Chrome sur Horizon */
+    g->interligne_css = g->au_pixel = 1;             /* RF11 : le line-height de Chrome ; S200 : et ses marges, au pixel */
     for (st = 0; st < MEP_TABLES; st++) {
         /* 0 à 3 : la police de la page ; 4 à 7 : celle de l'écran (S31) ; 8 à 11 et 12 à 15 : les grandes tailles,
            ou la police de la page si elles manquent (S43) ; 16 à 19 : la petite (RF7) ; 20 à 23 : le titre (RF39) ;
@@ -733,8 +743,6 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
         lisse_ouvrir(&lisse, face_lire, lisse_allouer, lisse_liberer, NULL))
     {
         g->lisse = &lisse;
-        v->marge = 0;                                    /* RF91 : la marge est celle de <body> */
-        g->largeur = v->largeur;
     }
     gabarit_symboles(g);                                 /* RF2 : les symboles dessinés, à la chasse du « 0 » */
     SetFont(v->rp, v->texte_police);
@@ -751,6 +759,11 @@ BOOL vue_ouvrir(struct Vue *v, const struct Ecran *e, struct Gabarit *g, ULONG i
         barres_dessiner(v);
         return TRUE;
     }
+    v->stylo_fond = v->fond;
+    v->profondeur = (UBYTE)GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH);
+    v->a_plans = GfxBase->LibNode.lib_Version >= 39 && (GetBitMapAttr(s->RastPort.BitMap, BMA_FLAGS) & BMF_STANDARD) && v->profondeur <= 8;
+    if (v->a_plans) v->rangs = AllocVec((ULONG)f->Height * sizeof(struct RasterRang), MEMF_ANY | MEMF_CLEAR);   /* sans elle, ScrollRaster */
+    if (v->rangs && v->profondeur >= 7) proches_prendre(v);
     SetAPen(v->rp, v->fond);
     RectFill(v->rp, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + interieur - 1);
     if (v->rivage || v->boutons) cadre_dessiner(v);
@@ -779,7 +792,10 @@ void vue_fermer(struct Vue *v)
         int k;
         for (k = 0; k < v->nb_stylos_images; k++) ReleasePen(v->couleurs, (ULONG)v->stylos_images[k]);
         for (k = 0; k < v->nb_stylos_page; k++) ReleasePen(v->couleurs, (ULONG)v->stylos_page[k]);
+        for (k = 0; k < 4 && v->proche >= 0; k++) ReleasePen(v->couleurs, (ULONG)(v->proche + k));
     }
+    v->proche = -1;
+    v->nb_proches = v->proches_choisis = 0;
     v->nb_stylos_images = 0;
     v->nb_stylos_page = 0;
     if (v->ligne_prete) {
@@ -791,6 +807,8 @@ void vue_fermer(struct Vue *v)
     if (v->brouillon) FreeVec(v->brouillon);
     v->brouillon = NULL;
     v->brouillon_taille = 0;
+    FreeVec(v->rangs);
+    v->rangs = NULL;
     vue_champ_fermer(v);
     if (v->fenetre) barres_lacher(v);                /* une barre tenue rend la souris et les ticks (S69) */
     if (v->fenetre && v->adresse) RemoveGList(v->fenetre, v->gadgets, -1);
@@ -1194,6 +1212,7 @@ void vue_couleurs_oublier(struct Vue *v)
     for (i = 0; i < PAGE_COULEURS; i++) v->stylo_couleur[i] = -1;
     for (i = 0; i < v->nb_stylos_page; i++) ReleasePen(v->couleurs, (ULONG)v->stylos_page[i]);
     v->nb_stylos_page = 0;
+    v->nb_proches = v->proches_choisis = 0;
 }
 
 void vue_couleurs(struct Vue *v, int page, struct Palette *palette)
@@ -1235,15 +1254,104 @@ static double ecart(int r, int g, int b, const UBYTE *autre)
     return sqrt((a[0] - c[0]) * (a[0] - c[0]) + (a[1] - c[1]) * (a[1] - c[1]) + (a[2] - c[2]) * (a[2] - c[2]));
 }
 
+/* S200 : quatre stylos libres qui se suivent, le premier multiple de quatre. Les plus hauts d'abord : les bas sont ceux que les programmes s'attendent à trouver. */
+static void proches_prendre(struct Vue *v)
+{
+    struct ColorMap *cm = v->fenetre->WScreen->ViewPort.ColorMap;
+    LONG b, k;
+    for (b = (1L << v->profondeur) - 4; b >= 16; b -= 4) {
+        if (b + 3 >= cm->Count) continue;
+        for (k = 0; k < 4 && ObtainPen(cm, (ULONG)(b + k), 0, 0, 0, PEN_EXCLUSIVE | PEN_NO_SETCOLOR) == b + k; k++) {}
+        if (k == 4) {
+            v->proche = b;
+            return;
+        }
+        while (k-- > 0) ReleasePen(cm, (ULONG)(b + k));
+    }
+}
+
+/* Celui qui remplace un stylo de l'écran, là où la page ne donne pas de couleur. */
+static UBYTE stylo_voisin(const struct Vue *v, UBYTE stylo)
+{
+    int k;
+    for (k = 0; k < v->nb_proches; k++) if (v->sans_couleur[k] == stylo) return (UBYTE)(v->proche + k);
+    return stylo;
+}
+
+static int meme_couleur(long a, long b)
+{
+    UBYTE t[3];
+    int k;
+    if (a == b) return 1;
+    for (k = 0; k < 24; k += 8) if ((a >> k & 255) - (b >> k & 255) > 16 || (b >> k & 255) - (a >> k & 255) > 16) return 0;   /* sans l'arithmétique d'ecart */
+    t[0] = (UBYTE)(b >> 16), t[1] = (UBYTE)(b >> 8), t[2] = (UBYTE)b;
+    return ecart((int)(a >> 16 & 255), (int)(a >> 8 & 255), (int)(a & 255), t) <= ECART_VISIBLE;
+}
+
+int vue_couleurs_rapprocher(struct Vue *v, const struct Page *p)
+{
+    struct { long rvb; ULONG rangees; WORD stylo; } c[PAGE_COULEURS + 3];   /* celles de la page, puis le fond, le texte et les liens de l'écran */
+    const struct BandeFond *b;
+    unsigned long i;
+    int k, j, nb = 0, fond;
+    if (v->proche < 0 || v->proches_choisis || !v->couleurs_page || !v->palette || p->moteur) return 0;
+    v->proches_choisis = 1;
+    for (k = 0; k < PAGE_COULEURS + 3; k++) {
+        const UBYTE stylo = k == PAGE_COULEURS ? v->fond : k == PAGE_COULEURS + 1 ? v->texte : v->lien;
+        c[k].rangees = 0;
+        c[k].stylo = k < PAGE_COULEURS ? -1 : stylo;
+        c[k].rvb = k < PAGE_COULEURS ? k ? page_couleur(p, k) : -1 : (long)rvb_stylo(v, stylo);
+    }
+    for (i = 0; i < page_nb_lignes(p); i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        unsigned q;
+        for (q = 0; q < l->nb; q++) {
+            const struct Morceau *m = &l->morceaux[q];
+            if (m->style & STYLE_IMAGE || (!m->n && m->style & STYLE_FOND)) continue;
+            k = m->style & STYLE_FOND ? (m->interligne ? m->reserve_ : page_fond_couleur(p, m->reserve_)) : MORCEAU_COULEUR(m);
+            if (k <= 0 || k >= PAGE_COULEURS) k = m->style & STYLE_FOND ? PAGE_COULEURS : m->lien ? PAGE_COULEURS + 2 : PAGE_COULEURS + 1;
+            c[k].rangees += l->hauteur;
+        }
+    }
+    for (b = page_bandes(p); b; b = b->suivante) {
+        k = page_fond_couleur(p, b->couleur);
+        if (k > 0 && k < PAGE_COULEURS && b->h > 0) c[k].rangees += (ULONG)b->h;
+        if (b->cadre && b->cadre < PAGE_COULEURS && b->h > 0) c[b->cadre].rangees += (ULONG)b->h;
+    }
+    fond = page_fond_couleur(p, page_fond(p));
+    if (fond <= 0 || fond >= PAGE_COULEURS) fond = PAGE_COULEURS;
+    c[fond].rangees = 0xFFFFFFFFUL;                      /* lui d'abord : tout se mesure à lui */
+    for (k = 0; k < PAGE_COULEURS; k++) v->stylo_couleur[k] = -1;
+    for (k = 0; k < 4; k++) v->sans_couleur[k] = -1;
+    while (nb < 4) {
+        for (k = -1, j = 0; j < PAGE_COULEURS + 3; j++) if (c[j].rvb >= 0 && c[j].rangees && (k < 0 || c[j].rangees > c[k].rangees)) k = j;
+        if (k < 0) break;
+        v->proches_rvb[nb] = c[k].rvb;
+        SetRGB32(&v->fenetre->WScreen->ViewPort, (ULONG)(v->proche + nb), (ULONG)(c[k].rvb >> 16 & 255) * 0x01010101UL, (ULONG)(c[k].rvb >> 8 & 255) * 0x01010101UL,
+                 (ULONG)(c[k].rvb & 255) * 0x01010101UL);
+        for (j = 0; j < PAGE_COULEURS + 3; j++)          /* la même, ou une que l'œil n'en distingue pas, donnée par la page ou par l'écran */
+            if (c[j].rvb >= 0 && meme_couleur(c[j].rvb, v->proches_rvb[nb])) {
+                c[j].rangees = 0;
+                c[j].rvb = -1;
+                if (j < PAGE_COULEURS) v->stylo_couleur[j] = (WORD)(v->proche + nb);
+                else if (c[j].stylo >= 0) v->sans_couleur[nb] = c[j].stylo;
+            }
+        nb++;
+    }
+    v->nb_proches = nb;
+    return 1;
+}
+
 /* Le stylo d'une couleur de la page (S26), au premier dessin qui l'emploie : le plus proche de la palette des images
    ou des stylos déjà obtenus pour la page ; s'il est à un écart visible, un stylo libre à la couleur exacte (S35),
    tant qu'il en reste. defaut avec les couleurs de Rivage, sans couleur, ou sans palette. */
 static UBYTE stylo_page(struct Vue *v, const struct Page *p, int indice, UBYTE defaut)
 {
-    if (!v->couleurs_page || !v->palette || indice <= 0 || indice >= PAGE_COULEURS) return defaut;
+    if (!v->couleurs_page || !v->palette || indice <= 0 || indice >= PAGE_COULEURS) return v->nb_proches ? stylo_voisin(v, defaut) : defaut;
     if (v->stylo_couleur[indice] < 0) {
         long rvb = page_couleur(p, indice);
         if (rvb < 0) return defaut;
+        for (int q = 0; q < v->nb_proches; q++) if (v->proches_rvb[q] == rvb) return (UBYTE)(v->stylo_couleur[indice] = (WORD)(v->proche + q));   /* S200 */
         int r = (int)((rvb >> 16) & 255), g = (int)((rvb >> 8) & 255), b = (int)(rvb & 255), j;
         int k = palette_proche(v->palette, r, g, b);
         LONG stylo = v->palette->stylo[k];
@@ -1283,13 +1391,15 @@ static UBYTE fond_vue(struct Vue *v, const struct Page *p)
 /* Les stylos libres de l'écran : ObtainPen exclusif réussit sur eux ; ils sont rendus aussitôt, à la même couleur.
    ajouter : les autres entrent dans la palette. Rend le nombre de stylos libres. Seulement ceux que l'écran affiche : la table
    d'un écran de 8 ou 16 couleurs en a 32, celles du pointeur comprises, et le stylo 28 y sortirait comme le 12 (S163). */
-static int stylos_libres(const struct Screen *s, struct Palette *p, int ajouter)
+static int stylos_libres(const struct Vue *v, struct Palette *p, int ajouter)
 {
+    const struct Screen *s = v->fenetre->WScreen;
     struct ColorMap *cm = s->ViewPort.ColorMap;
     ULONG plans = GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH);
     int n, libres = 0, nb = plans < 8 ? 1 << plans : 256;
     for (n = 0; n < nb && n < cm->Count; n++) {
         ULONG rgb[3];
+        if (v->proche >= 0 && n >= v->proche && n < v->proche + 4) continue;   /* à la page, qui les change (S200) */
         GetRGB32(cm, n, 1, rgb);
         LONG pris = ObtainPen(cm, n, rgb[0], rgb[1], rgb[2], PEN_EXCLUSIVE);   /* même couleur : rien ne change */
         if (pris == n) {                                 /* un stylo libre : sa couleur peut changer, on l'écarte */
@@ -1305,7 +1415,7 @@ static int stylos_libres(const struct Screen *s, struct Palette *p, int ajouter)
 void vue_palette(struct Vue *v, struct Palette *p)
 {
     palette_ouvrir(p);
-    stylos_libres(v->fenetre->WScreen, p, 1);
+    stylos_libres(v, p, 1);
 }
 
 /* Les stylos de toutes les couleurs de la page, de haut en bas, comme si elle était dessinée en entier (S35) :
@@ -1313,6 +1423,7 @@ void vue_palette(struct Vue *v, struct Palette *p)
    encore dessinées n'en trouvaient plus (sur Aminet, les gris des rangées sous le premier écran). */
 void vue_couleurs_reserver(struct Vue *v, const struct Page *p)
 {
+    const struct BandeFond *b;
     unsigned long i;
     unsigned k;
     if (!v->couleurs_page || !v->palette) return;
@@ -1322,6 +1433,7 @@ void vue_couleurs_reserver(struct Vue *v, const struct Page *p)
         for (k = 0; k < l->nb; k++)
             if (!(l->morceaux[k].style & STYLE_IMAGE)) stylo_page(v, p, MORCEAU_COULEUR(&l->morceaux[k]), v->texte);
     }
+    for (b = page_bandes(p); b; b = b->suivante) stylo_page(v, p, page_fond_couleur(p, b->couleur), v->fond), stylo_page(v, p, b->cadre, v->trait);
 }
 
 void vue_palette_images(struct Vue *v, struct Palette *p)
@@ -1330,7 +1442,7 @@ void vue_palette_images(struct Vue *v, struct Palette *p)
     int libres, k;
     if (v->images_servies) return;
     v->images_servies = 1;
-    libres = stylos_libres(v->fenetre->WScreen, p, 0);               /* ceux que la page n'a pas pris (S35) */
+    libres = stylos_libres(v, p, 0);                     /* ceux que la page n'a pas pris (S35) */
     UBYTE ajout[8][3];
     int na = palette_combler(p, libres > 8 ? 8 : libres, ajout);
     for (k = 0; k < na && v->nb_stylos_images < 8; k++) {
@@ -1339,6 +1451,130 @@ void vue_palette_images(struct Vue *v, struct Palette *p)
         if (pris < 0) continue;
         v->stylos_images[v->nb_stylos_images++] = pris;
         palette_ajouter(p, (int)pris, ajout[k][0], ajout[k][1], ajout[k][2]);
+    }
+}
+
+/* --- La page sur un écran de 256 couleurs ou moins (S200), comme core/peinture.c la peint en vraies couleurs : son fond, ceux des blocs, puis les lignes. Dans une zone seulement,
+   et seulement les plans de bits qui changent. --- */
+
+static struct Rectangle zone;                            /* ce qui se redessine, dans la fenêtre : rien ne s'écrit au-delà */
+
+/* Les rectangles d'une couleur déjà posés dans la zone, sous ce qui s'y dessine : leur stylo (-1 : une image), et ce que leurs coins arrondis prennent de colonnes et de rangées. */
+#define DEBORD 3                                         /* les rangées d'un titre serré au-dessus de sa ligne, au plus (MEP_HAUT_LIBRE) */
+#define DESSOUS 64
+static struct Dessous { LONG x0, y0, x1, y1; WORD cx, cy, stylo; } dessous[DESSOUS];
+static int nb_dessous, dessous_perdu;                    /* perdu : ils n'y sont pas tous */
+static LONG dessous_haut;                                /* le haut de ce qui reste à dessiner : la page va de haut en bas */
+
+static void masque(struct Vue *v, UBYTE m)
+{
+    if (v->a_plans) SetWriteMask(v->rp, m);
+}
+
+/* Le stylo de ce qui va se dessiner dans la zone de la page. */
+static void encre(struct Vue *v, UBYTE stylo)
+{
+    SetAPen(v->rp, stylo);
+    v->plans |= stylo ^ v->stylo_fond;
+}
+
+/* Et de quelle abscisse à quelle autre : ce que la ligne en cours a de différent du fond de la page. */
+static void tracer(struct Vue *v, LONG x0, LONG x1)
+{
+    if (x0 < v->trace_g) v->trace_g = x0;
+    if (x1 > v->trace_d) v->trace_d = x1;
+}
+
+/* Les rangées y0 à y1 de la fenêtre ont, de x0 à x1, autre chose que le fond de la page, dans ces plans. */
+static void rangs_noter(struct Vue *v, LONG y0, LONG y1, LONG x0, LONG x1, UBYTE plans)
+{
+    struct RasterRang *r;
+    if (x0 < zone.MinX) x0 = zone.MinX;
+    if (y0 < zone.MinY) y0 = zone.MinY;
+    if (x1 > zone.MaxX) x1 = zone.MaxX;
+    if (y1 > zone.MaxY) y1 = zone.MaxY;
+    if (!v->rangs || !plans || x0 > x1) return;
+    for (r = v->rangs + (y0 - v->haut); y0 <= y1; y0++, r++) {
+        if (r->g > r->d) {
+            r->g = (WORD)x0;
+            r->d = (WORD)x1;
+            r->plans = plans;
+            continue;
+        }
+        if (x0 < r->g) r->g = (WORD)x0;
+        if (x1 > r->d) r->d = (WORD)x1;
+        r->plans |= plans;
+    }
+}
+
+/* De même pour une image : tous les plans, de x0 à x1. */
+static void rangs_image(struct Vue *v, LONG y0, LONG y1, LONG x0, LONG x1)
+{
+    struct RasterRang *r;
+    if (x0 < zone.MinX) x0 = zone.MinX;
+    if (y0 < zone.MinY) y0 = zone.MinY;
+    if (x1 > zone.MaxX) x1 = zone.MaxX;
+    if (y1 > zone.MaxY) y1 = zone.MaxY;
+    if (!v->rangs || x0 > x1) return;
+    for (r = v->rangs + (y0 - v->haut); y0 <= y1; y0++, r++) {
+        if (r->ig > r->id) r->ig = (WORD)x0, r->id = (WORD)x1;
+        if (x0 < r->ig) r->ig = (WORD)x0;
+        if (x1 > r->id) r->id = (WORD)x1;
+    }
+}
+
+/* Elles n'ont plus que lui. */
+static void rangs_vider(struct Vue *v, LONG y0, LONG y1)
+{
+    struct RasterRang *r;
+    if (!v->rangs) return;
+    for (r = v->rangs + (y0 - v->haut); y0 <= y1; y0++, r++) r->g = r->ig = 0, r->d = r->id = -1, r->plans = 0;
+}
+
+/* Les images prêtes de la zone, pas encore posées : ce qui se remplit avant elles ne se verrait pas. */
+#define COUVERTS 12
+static struct Rectangle couverts[COUVERTS];
+static int nb_couverts;
+
+/* Un rectangle d'un stylo. plans : ceux qui ne l'ont pas déjà. */
+static void aplat(struct Vue *v, LONG x0, LONG y0, LONG x1, LONG y1, UBYTE stylo, UBYTE plans)
+{
+    int k;
+    for (k = 0; k < nb_couverts; k++) {                  /* autour d'une image */
+        const struct Rectangle *r = &couverts[k];
+        if (x1 < r->MinX || x0 > r->MaxX || y1 < r->MinY || y0 > r->MaxY) continue;
+        if (y0 < r->MinY) aplat(v, x0, y0, x1, r->MinY - 1, stylo, plans), y0 = r->MinY;
+        if (y1 > r->MaxY) aplat(v, x0, r->MaxY + 1, x1, y1, stylo, plans), y1 = r->MaxY;
+        if (x0 < r->MinX) aplat(v, x0, y0, r->MinX - 1, y1, stylo, plans);
+        if (x1 > r->MaxX) aplat(v, r->MaxX + 1, y0, x1, y1, stylo, plans);
+        return;
+    }
+    if (v->a_plans && raster_remplir(v->rp, x0, y0, x1, y1, stylo, plans)) return;
+    SetAPen(v->rp, stylo);
+    masque(v, plans);
+    RectFill(v->rp, x0, y0, x1, y1);
+    masque(v, 0xFF);
+}
+
+/* La zone rendue à son fond : quand on sait ce que chaque rangée a de différent, cela seulement. */
+static void fond_rendre(struct Vue *v, UBYTE fond)
+{
+    const struct RasterRang *r = v->rangs + (zone.MinY - v->haut);
+    LONG y = zone.MinY, n;
+    if (!v->rangs || !v->rangs_surs) {
+        aplat(v, zone.MinX, y, zone.MaxX, zone.MaxY, fond, 0xFF);
+        return;
+    }
+    for (; y <= zone.MaxY; y += n, r += n) {
+        LONG a, b;
+        for (n = 1; y + n <= zone.MaxY && raster_memes(&r[n], r); n++) {}
+        raster_etendue(r, &a, &b);
+        if (a < zone.MinX) a = zone.MinX;
+        if (b > zone.MaxX) b = zone.MaxX;
+        if (a <= b && r->plans) aplat(v, a, y, b, y + n - 1, fond, r->plans);
+        a = r->ig < zone.MinX ? zone.MinX : r->ig;
+        b = r->id > zone.MaxX ? zone.MaxX : r->id;
+        if (r->ig <= r->id && a <= b) aplat(v, a, y, b, y + n - 1, fond, (UBYTE)~r->plans);
     }
 }
 
@@ -1372,79 +1608,240 @@ static int bande(struct Vue *v, ULONG brouillon)
     return 1;
 }
 
-/* Une tranche d'image (S21) : ses pixels s'ils sont arrivés, sinon un cadre et, en haut, le texte de remplacement.
-   Le morceau porte le numéro de l'image et celui de la tranche (S24). */
-static void dessiner_image(struct Vue *v, const struct Page *p, const struct Morceau *m, WORD y, WORD h)
+/* Des pixels (des numéros de stylos) dans la fenêtre, de (x0, y0) à (x1, y1) : par le processeur sur un écran à plans de bits, trois fois plus vite que WritePixelArray8,
+   qui passe par une bande d'une rangée (S200). */
+static int poser_pixels(struct Vue *v, WORD x0, WORD y0, WORD x1, WORD y1, const UBYTE *pixels, ULONG rangee)
 {
-    struct RastPort *rp = v->rp;
-    const struct ImagePage *im = page_image(p, m->n);
-    if (!im) return;
-    LONG haut = (LONG)m->reserve_ * v->hligne, lignes = im->hauteur - haut;
-    if (lignes > v->hligne) lignes = v->hligne;
-    if (lignes <= 0) return;
-    WORD x0 = (WORD)(XP(v) + m->x), x1 = (WORD)(x0 + im->largeur - 1);
-    const struct ImageVue *iv = v->images && m->n <= v->nb_images ? &v->images[m->n - 1] : NULL;
-    if (im->hauteur < h) y = (WORD)(y + (h - im->hauteur) / 2);   /* centrée dans sa ligne (S36, S46) */
-    ULONG rangee = IMAGE_RANGEE(im->largeur);
-    if (iv && iv->pixels && im->largeur <= v->largeur && bande(v, rangee * (ULONG)v->hligne)) {
-        /* Coupée par un bord de la vue (S57) : seulement la partie visible. */
-        WORD a = x0 < v->gauche ? v->gauche : x0, b = x1 > v->gauche + v->largeur - 1 ? v->gauche + v->largeur - 1 : x1;
-        if (a > b) return;
-        if (a != x0 || b != x1) {
-            ULONG r2 = IMAGE_RANGEE(b - a + 1), k;
-            for (k = 0; k < (ULONG)lignes; k++)
-                CopyMem((APTR)(iv->pixels + (haut + k) * rangee + (a - x0)), v->brouillon + k * r2, (ULONG)(b - a + 1));
-            InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)r2, 1);
-            WritePixelArray8(rp, (UWORD)a, (UWORD)y, (UWORD)b, (UWORD)(y + lignes - 1), v->brouillon, &v->ligne_rp);
+    LONG l = x1 - x0 + 1, h = y1 - y0 + 1, k;
+    ULONG r2 = IMAGE_RANGEE(l);
+    if (v->a_plans && raster_pixels(v->rp, x0, y0, x1, y1, pixels, rangee)) return 1;
+    if (!bande(v, r2 * (ULONG)h)) return 0;
+    for (k = 0; k < h; k++) CopyMem((APTR)(pixels + (ULONG)k * rangee), v->brouillon + (ULONG)k * r2, (ULONG)l);
+    InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)r2, 1);   /* la bande a la largeur de ce dessin arrondie à 16 pixels (les plans restent ceux de la plus large) */
+    WritePixelArray8(v->rp, (UWORD)x0, (UWORD)y0, (UWORD)x1, (UWORD)y1, v->brouillon, &v->ligne_rp);
+    return 1;
+}
+
+/* La rangée y d'une image, n pixels à partir du pixel x : lus tels quels, ou refaits de ses plans (S200). */
+static void image_lire(const UBYTE *px, LONG largeur, LONG y, LONG x, LONG n, UBYTE *d)
+{
+    if (IMAGE_EN_PLANS(px)) {
+        const struct ImagePlans *q = IMAGE_PLANS(px);
+        plans_lire((const UBYTE *)(q + 1) + (ULONG)y * q->rangee, x + q->decalage, n, q->profondeur, d);
+    } else {
+        CopyMem((APTR)(px + (ULONG)y * IMAGE_RANGEE(largeur) + x), d, (ULONG)n);
+    }
+}
+
+/* De même pour une image gardée en plans : des mots longs de la mémoire Fast à l'écran. y, x : le premier de ses pixels. */
+static int poser_plans(struct Vue *v, const struct Rectangle *r, const UBYTE *px, LONG y, LONG x)
+{
+    const struct ImagePlans *q = IMAGE_PLANS(px);
+    const LONG l = r->MaxX - r->MinX + 1, h = r->MaxY - r->MinY + 1;
+    const ULONG r2 = IMAGE_RANGEE(l);
+    LONG k;
+    if (v->a_plans && raster_image(v->rp, r->MinX, r->MinY, r->MaxX, r->MaxY, (const UBYTE *)(q + 1) + (ULONG)y * q->rangee, q->rangee, x + q->decalage, q->profondeur)) return 1;
+    if (!bande(v, r2 * (ULONG)h)) return 0;
+    for (k = 0; k < h; k++) image_lire(px, 0, y + k, x, l, v->brouillon + (ULONG)k * r2);
+    InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)r2, 1);
+    WritePixelArray8(v->rp, (UWORD)r->MinX, (UWORD)r->MinY, (UWORD)r->MaxX, (UWORD)r->MaxY, v->brouillon, &v->ligne_rp);
+    return 1;
+}
+
+/* Le stylo sous un rectangle déjà coupé par la zone ; -1 s'il n'y en a pas qu'un. */
+static int stylo_dessous(const struct Vue *v, LONG x0, LONG y0, LONG x1, LONG y1)
+{
+    const struct Dessous *q = dessous + nb_dessous;
+    if (dessous_perdu) return -1;
+    while (q-- > dessous) {
+        if (x1 < q->x0 || x0 > q->x1 || y1 < q->y0 || y0 > q->y1) continue;
+        if (x0 < q->x0 || x1 > q->x1 || y0 < q->y0 || y1 > q->y1) return -1;
+        return !q->cy || (x0 >= q->x0 + q->cx && x1 <= q->x1 - q->cx) || (y0 >= q->y0 + q->cy && y1 <= q->y1 - q->cy) ? q->stylo : -1;
+    }
+    return v->stylo_fond;
+}
+
+static void dessous_noter(LONG x0, LONG y0, LONG x1, LONG y1, int cx, int cy, int stylo)
+{
+    struct Dessous *q = dessous + nb_dessous;
+    if (nb_dessous == DESSOUS) {                         /* ce qui finit plus haut que la ligne en cours ne sera plus sous rien */
+        const struct Dessous *s;
+        for (q = dessous, s = dessous; s < dessous + DESSOUS; s++) if (s->y1 >= dessous_haut) *q++ = *s;
+        nb_dessous = (int)(q - dessous);
+        if (nb_dessous == DESSOUS) {
+            dessous_perdu = 1;
             return;
         }
-        /* la bande a la largeur de ce dessin arrondie à 16 pixels (les plans restent ceux de la plus large) */
-        InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)rangee, 1);
-        CopyMem((APTR)(iv->pixels + haut * rangee), v->brouillon, rangee * (ULONG)lignes);
-        WritePixelArray8(rp, (UWORD)x0, (UWORD)y, (UWORD)x1, (UWORD)(y + lignes - 1), v->brouillon, &v->ligne_rp);
+    }
+    nb_dessous++;
+    q->x0 = x0;
+    q->y0 = y0;
+    q->x1 = x1;
+    q->y1 = y1;
+    q->cx = (WORD)cx;
+    q->cy = (WORD)cy;
+    q->stylo = (WORD)stylo;
+}
+
+/* Un rectangle d'un stylo dans la zone. coins : leur rayon en pixels du CSS (bits 0 à 4 ; bit 5 : ceux du haut carrés, bit 6 : ceux du bas), comme rectangle_rond de
+   core/peinture.c, sans dégradé : le bord passe par les pixels couverts à moitié. */
+static void rectangle(struct Vue *v, LONG x0, LONG y0, LONG x1, LONG y1, int coins, UBYTE stylo)
+{
+    const LONG a = x0 > zone.MinX ? x0 : zone.MinX, b = y0 > zone.MinY ? y0 : zone.MinY, c = x1 < zone.MaxX ? x1 : zone.MaxX, d = y1 < zone.MaxY ? y1 : zone.MaxY;
+    const LONG hp = v->g->hauteur_pixel, hc = (y1 - y0 + 1) * hp, max = (x1 - x0 + 1 < hc ? x1 - x0 + 1 : hc) / 2;
+    LONG r = coins & 31, cy, j, k;
+    int sous;
+    UBYTE m;
+    if (a > c || b > d) return;
+    sous = stylo_dessous(v, a, b, c, d);
+    if (sous == stylo) return;
+    m = sous < 0 ? 0xFF : (UBYTE)(sous ^ stylo);
+    if (r > max) r = max;
+    if ((coins & 0x60) == 0x60) r = 0;
+    cy = (r + hp - 1) / hp;
+    if (!r) aplat(v, a, b, c, d, stylo, m);
+    else if (b <= y1 - cy && d >= y0 + cy) aplat(v, a, b > y0 + cy ? b : y0 + cy, c, d < y1 - cy ? d : y1 - cy, stylo, m);
+    for (j = 0; j < cy; j++)
+        for (k = 0; k < 2; k++) {                        /* la rangée j du haut, puis celle du bas */
+            const LONG y = k ? y1 - j : y0 + j, dy = 2 * r - (2 * j + 1) * hp;
+            LONG i = 0, g, f;
+            if (y < b || y > d || (k && y < y0 + cy)) continue;
+            while (!(coins & (k ? 0x40 : 0x20)) && i < r && (2 * (r - i) - 1) * (2 * (r - i) - 1) + dy * dy > 4 * r * r) i++;
+            g = x0 + i > a ? x0 + i : a;
+            f = x1 - i < c ? x1 - i : c;
+            if (g <= f) aplat(v, g, y, f, y, stylo, m);
+        }
+    rangs_noter(v, b, d, a, c, (UBYTE)(stylo ^ v->stylo_fond));
+    dessous_noter(x0, y0, x1, y1, (int)r, (int)cy, stylo);
+}
+
+/* Où est l'image d'un morceau, et ses pixels ; 0 si elle n'est pas dans la zone. */
+static int image_placer(const struct Vue *v, const struct Page *p, const struct Morceau *m, LONG y, LONG h, struct Rectangle *r, const struct ImagePage **im, const struct ImageVue **iv)
+{
+    LONG x0 = XP(v) + m->x;
+    if (!(*im = page_image(p, m->n))) return 0;
+    *iv = v->images && m->n <= v->nb_images ? &v->images[m->n - 1] : NULL;
+    if ((*im)->hauteur < h) y += (h - (*im)->hauteur) / 2;   /* centrée dans sa ligne (S36, S46) */
+    if (x0 + (*im)->largeur - 1 < zone.MinX || x0 > zone.MaxX || y + (*im)->hauteur - 1 < zone.MinY || y > zone.MaxY) return 0;
+    r->MinX = (WORD)x0;
+    r->MinY = (WORD)y;
+    r->MaxX = (WORD)(x0 + (*im)->largeur - 1);
+    r->MaxY = (WORD)(y + (*im)->hauteur - 1);
+    return 1;
+}
+
+/* Elle se prépare encore, et ses premières rangées sont là. */
+#define EN_CHEMIN(iv) ((iv)->etat == IMAGE_EN_COURS)
+
+static void couper_zone(struct Rectangle *r)
+{
+    if (r->MinX < zone.MinX) r->MinX = zone.MinX;
+    if (r->MinY < zone.MinY) r->MinY = zone.MinY;
+    if (r->MaxX > zone.MaxX) r->MaxX = zone.MaxX;
+    if (r->MaxY > zone.MaxY) r->MaxY = zone.MaxY;
+}
+
+/* Celles qui valent la peine d'être contournées par les fonds. */
+static void images_couvrir(const struct Vue *v, const struct Page *p, LONG haut, LONG bas)
+{
+    unsigned long i;
+    nb_couverts = 0;
+    if (!v->images || bas - haut < 16) return;
+    for (i = page_ligne_a(p, haut); i < page_nb_lignes(p); i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        unsigned k;
+        if (l->y > bas) break;
+        for (k = 0; k < l->nb; k++) {
+            struct Rectangle r;
+            const struct ImagePage *im;
+            const struct ImageVue *iv;
+            int j;
+            if ((l->morceaux[k].style & (STYLE_IMAGE | STYLE_FOND)) != STYLE_IMAGE || nb_couverts == COUVERTS) continue;
+            if (!image_placer(v, p, &l->morceaux[k], v->haut + l->y - v->defilement, l->hauteur, &r, &im, &iv) || !iv || !iv->pixels) continue;
+            if (EN_CHEMIN(iv)) r.MaxY = (WORD)(r.MinY + iv->pretes - 1);
+            couper_zone(&r);
+            if (r.MaxX - r.MinX < 63 || r.MaxY - r.MinY < 15) continue;
+            for (j = 0; j < nb_couverts && (r.MaxX < couverts[j].MinX || r.MinX > couverts[j].MaxX || r.MaxY < couverts[j].MinY || r.MinY > couverts[j].MaxY); j++) {}
+            if (j == nb_couverts) couverts[nb_couverts++] = r;
+        }
+    }
+}
+
+/* Une image (S21) : ses pixels s'ils sont arrivés, sinon un cadre et, en haut, le texte de remplacement. */
+static void dessiner_image(struct Vue *v, const struct Page *p, const struct Morceau *m, LONG y, LONG h)
+{
+    struct RastPort *rp = v->rp;
+    const struct ImagePage *im;
+    const struct ImageVue *iv;
+    struct Rectangle r;
+    LONG x0, x1, y1;
+    if (!image_placer(v, p, m, y, h, &r, &im, &iv)) return;
+    x0 = r.MinX;
+    x1 = r.MaxX;
+    y = r.MinY;
+    y1 = r.MaxY;
+    dessous_noter(x0, y, x1, y1, 0, 0, -1);
+    if (iv && iv->pixels) {                              /* seulement ce qui est dans la zone (S57) */
+        const ULONG rangee = IMAGE_RANGEE(im->largeur);
+        const LONG bas = EN_CHEMIN(iv) ? y + iv->pretes - 1 : y1;
+        int k;
+        rangs_image(v, y, bas, x0, x1);
+        if (bas < y1) {                                  /* ce qui manque : le cadre continue */
+            rangs_noter(v, bas + 1, y1, x0, x1, (UBYTE)((v->trait | v->stylo_fond) & ~(v->trait & v->stylo_fond)));
+            encre(v, v->trait);
+            tracer(v, x0, x1);
+            Move(rp, x0, bas + 1);
+            Draw(rp, x0, y1);
+            Draw(rp, x1, y1);
+            Draw(rp, x1, bas + 1);
+            r.MaxY = (WORD)bas;
+        }
+        couper_zone(&r);
+        if (r.MinY > r.MaxY) return;
+        for (k = 0; k < nb_couverts; k++)                /* les fonds qui viennent après elle passent dessus */
+            if (couverts[k].MinX == r.MinX && couverts[k].MinY == r.MinY && couverts[k].MaxX == r.MaxX && couverts[k].MaxY == r.MaxY) couverts[k] = couverts[--nb_couverts];
+        if (!(IMAGE_EN_PLANS(iv->pixels) ? poser_plans(v, &r, iv->pixels, r.MinY - y, r.MinX - x0)
+                                         : poser_pixels(v, r.MinX, r.MinY, r.MaxX, r.MaxY, iv->pixels + (ULONG)(r.MinY - y) * rangee + (r.MinX - x0), rangee)))
+            aplat(v, r.MinX, r.MinY, r.MaxX, r.MaxY, v->stylo_fond, 0xFF);
         return;
     }
-    SetAPen(rp, v->trait);
+    rangs_noter(v, y, y1, x0, x1, (UBYTE)((v->trait | v->texte | v->stylo_fond) & ~(v->trait & v->texte & v->stylo_fond)));   /* les plans où l'un des trois n'est pas comme les autres */
+    encre(v, v->trait);
+    tracer(v, x0, x1);
     Move(rp, x0, y);
-    Draw(rp, x0, (WORD)(y + lignes - 1));
-    Move(rp, x1, y);
-    Draw(rp, x1, (WORD)(y + lignes - 1));
-    if (m->reserve_ == 0) {
-        Move(rp, x0, y);
-        Draw(rp, x1, y);
-    }
-    if (haut + lignes >= im->hauteur) {
-        Move(rp, x0, (WORD)(y + lignes - 1));
-        Draw(rp, x1, (WORD)(y + lignes - 1));
-    }
-    if (m->reserve_ == 0 && lignes >= v->hligne) {   /* le texte de remplacement, ou l'état, dans le cadre */
+    Draw(rp, x1, y);
+    Draw(rp, x1, y1);
+    Draw(rp, x0, y1);
+    Draw(rp, x0, y);
+    if (im->hauteur >= v->texte_police->tf_YSize + 2) {  /* le texte de remplacement, ou l'état, dans le cadre */
         const char *t = im->alt[0] ? im->alt : "[image]";
         WORD n = 0;
         while (t[n]) n++;
+        SetFont(rp, v->texte_police);
+        SetSoftStyle(rp, 0, v->styles);
         while (n > 0 && TextLength(rp, (CONST_STRPTR)t, n) > im->largeur - 6) n--;
-        SetSoftStyle(rp, 0, v->styles);                  /* un morceau gras a pu la précéder sur la ligne */
-        SetAPen(rp, iv && iv->etat == IMAGE_ECHEC ? v->trait : v->texte);
-        Move(rp, (WORD)(x0 + 3), (WORD)(y + 1 + v->base));
+        encre(v, iv && iv->etat == IMAGE_ECHEC ? v->trait : v->texte);
+        Move(rp, (WORD)(x0 + 3), (WORD)(y + 1 + v->texte_police->tf_Baseline));
         Text(rp, (CONST_STRPTR)t, n);
     }
 }
 
-/* RF81 : l'image du fond k (indice de fond) dans le rectangle [x0, x1] × [y, y + h[, par-dessus sa couleur : la partie qu'elle
-   couvre, recopiée carreau par carreau dans le brouillon, tranche par tranche. */
-static void dessiner_fond_image(struct Vue *v, const struct Page *p, int k, LONG x0, LONG x1, LONG y, LONG h)
+/* RF81 : l'image du fond k (indice de fond) dans le rectangle [x0, x1] × [y, y1], par-dessus sa couleur : la partie qu'elle couvre, recopiée carreau par carreau dans le
+   brouillon, tranche par tranche. */
+static void dessiner_fond_image(struct Vue *v, const struct Page *p, int k, LONG x0, LONG y, LONG x1, LONG y1)
 {
     const struct FondImage *f = page_fond_image(p, k);
     const struct ImagePage *im = f && f->numero ? page_image(p, f->numero) : NULL;
     const struct ImageVue *iv = im && v->images && f->numero <= v->nb_images ? &v->images[f->numero - 1] : NULL;
-    LONG ox, oy, y1 = y + h - 1, r, large;
-    ULONG rangee, r2;
+    LONG ox, oy, r, large;
+    ULONG r2;
     if (!v->couleurs_page || !iv || !iv->pixels) return;
     ox = XP(v) + f->x + f->dx;
     oy = v->haut + f->y + f->dy - v->defilement;
-    if (x0 < v->gauche) x0 = v->gauche;
-    if (x1 > v->gauche + v->largeur - 1) x1 = v->gauche + v->largeur - 1;
-    if (y < v->haut) y = v->haut;
-    if (y1 > v->haut + v->page_hauteur - 1) y1 = v->haut + v->page_hauteur - 1;
+    if (x0 < zone.MinX) x0 = zone.MinX;
+    if (x1 > zone.MaxX) x1 = zone.MaxX;
+    if (y < zone.MinY) y = zone.MinY;
+    if (y1 > zone.MaxY) y1 = zone.MaxY;
     if (!(f->repete & 1)) {
         if (x0 < ox) x0 = ox;
         if (x1 > ox + im->largeur - 1) x1 = ox + im->largeur - 1;
@@ -1454,8 +1851,9 @@ static void dessiner_fond_image(struct Vue *v, const struct Page *p, int k, LONG
         if (y1 > oy + im->hauteur - 1) y1 = oy + im->hauteur - 1;
     }
     if (x0 > x1 || y > y1) return;
+    dessous_noter(x0, y, x1, y1, 0, 0, -1);
+    rangs_image(v, y, y1, x0, x1);
     large = x1 - x0 + 1;
-    rangee = IMAGE_RANGEE(im->largeur);
     r2 = IMAGE_RANGEE(large);
     if (!bande(v, r2 * (ULONG)v->hligne)) return;
     while (y <= y1) {
@@ -1463,21 +1861,21 @@ static void dessiner_fond_image(struct Vue *v, const struct Page *p, int k, LONG
         if (n > v->hligne) n = v->hligne;
         for (r = 0; r < n; r++) {
             LONG ty = (y + r - oy) % im->hauteur, tx = (x0 - ox) % im->largeur, x = 0;
-            const UBYTE *s;
             UBYTE *d = v->brouillon + (ULONG)r * r2;
             if (ty < 0) ty += im->hauteur;
             if (tx < 0) tx += im->largeur;
-            s = iv->pixels + (ULONG)ty * rangee;
             while (x < large) {
                 LONG q = im->largeur - tx;
                 if (q > large - x) q = large - x;
-                CopyMem((APTR)(s + tx), d + x, (ULONG)q);
+                image_lire(iv->pixels, im->largeur, ty, tx, q, d + x);
                 x += q;
                 tx = 0;
             }
         }
-        InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)r2, 1);
-        WritePixelArray8(v->rp, (UWORD)x0, (UWORD)y, (UWORD)x1, (UWORD)(y + n - 1), v->brouillon, &v->ligne_rp);
+        if (!v->a_plans || !raster_pixels(v->rp, x0, y, x1, y + n - 1, v->brouillon, r2)) {   /* le brouillon y est déjà comme WritePixelArray8 le veut */
+            InitBitMap(&v->ligne_bm, v->ligne_bm.Depth, (UWORD)r2, 1);
+            WritePixelArray8(v->rp, (UWORD)x0, (UWORD)y, (UWORD)x1, (UWORD)(y + n - 1), v->brouillon, &v->ligne_rp);
+        }
         y += n;
     }
 }
@@ -1493,22 +1891,19 @@ static void dessiner_champ(struct Vue *v, const struct Page *p, const struct Mor
     unsigned i;
     w += mep_largeur_morceau(v->g, m);
     if (c->largeur > 0) w = c->largeur;                  /* RF59 : sa boîte CSS, au milieu de la ligne */
-    WORD x0 = (WORD)(XP(v) + m->x), x1 = (WORD)(x0 + w - 1), y0 = (WORD)(y + 1),
-         y1 = (WORD)(y + v->hligne - 2), r = 3;
+    WORD x0 = (WORD)(XP(v) + m->x), x1 = (WORD)(x0 + w - 1), y0, y1, r = 3, hb = (WORD)(c->haut < h ? c->haut : h);
     if (w < 6) return;
-    if (c->haut) {
-        WORD hb = (WORD)(c->haut < h ? c->haut : h);
-        y0 = (WORD)(y + (h - hb) / 2);
-        y1 = (WORD)(y0 + hb - 1);
-        y = (WORD)(y + (h - v->hligne) / 2);
-        r = 8;                                           /* un remplissage à gauche */
-    }
+    y0 = (WORD)(y + (h - hb) / 2);
+    y = (WORD)(y + (h - v->hligne) / 2);                 /* au milieu de sa ligne */
+    if (c->haut) y1 = (WORD)(y0 + hb - 1), r = 8;        /* un remplissage à gauche */
+    else y0 = (WORD)(y + 1), y1 = (WORD)(y + v->hligne - 2);
+    rangs_image(v, y0, y1, x0, x1);                      /* les couleurs du gadget de saisie qui peut le couvrir */
     /* RF46 : les couleurs de son CSS (avec celles de la page), son bord de la couleur de son texte */
     UBYTE fond = v->couleurs_page && c->fond ? stylo_page(v, p, c->fond, v->champ_fond) : v->champ_fond;
-    UBYTE encre = v->couleurs_page && c->fond && c->encre ? stylo_page(v, p, c->encre, v->texte) : v->texte;
+    UBYTE plume = v->couleurs_page && c->fond && c->encre ? stylo_page(v, p, c->encre, v->texte) : v->texte;
     SetAPen(rp, fond);
     RectFill(rp, x0, y0, x1, y1);
-    SetAPen(rp, choisi ? v->choix_fond : v->couleurs_page && c->fond ? encre : v->trait);
+    SetAPen(rp, choisi ? v->choix_fond : v->couleurs_page && c->fond ? plume : v->trait);
     Move(rp, x0, y0);
     Draw(rp, x1, y0);
     Draw(rp, x1, y1);
@@ -1529,7 +1924,7 @@ static void dessiner_champ(struct Vue *v, const struct Page *p, const struct Mor
         n = 0;
         while (t[n]) n++;
         while (n > 0 && TextLength(rp, (CONST_STRPTR)t, n) > w - 19 - r) n--;
-        SetAPen(rp, encre);
+        SetAPen(rp, plume);
         Move(rp, (WORD)(x0 + r), (WORD)(y + v->base));
         Text(rp, (CONST_STRPTR)t, n);
         for (k = 0; k < 4; k++) RectFill(rp, (WORD)(xf + k), (WORD)(yf + k), (WORD)(xf + 7 - k), (WORD)(yf + k));
@@ -1545,7 +1940,7 @@ static void dessiner_champ(struct Vue *v, const struct Page *p, const struct Mor
         return;
     }
     while (debut < n && TextLength(rp, (CONST_STRPTR)t + debut, n - debut) > w - 2 * r) debut++;
-    SetAPen(rp, encre);
+    SetAPen(rp, plume);
     Move(rp, (WORD)(x0 + r), (WORD)(y + v->base));
     Text(rp, (CONST_STRPTR)t + debut, n - debut);
 }
@@ -1556,7 +1951,13 @@ static void texte_symboles(struct Vue *v, struct RastPort *rp, LONG x, WORD y, W
                            const struct Morceau *m, int table)
 {
     unsigned i = 0, d;
-    while (i < m->n) {
+    while (i < m->n && !EST_SYMBOLE(m->texte[i])) i++;
+    if (i == m->n) {                                     /* presque toujours */
+        Move(rp, x, y + base);
+        Text(rp, (CONST_STRPTR)m->texte, m->n);
+        return;
+    }
+    for (i = 0; i < m->n;) {
         LONG x0 = x;
         for (d = i; i < m->n && !EST_SYMBOLE(m->texte[i]); i++) x += v->g->chasse[table][(UBYTE)m->texte[i]];
         if (i > d) {
@@ -1596,133 +1997,258 @@ static const struct Part *vue_marques(struct Vue *v, const struct Page *p, int *
     return v->choisies;
 }
 
-static void dessiner_ligne(struct Vue *v, const struct Page *p, const struct Ligne *l)
+static UBYTE stylo_bande(struct Vue *v, const struct Page *p, int couleur)
 {
-    int nb_marques;
-    const struct Part *marques = vue_marques(v, p, &nb_marques);
-    struct RastPort *rp = v->rp;
-    WORD y = (WORD)(v->haut + (l->y - v->defilement));
-    unsigned k;
-    WORD h = (WORD)(l->hauteur ? l->hauteur : v->hligne);   /* la hauteur de la ligne (S42) */
-    SetAPen(rp, fond_vue(v, p));
-    RectFill(rp, v->gauche, y, v->gauche + v->largeur - 1, y + h - 1);
-    if (page_fond(p) >= PAGE_COULEURS) dessiner_fond_image(v, p, page_fond(p), v->gauche, v->gauche + v->largeur - 1, y, h);
-    for (k = 0; k < l->nb; k++) {                        /* les bandes de fond d'abord (S26) */
-        const struct Morceau *m = &l->morceaux[k];
-        LONG x0, x1;
-        if (!(m->style & STYLE_FOND) || !m->n || (!v->couleurs_page && !m->interligne)) continue;
-        x0 = XP(v) + m->x;
-        x1 = x0 + m->n - 1;
-        if (!m->interligne && m->lien) {                 /* RF57 : jusqu'aux bords de la vue */
-            x0 -= v->marge;
-            x1 += v->marge;
-        }
-        if (x0 < v->gauche) x0 = v->gauche;
-        if (x1 > v->gauche + v->largeur - 1) x1 = v->gauche + v->largeur - 1;
-        if (x1 < x0) continue;
-        if (m->interligne & 0x80) {                      /* RF60 : un cadre de toute la ligne, même sans les couleurs */
-            WORD e = (WORD)(m->interligne & 7);
-            LONG g = XP(v) + m->x, d = g + m->n - 1;
-            SetAPen(rp, v->couleurs_page && m->reserve_ ? stylo_page(v, p, m->reserve_, v->trait) : v->trait);
-            RectFill(rp, x0, y, x1, (WORD)(y + e - 1));
-            RectFill(rp, x0, (WORD)(y + h - e), x1, (WORD)(y + h - 1));
-            if (g >= x0) RectFill(rp, (WORD)g, y, (WORD)(g + e - 1), (WORD)(y + h - 1));
-            if (d <= x1) RectFill(rp, (WORD)(d - e + 1), y, (WORD)d, (WORD)(y + h - 1));
-            continue;
-        }
-        if (m->interligne) {                             /* RF43 : un trait épais, centré, même sans les couleurs */
-            WORD e = (WORD)(m->interligne < h ? m->interligne : h), y0 = (WORD)(y + (h - e) / 2);
-            SetAPen(rp, v->couleurs_page && m->reserve_ ? stylo_page(v, p, m->reserve_, v->trait) : v->trait);
-            RectFill(rp, x0, y0, x1, y0 + e - 1);
-            continue;
-        }
-        SetAPen(rp, stylo_page(v, p, page_fond_couleur(p, m->reserve_), fond_vue(v, p)));
-        RectFill(rp, x0, y, x1, y + h - 1);
-        if (m->reserve_ >= PAGE_COULEURS) dessiner_fond_image(v, p, m->reserve_, x0, x1, y, h);   /* RF81 */
-    }
-    if (l->type == LIGNE_REGLE) {
-        SetAPen(rp, v->trait);
-        Move(rp, v->gauche + v->marge, y + h / 2);
-        Draw(rp, v->gauche + v->largeur - v->marge - 1, y + h / 2);
+    return stylo_page(v, p, page_fond_couleur(p, couleur), v->stylo_fond);
+}
+
+/* Un fond d'une ligne, de y à y + h - 1 : la boîte d'un bouton ou d'une étiquette, un cadre, un trait, une bande. */
+static void fond_dessiner(struct Vue *v, const struct Page *p, const struct Morceau *m, LONG y, LONG h)
+{
+    const LONG x0 = XP(v) + m->x, x1 = x0 + m->n - 1;
+    LONG e;
+    UBYTE trait;
+    if (!m->n || (m->police & FOND_TRAIT && !(m->police & FOND_BOITE))) return;
+    if (m->police & FOND_BOITE) {                        /* RF89 : au milieu de sa ligne */
+        e = m->lien && m->lien < h ? m->lien : h;
+        y += (h - e) / 2;
+        if (v->couleurs_page) rectangle(v, x0, y, x1, y + e - 1, m->police & 0x7F, stylo_bande(v, p, m->reserve_));
         return;
     }
-    struct TextFont *actuelle = v->texte_police;         /* celle du RastPort entre deux lignes */
-    /* La ligne de base commune : celle de la plus grande taille de la ligne (S44). */
-    WORD base = v->base;
-    for (k = 0; k < l->nb; k++) {
-        const struct Morceau *m = &l->morceaux[k];
-        int t = m->style & (STYLE_FOND | STYLE_IMAGE | STYLE_PRE) ? 0 : MORCEAU_TAILLE(m);
-        if (t && v->grandes[t - 1] && v->grandes[t - 1]->tf_Baseline > base) base = v->grandes[t - 1]->tf_Baseline;
+    if (!m->interligne) {
+        if (!v->couleurs_page) return;
+        rectangle(v, x0, y, x1, y + h - 1, 0, stylo_bande(v, p, m->reserve_));
+        if (m->reserve_ >= PAGE_COULEURS) dessiner_fond_image(v, p, m->reserve_, x0, y, x1, y + h - 1);   /* RF81 */
+        return;
     }
+    trait = v->couleurs_page && m->reserve_ ? stylo_page(v, p, m->reserve_, v->trait) : v->trait;   /* même sans les couleurs de la page */
+    if (m->interligne & 0x80) {                          /* RF60 : un cadre de toute la ligne */
+        e = m->interligne & 7;
+        rectangle(v, x0, y, x1, y + e - 1, 0, trait);
+        rectangle(v, x0, y + h - e, x1, y + h - 1, 0, trait);
+        rectangle(v, x0, y + e, x0 + e - 1, y + h - e - 1, 0, trait);
+        rectangle(v, x1 - e + 1, y + e, x1, y + h - e - 1, 0, trait);
+        return;
+    }
+    e = m->interligne < h ? m->interligne : h;           /* RF43 : un trait épais, centré */
+    y += (h - e) / 2;
+    rectangle(v, x0, y, x1, y + e - 1, 0, trait);
+}
+
+static struct TextFont *police_du_morceau(const struct Vue *v, const struct Morceau *m)
+{
+    const int t = MORCEAU_TAILLE(m);
+    return m->style & STYLE_PRE ? v->pre_police : (m->style & STYLE_GRAS) && v->gras[t] ? v->gras[t] : t && v->grandes[t - 1] ? v->grandes[t - 1] : v->texte_police;
+}
+
+static ULONG styles_de(const struct Vue *v, const struct TextFont *f)
+{
+    int k;
+    if (f == v->pre_police) return v->pre_styles;
+    for (k = 0; k < 6; k++) if (f == v->grandes[k]) return v->grandes_styles[k];
+    return v->styles;
+}
+
+/* Une ligne, sur ce qui est déjà dessiné sous elle. */
+static void ligne_dessiner(struct Vue *v, const struct Page *p, const struct Ligne *l)
+{
+    const LONG y = v->haut + l->y - v->defilement, h = l->hauteur;
+    const struct Part *marques, *q;
+    struct RastPort *rp = v->rp;
+    struct TextFont *actuelle = NULL;
+    LONG base = 0, propre = 0, milieu;
+    int nb_marques, i, gadget = 0;
+    unsigned k;
+    dessous_haut = y - DEBORD;
+    v->plans = 0;
+    v->trace_g = 32767;
+    v->trace_d = -1;
+    for (k = 0; k < l->nb; k++) {                        /* les fonds d'abord (S26) ; et la ligne de base commune, celle de la plus grande taille (S44) */
+        const struct Morceau *m = &l->morceaux[k];
+        LONG b;
+        if (m->style & STYLE_FOND) fond_dessiner(v, p, m, y, h);
+        if (m->style & (STYLE_FOND | STYLE_IMAGE)) continue;
+        b = m->style & STYLE_PRE ? v->base : police_du_morceau(v, m)->tf_Baseline;
+        if (b > base) base = b;
+        b = m->style & STYLE_PRE ? v->g->hauteur_ligne : v->g->ligne_taille[MORCEAU_TAILLE(m)];
+        if (b > propre) propre = b;
+    }
+    milieu = !propre ? 0 : h > propre ? (h - propre) / 2 : h - propre;   /* RF11, RF63 : le texte au milieu d'une ligne plus haute ; d'une moins haute, le blanc du haut déborde */
+    base += milieu;
+    marques = vue_marques(v, p, &nb_marques);
     for (k = 0; k < l->nb; k++) {
         const struct Morceau *m = &l->morceaux[k];
-        if (m->style & STYLE_FOND) continue;
-        int taille = m->style & (STYLE_IMAGE | STYLE_PRE) ? 0 : MORCEAU_TAILLE(m);
-        if (v->bande_d > v->bande_g) {                   /* seulement ceux qui touchent la bande (S59) */
-            LONG w = 0;
-            if (m->x >= v->bande_d) continue;
-            if (m->x < v->bande_g) {
-                if (m->style & STYLE_IMAGE) {
-                    const struct ImagePage *im = page_image(p, m->n);
-                    w = im ? im->largeur : 0;
-                } else {
-                    w += mep_largeur_morceau(v->g, m);
-                }
-                if (m->x + w <= v->bande_g) continue;
-            }
-        }
+        const LONG xg = XP(v) + m->x;
+        LONG xd, x0, x1;
+        int choisi, champ, table;
+        struct TextFont *f;
+        UBYTE stylo;
+        if ((m->style & STYLE_FOND) || xg - h > zone.MaxX) continue;
         v->dessines++;
-        struct TextFont *voulue = (m->style & STYLE_PRE) && !(m->style & STYLE_IMAGE) ? v->pre_police
-                                  : taille && v->grandes[taille - 1] ? v->grandes[taille - 1] : v->texte_police;
-        if (voulue != actuelle) SetFont(rp, actuelle = voulue);   /* le préformaté (S31), la taille (S44) */
-        if (m->style & STYLE_IMAGE) {                    /* une tranche d'image, seule ou dans une rangée (S24) */
+        if (m->style & STYLE_IMAGE) {
             dessiner_image(v, p, m, y, h);
+            actuelle = NULL;
             continue;
         }
-        int choisi = m->lien && m->lien == v->lien_choisi;
-        int champ = m->lien ? page_champ_de_lien(p, m->lien) : -1;
+        choisi = m->lien && m->lien == v->lien_choisi;
+        champ = m->lien ? page_champ_de_lien(p, m->lien) : -1;
         if (champ >= 0) {                                /* un champ (S38), sous son gadget s'il est en saisie */
-            dessiner_champ(v, p, m, y, h, page_champ_lu(p, champ), choisi);
-            if (v->champ_gadget && m->lien == v->champ_lien) RefreshGList(v->champ_gadget, v->fenetre, NULL, 1);
+            SetFont(rp, v->texte_police);
+            dessiner_champ(v, p, m, (WORD)y, (WORD)h, page_champ_lu(p, champ), choisi);
+            gadget |= v->champ_gadget && m->lien == v->champ_lien;
+            actuelle = NULL;
             continue;
         }
-        /* Un titre sans couleur : la couleur de titre avec celles de Rivage (S17), celle du texte avec celles de la
-           page, comme un navigateur (S40). */
-        UBYTE stylo = m->lien ? v->lien : (m->style & STYLE_TITRE) && !v->couleurs_page ? v->titre_stylo : v->texte;
-        SetSoftStyle(rp, style_amiga(m->style, choisi), actuelle == v->pre_police ? v->pre_styles
-                                                         : actuelle == v->grandes[0] ? v->grandes_styles[0]
-                                                         : actuelle == v->grandes[1] ? v->grandes_styles[1]
-                                                         : actuelle == v->grandes[2] ? v->grandes_styles[2]
-                                                         : actuelle == v->grandes[3] ? v->grandes_styles[3]
-                                                         : actuelle == v->grandes[4] ? v->grandes_styles[4]
-                                                         : actuelle == v->grandes[5] ? v->grandes_styles[5] : v->styles);
-        SetAPen(rp, stylo_page(v, p, MORCEAU_COULEUR(m), stylo));
+        xd = xg + mep_largeur_morceau(v->g, m) - 1;
+        x0 = xg;
+        x1 = xd;
+        if (m->style & (STYLE_GRAS | STYLE_ITALIQUE)) x0 -= h / 2, x1 += h;   /* l'italique et le gras débordent de leur chasse */
+        if (x1 < zone.MinX || x0 > zone.MaxX) continue;
+        tracer(v, x0, x1);
+        f = police_du_morceau(v, m);
+        table = MEP_TABLE_T(m->style, m->style & STYLE_PRE ? 0 : MORCEAU_TAILLE(m));
+        if (f != actuelle) SetFont(rp, actuelle = f);    /* le préformaté (S31), la taille (S44) */
+        SetSoftStyle(rp, style_amiga(f == v->gras[MORCEAU_TAILLE(m)] ? m->style & ~STYLE_GRAS : m->style, choisi), styles_de(v, f));   /* un vrai gras n'est pas étalé */
         if (choisi) {                                    /* le lien choisi au clavier (I4) */
-            LONG w = 0;
-            w += mep_largeur_morceau(v->g, m);
-            SetAPen(rp, v->choix_fond);
-            RectFill(rp, XP(v) + m->x, y, XP(v) + m->x + w - 1, y + h - 1);
-            SetAPen(rp, v->choix_texte);
+            encre(v, v->choix_fond);
+            RectFill(rp, xg, y, xd, y + h - 1);
+            encre(v, v->choix_texte);
+        } else {
+            /* Un titre sans couleur : la couleur de titre avec celles de Rivage (S17), celle du texte avec celles de la page (S40). */
+            const LONG a = x0 < zone.MinX ? zone.MinX : x0, c = x1 > zone.MaxX ? zone.MaxX : x1;
+            LONG b = y + base - f->tf_Baseline, d = b + f->tf_YSize - 1;
+            int sous;
+            stylo = stylo_page(v, p, MORCEAU_COULEUR(m), m->lien ? v->lien : (m->style & STYLE_TITRE) && !v->couleurs_page ? v->titre_stylo : v->texte);
+            encre(v, stylo);
+            if (y < b) b = y;                            /* un symbole prend toute la ligne */
+            if (y + h - 1 > d) d = y + h - 1;
+            sous = stylo_dessous(v, a, b < zone.MinY ? zone.MinY : b, c, d > zone.MaxY ? zone.MaxY : d);
+            if (sous >= 0) masque(v, (UBYTE)(stylo ^ sous));
         }
-        texte_symboles(v, rp, XP(v) + m->x, y, h, base, m, MEP_TABLE_T(m->style, taille));
-        const struct Part *q;
-        int i;
+        texte_symboles(v, rp, xg, (WORD)(y + milieu), (WORD)propre, (WORD)(base - milieu), m, table);
+        masque(v, 0xFF);
         for (i = 0; (q = trouve_part(marques, nb_marques, m->texte, m->n, i)); i++) {   /* le mot trouvé, par-dessus */
             struct Morceau mot = *m;
             mot.x = (short)q->x;
             mot.texte = (char *)q->t;
             mot.n = (unsigned short)q->n;
-            SetAPen(rp, v->choix_fond);
+            encre(v, v->choix_fond);
+            tracer(v, XP(v) + q->x - h, XP(v) + q->x + q->l + h);
             RectFill(rp, XP(v) + q->x, y, XP(v) + q->x + q->l - 1, y + h - 1);
-            SetAPen(rp, v->choix_texte);
-            texte_symboles(v, rp, XP(v) + q->x, y, h, base, &mot, MEP_TABLE_T(m->style, taille));
+            encre(v, v->choix_texte);
+            texte_symboles(v, rp, XP(v) + q->x, (WORD)y, (WORD)h, (WORD)base, &mot, table);
         }
     }
-    if (actuelle != v->texte_police) SetFont(rp, v->texte_police);
-    SetSoftStyle(rp, 0, v->styles);
+    rangs_noter(v, y + (milieu < 0 ? milieu : 0), y + h - 1, v->trace_g, v->trace_d, v->plans);
+    if (gadget) {
+        RefreshGList(v->champ_gadget, v->fenetre, NULL, 1);
+        v->rangs_surs = 0;
+    }
 }
 
-/* La page est-elle plus large que la vue (S56) ? Ses lignes sont alors dessinées dans la région de découpe. */
+/* La bordure d'un bloc (S200) : ses rangées pleines, ses deux côtés d'un seul rectangle chacun, et, là où ses coins s'arrondissent, rangée par rangée. */
+static void cadre(struct Vue *v, LONG x0, LONG y0, LONG x1, LONG y1, int coins, int trait, UBYTE stylo)
+{
+    const int l = (int)(x1 - x0 + 1), h = (int)(y1 - y0 + 1), hp = v->g->hauteur_pixel;
+    const LONG b = y0 > zone.MinY ? y0 : zone.MinY, d = y1 < zone.MaxY ? y1 : zone.MaxY;
+    const LONG ey = (trait + hp - 1) / hp, xi = x0 + trait, xf = x1 - trait, yi = y0 + ey, yf = y1 - ey;
+    const int dedans = xi <= xf && yi <= yf && yi <= zone.MaxY && yf >= zone.MinY && xi <= zone.MaxX && xf >= zone.MinX
+        ? stylo_dessous(v, xi > zone.MinX ? xi : zone.MinX, yi > zone.MinY ? yi : zone.MinY, xf < zone.MaxX ? xf : zone.MaxX, yf < zone.MaxY ? yf : zone.MaxY) : -1;
+    struct CadreRangee k = {0, 0, 0, 0}, s;
+    LONG y, n;
+    if (b > d || x0 > zone.MaxX || x1 < zone.MinX) return;
+#define COTE(g_, d_) do { const LONG a_ = x0 + (g_) > zone.MinX ? x0 + (g_) : zone.MinX, c_ = x0 + (d_) < zone.MaxX ? x0 + (d_) : zone.MaxX; if (a_ <= c_) aplat(v, a_, y, c_, y + n - 1, stylo, 0xFF); } while (0)
+    for (y = b; y <= d; y += n) {
+        mep_cadre_rangee(l, h, hp, coins, trait, (int)(y - y0), &k);
+        for (n = 1; y + n <= d; n++) {                   /* les rangées pareilles d'un coup */
+            if (y + n - y0 > 32 && y1 - y - n > 32) {    /* loin des coins : jusqu'à eux */
+                n = y1 - 32 - y < d - y + 1 ? y1 - 32 - y : d - y + 1;
+                if (y + n > d) break;
+            }
+            mep_cadre_rangee(l, h, hp, coins, trait, (int)(y + n - y0), &s);
+            if (s.g0 != k.g0 || s.g1 != k.g1 || s.d1 != k.d1) break;
+        }
+        if (k.d1 < k.g1) COTE(k.g0, k.d0);
+        else {
+            COTE(k.g0, k.g1 - 1);
+            COTE(k.d1 + 1, k.d0);
+        }
+    }
+#undef COTE
+    rangs_noter(v, b, d, x0, x1, (UBYTE)(stylo ^ v->stylo_fond));
+    dessous_noter(x0, y0, x1, y1, 0, 0, -1);
+    if (xi <= xf && yi <= yf) dessous_noter(xi, yi, xf, yf, coins & 31, ((coins & 31) + hp - 1) / hp, dedans);
+}
+
+/* La zone [x0, x1] × [y0, y1] de la fenêtre, coupée par celle de la page. propre : elle n'a déjà que le fond de la page. */
+static void zone_dessiner(struct Vue *v, const struct Page *p, LONG x0, LONG y0, LONG x1, LONG y1, int propre)
+{
+    const UBYTE fond = fond_vue(v, p);
+    const LONG a = v->haut - v->defilement;              /* de la page à la fenêtre */
+    LONG haut, bas;
+    struct Region *r = NULL, *ancienne = NULL;
+    const struct BandeFond *b;
+    unsigned long i;
+    if (x0 < v->gauche) x0 = v->gauche;
+    if (y0 < v->haut) y0 = v->haut;
+    if (x1 > v->gauche + v->largeur - 1) x1 = v->gauche + v->largeur - 1;
+    if (y1 > v->haut + v->page_hauteur - 1) y1 = v->haut + v->page_hauteur - 1;
+    if (x0 > x1 || y0 > y1) return;
+    zone.MinX = (WORD)x0;
+    zone.MinY = (WORD)y0;
+    zone.MaxX = (WORD)x1;
+    zone.MaxY = (WORD)y1;
+    haut = y0 - a;
+    bas = y1 - a;
+    if (fond != v->stylo_fond) {
+        v->stylo_fond = fond;
+        v->rangs_surs = propre = 0;
+    }
+    if (LayersBase && !v->rafraichissement && (r = NewRegion())) {   /* ce qui dépasse est coupé (S48) ; pas entre BeginRefresh et EndRefresh */
+        if (OrRectRegion(r, &zone)) {
+            ancienne = InstallClipRegion(v->fenetre->WLayer, r);
+        } else {
+            DisposeRegion(r);
+            r = NULL;
+        }
+    }
+    nb_dessous = dessous_perdu = 0;
+    dessous_haut = y0;
+    images_couvrir(v, p, haut, bas);
+    if (!propre) {
+        fond_rendre(v, fond);
+        if (x0 == v->gauche && x1 == v->gauche + v->largeur - 1) {
+            rangs_vider(v, y0, y1);
+            if (y0 == v->haut && y1 == v->haut + v->page_hauteur - 1) v->rangs_surs = 1;
+        }
+    }
+    if (page_fond(p) >= PAGE_COULEURS) dessiner_fond_image(v, p, page_fond(p), x0, y0, x1, y1);   /* RF81 */
+    for (b = v->couleurs_page ? page_bandes(p) : NULL; b; b = b->suivante) {   /* RF90 : les fonds des blocs */
+        LONG h, y, g;
+        if (b->y > bas || (b->h >= 0 && b->y + b->h <= haut) || b->y < 0) continue;
+        h = b->h < 0 ? page_hauteur(p) - b->y : b->h;    /* un bloc encore ouvert : jusqu'au bas de la page */
+        if (h <= 0 || b->l <= 0 || b->y + h <= haut) continue;
+        y = a + b->y;
+        g = XP(v) + b->x;
+        if (b->couleur) rectangle(v, g, y, g + b->l - 1, y + h - 1, b->rayon, stylo_bande(v, p, b->couleur));
+        if (b->couleur >= PAGE_COULEURS) dessiner_fond_image(v, p, b->couleur, g, y, g + b->l - 1, y + h - 1);
+        if (b->cadre) cadre(v, g, y, g + b->l - 1, y + h - 1, b->rayon, b->trait, stylo_page(v, p, b->cadre, v->trait));
+    }
+    for (i = page_ligne_a(p, haut); i < page_nb_lignes(p); i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        if (l->y > bas + DEBORD) break;                  /* le haut d'un titre serré dépasse sa ligne (RF63) */
+        ligne_dessiner(v, p, l);
+    }
+    nb_couverts = 0;
+    SetFont(v->rp, v->texte_police);
+    SetSoftStyle(v->rp, 0, v->styles);
+    if (r) {
+        InstallClipRegion(v->fenetre->WLayer, ancienne);
+        DisposeRegion(r);
+    }
+}
+
+/* La page est-elle plus large que la vue (S56) ? */
 static int deborde(const struct Vue *v, const struct Page *p)
 {
     return page_largeur(p) > v->g->largeur;
@@ -1894,33 +2420,32 @@ static ULONG rvb_stylo(const struct Vue *v, LONG stylo)
     return (c[0] >> 24) << 16 | (c[1] >> 24) << 8 | c[2] >> 24;
 }
 
-/* Dessine la ligne si elle est dans la vue ; coupée par un bord, dans une région de découpe limitée à la vue, posée
-   pour elle seule (S48 : avant, elle restait vide jusqu'au défilement suivant). */
+/* RF59 : la largeur d'un morceau de w pixels de texte : celle de sa boîte si c'est un champ qui en a une. */
+static LONG largeur_montree(const struct Page *p, const struct Morceau *m, LONG w)
+{
+    int k = m->lien ? page_champ_de_lien(p, m->lien) : -1;
+    const struct Champ *c = k >= 0 ? page_champ_lu(p, k) : NULL;
+    return c && c->largeur > 0 ? c->largeur : w;
+}
+
+/* Une ligne redessinée, si elle est dans la vue. */
 static void dessiner_dans_vue(struct Vue *v, const struct Page *p, const struct Ligne *l)
 {
-    struct Region *r, *avant;
-    struct Rectangle zone;
-    LONG bas = l->y + (l->hauteur ? l->hauteur : v->hligne);
+    const LONG y = v->haut + l->y - v->defilement;
+    LONG g = 32767, d = -1, w;
+    unsigned k;
     if (v->rvb) {
         horizon_ligne(v, p, l);
         return;
     }
-    if (visible(v, l) && !deborde(v, p)) {
-        dessiner_ligne(v, p, l);
-        return;
+    for (k = 0; k < l->nb; k++) {                        /* de son premier à son dernier morceau : à côté, une autre colonne ne change pas */
+        const struct Morceau *m = &l->morceaux[k];
+        const struct ImagePage *im = m->style & STYLE_IMAGE ? page_image(p, m->n) : NULL;
+        w = m->style & STYLE_FOND ? m->n : im ? im->largeur : largeur_montree(p, m, mep_largeur_morceau(v->g, m));
+        if (m->x < g) g = m->x;
+        if (m->x + w > d) d = m->x + w;
     }
-    if (bas <= v->defilement || l->y >= v->defilement + v->hauteur) return;   /* hors de la vue */
-    if (!LayersBase || v->rafraichissement || !(r = NewRegion())) return;
-    zone.MinX = (WORD)v->gauche;
-    zone.MinY = (WORD)v->haut;
-    zone.MaxX = (WORD)(v->gauche + v->largeur - 1);
-    zone.MaxY = (WORD)(v->haut + v->hauteur - 1);
-    if (OrRectRegion(r, &zone)) {
-        avant = InstallClipRegion(v->fenetre->WLayer, r);
-        dessiner_ligne(v, p, l);
-        InstallClipRegion(v->fenetre->WLayer, avant);
-    }
-    DisposeRegion(r);
+    if (g < d) zone_dessiner(v, p, XP(v) + g - l->hauteur / 2, y - (l->hauteur < v->g->ligne_taille[2] ? DEBORD : 0), XP(v) + d + l->hauteur, y + l->hauteur - 1, 0);
 }
 
 /* L'image que porte un morceau : sa tranche, ou celle de son fond (RF81) ; 0 sans. */
@@ -1941,23 +2466,11 @@ static int porte_image(const struct Page *p, const struct Ligne *l, unsigned num
     unsigned k;
     const struct FondImage *f = page_fond_image(p, page_fond(p));
     if (f && f->numero && (!numero || f->numero == numero)) return 1;
-    if (l->type == LIGNE_REGLE) return 0;
     for (k = 0; k < l->nb; k++) {
         unsigned i = image_du_morceau(p, &l->morceaux[k]);
         if (i && (!numero || i == numero)) return 1;
     }
     return 0;
-}
-
-/* Les lignes dont le haut est dans [de, a), en ordonnées de page. */
-static void dessiner_bande(struct Vue *v, const struct Page *p, LONG de, LONG a)
-{
-    unsigned long i;
-    for (i = page_ligne_a(p, de); i < page_nb_lignes(p); i++) {
-        const struct Ligne *l = page_ligne(p, i);
-        if (l->y >= a) break;
-        dessiner_dans_vue(v, p, l);
-    }
 }
 
 /* RF90 : l'image numero (0 : une image quelconque) est-elle dans le fond d'un bloc à l'écran ? */
@@ -2059,9 +2572,27 @@ void vue_peindre_images(struct Vue *v, const struct Page *p)
     nb_sales = 0;
 }
 
+int vue_image_plans(const struct Vue *v, const struct Page *p, unsigned numero, UBYTE *decalage)
+{
+    unsigned long i, debut = page_ligne_a(p, v->defilement), k, nb = page_nb_lignes(p);
+    *decalage = 0;
+    if (!v->a_plans || v->rp->BitMap->Depth < 4) return 0;
+    for (k = 0; numero && k < nb; k++) {                           /* d'abord ce qui est à l'écran et au-dessous */
+        const struct Ligne *l = page_ligne(p, i = debut + k < nb ? debut + k : debut + k - nb);
+        unsigned j;
+        for (j = 0; j < l->nb; j++)
+            if ((l->morceaux[j].style & (STYLE_IMAGE | STYLE_FOND)) == STYLE_IMAGE && l->morceaux[j].n == numero) {
+                *decalage = (UBYTE)((XP(v) + l->morceaux[j].x + v->rp->Layer->bounds.MinX - v->rp->Layer->Scroll_X) & 31);
+                return v->rp->BitMap->Depth;
+            }
+    }
+    return v->rp->BitMap->Depth;
+}
+
 void vue_dessiner_image(struct Vue *v, const struct Page *p, unsigned numero)
 {
     unsigned long i;
+    unsigned k;
     if (p->moteur) {
         moteur_image(v, p, numero);
         return;
@@ -2072,8 +2603,34 @@ void vue_dessiner_image(struct Vue *v, const struct Page *p, unsigned numero)
     }
     for (i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
         const struct Ligne *l = page_ligne(p, i);
-        if (l->y >= v->defilement + v->hauteur) break;
-        if (porte_image(p, l, numero)) dessiner_dans_vue(v, p, l);
+        if (l->y >= v->defilement + v->page_hauteur) break;
+        if (!porte_image(p, l, numero)) continue;
+        if (v->rvb || !numero) {
+            dessiner_dans_vue(v, p, l);
+            continue;
+        }
+        for (k = 0; k < l->nb; k++) {                    /* S200 : la place de l'image seule */
+            const struct Morceau *m = &l->morceaux[k];
+            const struct ImagePage *im = m->style & STYLE_IMAGE && m->n == numero ? page_image(p, numero) : NULL;
+            const LONG x = XP(v) + m->x, y = v->haut + l->y - v->defilement + (im && im->hauteur < l->hauteur ? (l->hauteur - im->hauteur) / 2 : 0);
+            if (im) zone_dessiner(v, p, x, y, x + im->largeur - 1, y + im->hauteur - 1, 0);
+        }
+    }
+}
+
+void vue_dessiner_rangees(struct Vue *v, const struct Page *p, unsigned numero, LONG de, LONG a)
+{
+    unsigned long i;
+    unsigned k;
+    for (i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        if (l->y >= v->defilement + v->page_hauteur) break;
+        for (k = 0; k < l->nb; k++) {
+            const struct Morceau *m = &l->morceaux[k];
+            const struct ImagePage *im = (m->style & (STYLE_IMAGE | STYLE_FOND)) == STYLE_IMAGE && m->n == numero ? page_image(p, numero) : NULL;
+            const LONG x = XP(v) + m->x, y = v->haut + l->y - v->defilement + (im && im->hauteur < l->hauteur ? (l->hauteur - im->hauteur) / 2 : 0);
+            if (im) zone_dessiner(v, p, x, y + de, x + im->largeur - 1, y + (a < im->hauteur ? a : im->hauteur) - 1, 0);
+        }
     }
 }
 
@@ -2087,8 +2644,7 @@ void vue_images_visibles(struct Vue *v, const struct Page *p)
     fond_a_l_ecran(v, p, 0, 1);                          /* RF90 */
     for (i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
         const struct Ligne *l = page_ligne(p, i);
-        if (l->y >= v->defilement + v->hauteur) break;
-        if (l->type == LIGNE_REGLE) continue;
+        if (l->y >= v->defilement + v->page_hauteur) break;
         for (k = 0; k < l->nb; k++) {
             unsigned im = image_du_morceau(p, &l->morceaux[k]);
             if (im && im <= v->nb_images) v->images[im - 1].visible = 1;
@@ -2096,19 +2652,14 @@ void vue_images_visibles(struct Vue *v, const struct Page *p)
     }
 }
 
-/* Toute la zone de la page, sans les barres : son fond jusqu'aux barres (au-delà des lignes entières aussi), puis les
-   lignes visibles. */
+/* Toute la zone de la page, sans les barres. */
 static void page_dessiner(struct Vue *v, const struct Page *p)
 {
     if (v->rvb) {
         horizon_page(v, p);
         return;
     }
-    SetAPen(v->rp, fond_vue(v, p));
-    RectFill(v->rp, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + v->page_hauteur - 1);
-    if (page_fond(p) >= PAGE_COULEURS)                   /* RF81 : sous une page plus courte que la vue */
-        dessiner_fond_image(v, p, page_fond(p), v->gauche, v->gauche + v->largeur - 1, v->haut, v->page_hauteur);
-    dessiner_bande(v, p, v->defilement, v->defilement + v->hauteur);
+    zone_dessiner(v, p, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + v->page_hauteur - 1, 0);
 }
 
 void vue_dessiner(struct Vue *v, const struct Page *p)
@@ -2119,38 +2670,23 @@ void vue_dessiner(struct Vue *v, const struct Page *p)
 
 void vue_dessiner_lignes(struct Vue *v, const struct Page *p, unsigned long de, unsigned long a)
 {
-    unsigned long i;
-    if (v->rvb && page_au_pixel(p)) {                    /* RF90 : de ce qui est déjà peint au bas de la page, vides et fonds compris */
-        LONG y0 = de && v->inserees == page_inserees(p) ? v->peint_bas - 8 : 0, y1 = page_hauteur(p), r0, r1;
-        struct Peintre pt;
-        v->peint_bas = y1;
-        v->inserees = page_inserees(p);
-        if (a <= de && y1 <= y0 + 8) return;
-        r0 = y0 - v->defilement < 0 ? 0 : y0 - v->defilement;
-        r1 = y1 - v->defilement > v->page_hauteur ? v->page_hauteur : y1 - v->defilement;
-        if (r1 <= r0) return;
-        peintre_horizon(v, p, &pt);
-        peindre_zone(&pt, p, y0, y1);
-        Rect r = {v->gauche, (short)(v->haut + r0), v->largeur, (short)(r1 - r0)};
-        horizon_presenter(r);
+    /* RF90 : de ce qui est déjà peint au bas de la page, vides et fonds compris ; tout, si une ligne est venue s'y glisser */
+    LONG y0 = de && v->inserees == page_inserees(p) ? v->peint_bas - (v->rvb ? 8 : DEBORD) : 0, y1 = page_hauteur(p), r0, r1;
+    struct Peintre pt;
+    if (a <= de && y1 <= v->peint_bas && y0) return;
+    v->peint_bas = y1;
+    v->inserees = page_inserees(p);
+    r0 = y0 - v->defilement < 0 ? 0 : y0 - v->defilement;
+    r1 = y1 - v->defilement > v->page_hauteur ? v->page_hauteur : y1 - v->defilement;
+    if (r1 <= r0) return;
+    if (!v->rvb) {
+        zone_dessiner(v, p, v->gauche, v->haut + r0, v->gauche + v->largeur - 1, v->haut + r1 - 1, 0);
         return;
     }
-    for (i = de; i < a; i++) {
-        const struct Ligne *l = page_ligne(p, i);
-        if (!l || l->y >= v->defilement + v->hauteur) break;
-        dessiner_dans_vue(v, p, l);
-    }
-}
-
-/* Une ordonnée calée sur le haut d'une ligne (S44) : y si elle ne coupe aucune ligne ; sinon le haut de la ligne
-   qu'elle coupe (vers le haut) ou le bas de cette ligne (vers le bas). Les lignes plus hautes que les autres ne
-   tombent plus sur les multiples de la hauteur de ligne : sans cela, la vue en couperait en haut ou en bas. */
-static LONG calee(const struct Page *p, LONG y, int vers_le_bas)
-{
-    if (page_au_pixel(p)) return y;                      /* RF90 */
-    const struct Ligne *l = page_ligne(p, page_ligne_a(p, y));
-    if (!l || l->y >= y) return y;
-    return vers_le_bas ? l->y + l->hauteur : l->y;
+    peintre_horizon(v, p, &pt);
+    peindre_zone(&pt, p, y0, y1);
+    Rect r = {v->gauche, (short)(v->haut + r0), v->largeur, (short)(r1 - r0)};
+    horizon_presenter(r);
 }
 
 /* Le décalage sur le côté ramené dans la page (S57). */
@@ -2185,20 +2721,33 @@ static void page_aller(struct Vue *v, const struct Page *p, LONG n)
         horizon_presenter(tout);
         return;
     }
-    if (v->rvb || d >= v->hauteur || -d >= v->hauteur) {   /* en RVB : la page repeinte */
+    if (v->rvb || d >= v->page_hauteur || -d >= v->page_hauteur) {   /* en RVB : la page repeinte */
         v->defilement = n;
         page_dessiner(v, p);
         return;
     }
-    SetBPen(v->rp, fond_vue(v, p));
-    ScrollRaster(v->rp, 0, d, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + v->hauteur - 1);
-    v->defilement = n;
-    if (d > 0) dessiner_bande(v, p, n + v->hauteur - d, n + v->hauteur);
-    else dessiner_bande(v, p, n, n - d);
+    {
+        const LONG x1 = v->gauche + v->largeur - 1, y1 = v->haut + v->page_hauteur - 1, reste = v->page_hauteur - (d > 0 ? d : -d);
+        const LONG y2 = d > 0 ? y1 - d + 1 : v->haut, y3 = d > 0 ? y1 : v->haut - d - 1;   /* la bande découverte */
+        const UBYTE fond = fond_vue(v, p);
+        LONG k;
+        if (v->a_plans && v->rangs && v->rangs_surs && fond == v->stylo_fond && raster_deplacer(v->rp, v->gauche, v->haut, x1, y1, d, v->rangs)) {   /* S200 : seulement ce qui change */
+            aplat(v, v->gauche, y2, x1, y3, fond, 0xFF);
+        } else if (v->a_plans && raster_glisser(v->rp, v->gauche, v->haut, x1, y1, d)) {
+            aplat(v, v->gauche, y2, x1, y3, fond, 0xFF);
+        } else {
+            SetBPen(v->rp, fond);
+            ScrollRaster(v->rp, 0, d, v->gauche, v->haut, x1, y1);
+        }
+        if (v->rangs && d > 0) for (k = 0; k < reste; k++) v->rangs[k] = v->rangs[k + d];
+        else if (v->rangs) for (k = reste - 1; k >= 0; k--) v->rangs[k - d] = v->rangs[k];
+        rangs_vider(v, y2, y3);
+        v->defilement = n;
+        zone_dessiner(v, p, v->gauche, y2, x1, y3, 1);
+    }
 }
 
-/* Un défilement de delta pixels : arrondi à des lignes entières (au moins une), borné par la page, calé sur le haut
-   d'une ligne (S44). */
+/* Un défilement de delta pixels : arrondi à des lignes entières (au moins une), borné par la page. */
 static void page_defiler(struct Vue *v, const struct Page *p, LONG delta)
 {
     LONG h = v->hligne;
@@ -2210,46 +2759,25 @@ static void page_defiler(struct Vue *v, const struct Page *p, LONG delta)
     LONG n = v->defilement + pas;
     if (n > max) n = max;
     if (n < 0) n = 0;
-    page_aller(v, p, calee(p, n, pas > 0));              /* le haut de la vue sur le haut d'une ligne (S44) */
+    page_aller(v, p, n);
 }
 
-/* Un pas sur le côté (S59) : le contenu déplacé par ScrollRaster, puis la seule bande découverte remplie et
-   redessinée, dans une région de découpe à sa mesure ; dans chaque ligne, seuls les morceaux qui la touchent. Rend 1
-   si la vue a bougé. */
+/* Un pas sur le côté (S59) : le contenu déplacé par ScrollRaster, puis la seule bande découverte redessinée. Rend 1 si la vue a bougé. */
 static int page_decaler(struct Vue *v, const struct Page *p, LONG delta)
 {
-    LONG avant = v->decalage, d;
-    struct Region *r;
-    struct Rectangle zone;
-    unsigned long i;
+    const LONG avant = v->decalage, x1 = v->gauche + v->largeur - 1, y1 = v->haut + v->page_hauteur - 1;
+    LONG d;
     v->decalage += delta;
     decalage_borner(v, p);
     d = v->decalage - avant;
     if (!d) return 0;
-    if (v->rvb || !LayersBase || v->rafraichissement || d >= v->largeur || -d >= v->largeur || !(r = NewRegion())) {
+    if (v->rvb || v->rafraichissement || d >= v->largeur || -d >= v->largeur) {
         page_dessiner(v, p);
         return 1;
     }
-    ScrollRaster(v->rp, d, 0, v->gauche, v->haut, v->gauche + v->largeur - 1, v->haut + v->hauteur - 1);
-    zone.MinX = (WORD)(d > 0 ? v->gauche + v->largeur - d : v->gauche);
-    zone.MaxX = (WORD)(d > 0 ? v->gauche + v->largeur - 1 : v->gauche - d - 1);
-    zone.MinY = v->haut;
-    zone.MaxY = (WORD)(v->haut + v->hauteur - 1);
-    SetAPen(v->rp, fond_vue(v, p));
-    RectFill(v->rp, zone.MinX, zone.MinY, zone.MaxX, zone.MaxY);
-    if (OrRectRegion(r, &zone)) {
-        struct Region *ancienne = InstallClipRegion(v->fenetre->WLayer, r);
-        v->bande_g = zone.MinX - XP(v);
-        v->bande_d = zone.MaxX + 1 - XP(v);
-        for (i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
-            const struct Ligne *l = page_ligne(p, i);
-            if (l->y >= v->defilement + v->hauteur) break;
-            dessiner_ligne(v, p, l);
-        }
-        v->bande_g = v->bande_d = 0;
-        InstallClipRegion(v->fenetre->WLayer, ancienne);
-    }
-    DisposeRegion(r);
+    v->rangs_surs = 0;                                   /* tout a glissé : on ne sait plus */
+    ScrollRaster(v->rp, d, 0, v->gauche, v->haut, x1, y1);
+    zone_dessiner(v, p, d > 0 ? x1 - d + 1 : v->gauche, v->haut, d > 0 ? x1 : v->gauche - d - 1, y1, 0);
     return 1;
 }
 
@@ -2283,7 +2811,7 @@ static void barres_suivre(struct Vue *v, const struct Page *p)
     if (cible != v->defilement) {
         if (glisse) {
             LONG max = vue_position_max(v, p, VUE_ID_BARRE_V);
-            page_aller(v, p, cible >= max ? max : calee(p, cible, 0));
+            page_aller(v, p, cible >= max ? max : cible);
         } else {
             page_defiler(v, p, cible - v->defilement);
         }
@@ -2372,14 +2900,6 @@ int vue_decaler(struct Vue *v, const struct Page *p, LONG delta)
     return 1;
 }
 
-/* RF59 : la largeur d'un morceau de w pixels de texte : celle de sa boîte si c'est un champ qui en a une. */
-static LONG largeur_montree(const struct Page *p, const struct Morceau *m, LONG w)
-{
-    int k = m->lien ? page_champ_de_lien(p, m->lien) : -1;
-    const struct Champ *c = k >= 0 ? page_champ_lu(p, k) : NULL;
-    return c && c->largeur > 0 ? c->largeur : w;
-}
-
 int vue_montrer_lien(struct Vue *v, const struct Page *p, unsigned numero)
 {
     unsigned long i;
@@ -2425,7 +2945,6 @@ void vue_recaler(struct Vue *v, const struct Page *p)
     max = (max + h - 1) / h * h;
     if (v->defilement > max) v->defilement = max;
     if (v->defilement < 0) v->defilement = 0;
-    v->defilement = calee(p, v->defilement, 0);
 }
 
 void vue_defiler(struct Vue *v, const struct Page *p, LONG delta)
@@ -2577,7 +3096,7 @@ void vue_titre(struct Vue *v, const char *titre)
 
 unsigned vue_lien_a(const struct Vue *v, const struct Page *p, WORD x, WORD y)
 {
-    if (x < v->gauche || y < v->haut || y >= v->haut + v->hauteur) return 0;
+    if (x < v->gauche || y < v->haut || y >= v->haut + v->page_hauteur) return 0;
     LONG py = v->defilement + (y - v->haut);
     unsigned long i;
     LONG xr = x - XP(v);                                   /* décalée sur le côté (S57) */
@@ -2614,7 +3133,7 @@ static char champ_secret[CHAMP_MAX + 1];
 
 /* Ctrl-C et Ctrl-V (ou Amiga droite) : le gadget les refuserait ; il se termine et GADGETUP porte la touche. Tab aussi : Intuition activerait
    le gadget suivant de la fenêtre, la barre d'adresse, et un mot de passe s'y taperait en clair. */
-__attribute__((used)) ULONG champ_touche(struct SGWork *w, ULONG *message)
+__attribute__((used)) __stdargs ULONG champ_touche(struct SGWork *w, ULONG *message)
 {
     UWORD code = w->Code;
     if (*message != SGH_KEY) return 0;
@@ -2627,7 +3146,7 @@ __attribute__((used)) ULONG champ_touche(struct SGWork *w, ULONG *message)
     return ~0UL;
 }
 
-__attribute__((used)) ULONG champ_secret_touche(struct SGWork *w, ULONG *message)
+__attribute__((used)) __stdargs ULONG champ_secret_touche(struct SGWork *w, ULONG *message)
 {
     int avant = w->StringInfo->NumChars, apres = w->NumChars, ici = w->BufferPos, i;
     if (!champ_touche(w, message)) return 0;
@@ -2670,11 +3189,11 @@ static BOOL champ_poser(struct Vue *v, const struct Page *p, unsigned lien, cons
         champ_secret[i] = etoiles[i] = 0;
         valeur = etoiles;
     }
+    ng.ng_TextAttr = v->fenetre->WScreen->Font;          /* la police de l'écran ; GadTools refuse un champ qui n'est pas plus haut qu'elle */
+    ng.ng_Height = (WORD)(v->hligne > ng.ng_TextAttr->ta_YSize ? v->hligne : ng.ng_TextAttr->ta_YSize + 2);
     ng.ng_LeftEdge = x;
-    ng.ng_TopEdge = y;
+    ng.ng_TopEdge = (WORD)(y - (ng.ng_Height - v->hligne) / 2);
     ng.ng_Width = l;
-    ng.ng_Height = (WORD)v->hligne;
-    ng.ng_TextAttr = v->fenetre->WScreen->Font;          /* la police de l'écran : elle tient dans une ligne */
     ng.ng_VisualInfo = v->visuel;
     ng.ng_GadgetID = VUE_ID_CHAMP;
     g = CreateContext(&v->champ_liste);
@@ -2686,6 +3205,7 @@ static BOOL champ_poser(struct Vue *v, const struct Page *p, unsigned lien, cons
         return FALSE;
     }
     v->champ_gadget = g;
+    v->rangs_surs = 0;                                   /* il dessine lui-même dans la page */
     v->champ_cache = secret;
     v->champ_lien = lien;
     AddGList(v->fenetre, v->champ_liste, (UWORD)~0, -1, NULL);
@@ -2796,9 +3316,7 @@ BOOL vue_champ_ouvrir(struct Vue *v, const struct Page *p, unsigned lien, const 
             gx = (WORD)(XP(v) + m->x);
             if (gx < v->gauche || gx + (w < 24 ? 24 : w) > v->gauche + v->largeur) continue;
             gy = (WORD)(v->haut + (l->y - v->defilement));
-            if (l->hauteur > v->hligne && page_champ_de_lien(p, lien) >= 0 &&
-                page_champ_lu(p, page_champ_de_lien(p, lien))->haut)   /* RF59 : au milieu de sa boîte */
-                gy = (WORD)(gy + (l->hauteur - v->hligne) / 2);
+            gy = (WORD)(gy + (l->hauteur - v->hligne) / 2);   /* RF59 : au milieu de sa ligne */
             return champ_poser(v, p, lien, valeur, max, gx, gy, (WORD)(w < 24 ? 24 : w));
         }
     }
@@ -2857,7 +3375,7 @@ int vue_amener(struct Vue *v, const struct Page *p, unsigned long i)
     LONG d = (l->y - v->hauteur / 3) / h * h;
     if (max < 0) max = 0;
     max = (max + h - 1) / h * h;
-    v->defilement = calee(p, d < 0 ? 0 : (d > max ? max : d), 0);   /* sur le haut d'une ligne (S44) */
+    v->defilement = d < 0 ? 0 : d > max ? max : d;
     vue_dessiner(v, p);
     return 1;
 }
@@ -2885,11 +3403,11 @@ static void choix_redessiner(struct Vue *v, const struct Page *p, const struct A
         return;
     }
     if (!nb) return;
-    for (unsigned long i = page_ligne_a(p, v->defilement); i < page_nb_lignes(p); i++) {
-        const struct Ligne *l = page_ligne(p, i);
-        if (l->y >= y1) break;
-        if (l->y + (l->hauteur ? l->hauteur : v->hligne) > y0) dessiner_dans_vue(v, p, l);
+    if (v->rvb) {
+        horizon_page(v, p);
+        return;
     }
+    zone_dessiner(v, p, v->gauche, v->haut + y0 - v->defilement, v->gauche + v->largeur - 1, v->haut + y1 - v->defilement - 1, 0);
 }
 
 void vue_choisir(struct Vue *v, const struct Page *p, const struct Ancre *a, const struct Ancre *b)

@@ -38,6 +38,9 @@ La page n'est jamais gardée en entier : seulement les éléments ouverts, et le
 | `mise_en_page.c`, `rangee.c`, `tableau.c` | les lignes, les blocs côte à côte, les tableaux |
 | `journal.c` | les jetons gardés, pour refaire la mise en page sans relire la page quand une taille d'image arrive |
 
+Un pixel du CSS y vaut une rangée de l'écran, ou une demie quand ses points sont deux fois plus hauts que larges (`Gabarit.hauteur_pixel`, `au_pixel`). Ce qu'une page cache ne coûte presque rien : ni style, ni jeton
+(`tait`, `core/css.h`), sauf un `<nav>`, que le menu sait montrer.
+
 ### En arbre : les écrans en couleurs vraies
 
 Il garde le document entier et refait les calculs d'un navigateur moderne. Les places sont en 64es de pixel, comme dans Chrome.
@@ -57,9 +60,10 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 | Fichier | Rôle |
 |---|---|
 | `image.c`, `jpeg.c`, `png.c`, `gif.c`, `webp.c`, `vp8l.c`, `svg.c`, `inflate.c` | les images, décodées directement à la taille voulue |
+| `jpeg_ecran.inc`, `jpeg_voies.inc`, `couleur.h` | le JPEG et le WebP pour un écran à palette (voir « Une photo sur un écran à palette ») |
 | `brotli.c`, `woff2.c` | les polices WOFF 2 des pages, dépliées en TrueType (dictionnaire : `ressources/Brotli.mots`) |
 | `variable.c` | une police variable figée à la graisse demandée : un même fichier les donne toutes |
-| `echelle.c`, `trame.c` | réduction (deux façons : la moyenne, et celle de Chrome en couleurs vraies) ; passage aux couleurs de l'écran |
+| `echelle.c`, `reduire.c`, `trame.c` | réduction, en couleurs vraies puis pour un écran à palette ; passage aux couleurs de cet écran |
 | `cache.c` | les images décodées, gardées sous un budget |
 | `url.c`, `cookies.c`, `fraicheur.c`, `sha256.c` | adresses et recherche, cookies (et leur texte pour le disque), combien de temps une réponse peut resservir, imprévisible pour HTTPS |
 | `chercher.c` | trouver un mot dans la page montrée, sans tenir compte des accents ni des majuscules |
@@ -67,6 +71,19 @@ Il garde le document entier et refait les calculs d'un navigateur moderne. Les p
 | `telecharge.c` | une réponse se montre ou se garde ; un nom de fichier que le serveur ne peut pas détourner |
 | `reserve.c` | la mémoire : une réserve grandit par blocs et se rend d'un coup |
 | `description.c` | la mise en page écrite en texte, pour comparer deux machines |
+
+### Une photo sur un écran à palette
+
+Le processeur visé fait 28 MHz, et une photo a cent mille pixels : chacun a droit à quelques centaines de cycles, du fichier à l'écran. Quatre idées :
+
+1. **Trois composantes dans un mot de 32 bits** (`VOIES`, `core/trame.h`), dix bits chacune, du décodeur à la trame. Une addition, une moitié, un quart, une borne valent pour les trois à la fois.
+2. **Ne décoder que ce qui se verra.** Un JPEG se lit à la moitié, au quart ou au huitième, dans chaque sens à part (`JPEG_ECRAN`) : sur Rivage Classic, 8 × 4 échantillons par bloc. Sa transformée
+   (`jpeg_ecran.inc`) fait cinq produits de 16 bits au lieu de douze de 32, et n'est pas moins juste.
+3. **La trame cache l'arrondi**, pas les défauts de place : la table des couleurs n'a que 8 192 cases, mais la réduction (`core/reduire.c`) mêle les pixels au quart près.
+4. **Demander le bon format** : le WebP coûte quatre à dix fois plus. `src/chargeur.c` ne l'annonce que pour un écran en couleurs vraies.
+
+Chaque rangée finie est aussitôt rangée en plans de bits (`src/plans.c`, `image_avance` dans `src/chargeur.c`), décalée comme elle le sera à l'écran, et montrée : `src/raster.c` la pose par mots
+longs entiers dans la mémoire Chip. Un fond n'écrit que les plans qui changent, et toujours par bandes de seize rangées : un plan après l'autre sur toute la hauteur, l'œil verrait de fausses couleurs. Rien n'est peint dessous (`images_couvrir`, `src/vue.c`).
 
 ## La mémoire
 
@@ -139,6 +156,7 @@ s'en va, puis elle se fige.
 | `src/main.c` | la boucle des événements, la navigation, l'ordre des chargements |
 | `src/chargeur.c` | un processus par connexion ; garde la connexion ouverte entre deux demandes ; décode les images |
 | `src/vue.c` | la fenêtre, le clavier, le défilement, les couleurs de l'écran, le dessin |
+| `src/raster.c`, `src/plans.c` | l'écran à plans de bits, écrit directement par le processeur : rectangles, lettres, images, défilement |
 | `src/panneau.c` | la liste posée par-dessus la page : le menu, une liste déroulante |
 | `src/presse.c` | le presse-papiers du système |
 | `src/telecharge_disque.c` | un fichier du réseau écrit sur le disque sous un nom provisoire, renommé quand il est entier |

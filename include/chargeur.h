@@ -26,7 +26,7 @@
 #include "cookies.h"
 #include "icone.h"
 
-#define CARAVELLE_VERSION "0.6.1"   /* la même dans app.json */
+#define CARAVELLE_VERSION "0.7"   /* la même dans app.json */
 #define PAQUET_OCTETS 4096
 #define CHARGEUR_PILE 131072        /* la pile des essais de rivagehttp.library (http/LISEZMOI.md du kit) */
 #define CHARGEUR_SANS_BIBLIOTHEQUE (-100)   /* rivagehttp.library version 2 absente */
@@ -103,8 +103,13 @@ struct Chargement {
                                        que mesurée ; elle est chargée ensuite, sur la couleur de ce qui est derrière */
     UBYTE img_fond[3];              /* la couleur de la page, sous les pixels transparents (PNG, GIF) */
     UBYTE img_rvb;                  /* 1 : l'image en couleurs vraies (S81), sans trame */
+    UBYTE img_plans, img_decalage;  /* S200 : rendue en plans (struct ImagePlans), combien ; 0 : un octet par pixel */
     UBYTE *pixels;                  /* écrit par le chargeur : img_hauteur rangées de IMAGE_RANGEE(img_largeur)
                                        stylos (img_rvb : de IMAGE_RANGEE_RVB(img_largeur) octets), ou NULL */
+    /* S200 : l'image au fil de sa préparation : ce que pixels sera, et combien de ses rangées, depuis le haut, y sont finies. L'interface est réveillée toutes les huit. Le bloc lui revient par pixels,
+       dès qu'une rangée y a été annoncée, même si la suite manque. */
+    UBYTE *volatile img_partiel;    /* NULL : pas encore */
+    volatile WORD img_pretes;
     LONG img_code;                  /* JPEG_OK (0), un code de jpeg.h, CHARGEUR_IMAGE_MEMOIRE ou _TAILLE */
     /* Une image sans taille (S47), img_largeur à 0 : le chargeur lit le début du fichier jusqu'à connaître sa taille
        (nat_largeur × nat_hauteur, écrits), la complète avec ce que la page donne (attr_largeur, attr_hauteur ; 0 si
@@ -162,6 +167,7 @@ struct Chargement {
 /* Lance le chargement de u ; FALSE si le processus n'a pas pu être créé (rien n'est alors en cours). */
 BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct Url *u);
 /* Demande l'arrêt : le chargeur referme sa connexion et rend le message dès que possible. */
+UBYTE *image_tasser(UBYTE *pixels, LONG hauteur);      /* S200 : une image en plans, sur un écran qui en a moins de huit : dans un bloc à sa taille, s'il s'en trouve un */
 void image_rendre(UBYTE *pixels);                        /* les pixels d'une image décodée : un bloc, ou des bandes (IMAGE_EN_BANDES) */
 ULONG image_octets(const UBYTE *pixels, int l, int h);   /* ce qu'ils prennent */
 void chargeur_annuler(struct Chargement *c);

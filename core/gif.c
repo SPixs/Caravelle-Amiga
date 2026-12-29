@@ -5,7 +5,7 @@ struct Gif {
     unsigned short prefixe[4096];
     unsigned char suffixe[4096];
     unsigned char pile[4097];
-    unsigned char palette[256][3];       /* la couleur transparente déjà remplacée par le fond */
+    unsigned palette[256];               /* 0xRRVVBB00 ; la couleur transparente déjà remplacée par le fond */
     const unsigned char *o;
     unsigned long n, pos;                /* le premier octet des données de l'image (taille de sous-bloc) */
     int ecran_l, ecran_h, gauche, haut, l, h, entrelace;
@@ -15,6 +15,7 @@ struct Gif {
     unsigned char *rvb;                  /* une rangée de l'écran */
     unsigned char fond[3];
     JpegLigne ligne;
+    LigneIndices lignes_indices;         /* NULL : tout sort en RVB */
     void *ctx;
     int y_sorti;                         /* les rangées de l'écran déjà envoyées */
 };
@@ -86,9 +87,10 @@ static int sortir(struct Gif *e, int y, const unsigned char *rangee_cadre, int n
 {
     const int largeur = e->ecran_l, debut = rangee_cadre && e->gauche < largeur ? e->gauche : largeur;
     const unsigned char f0 = e->fond[0], f1 = e->fond[1], f2 = e->fond[2];
-    const unsigned char(*pal)[3] = e->palette;
+    const unsigned *const pal = e->palette;
     unsigned char *const rvb = e->rvb, *d = rvb;
     int x, fin;
+    if (e->lignes_indices && rangee_cadre && !e->gauche && nb >= largeur) return e->lignes_indices(e->ctx, y, rangee_cadre, pal, largeur);
     if (debut >= largeur) nb = 0;                         /* pas de cadre dans cette rangée */
     else if (nb > largeur - debut) nb = largeur - debut;
     fin = debut + nb;
@@ -98,10 +100,10 @@ static int sortir(struct Gif *e, int y, const unsigned char *rangee_cadre, int n
         d[2] = f2;
     }
     for (x = 0; x < nb; x++, d += 3) {
-        const unsigned char *c = pal[rangee_cadre[x]];
-        d[0] = c[0];
-        d[1] = c[1];
-        d[2] = c[2];
+        const unsigned c = pal[rangee_cadre[x]];
+        d[0] = (unsigned char)(c >> 24);
+        d[1] = (unsigned char)(c >> 16);
+        d[2] = (unsigned char)(c >> 8);
     }
     for (x = fin; x < largeur; x++, d += 3) {
         d[0] = f0;
@@ -240,6 +242,12 @@ fini:
 int gif_decoder(const unsigned char *o, unsigned long n, const unsigned char *fond, void *travail,
                 unsigned long taille, JpegLigne ligne, void *ctx)
 {
+    return gif_decoder_indices(o, n, fond, travail, taille, ligne, 0, ctx);
+}
+
+int gif_decoder_indices(const unsigned char *o, unsigned long n, const unsigned char *fond, void *travail,
+                        unsigned long taille, JpegLigne ligne, LigneIndices indices, void *ctx)
+{
     struct GifInfo info;
     int r = gif_info(o, n, &info), i, t;
     if (r != JPEG_OK) return r;
@@ -254,6 +262,7 @@ int gif_decoder(const unsigned char *o, unsigned long n, const unsigned char *fo
     e->fond[1] = fond[1];
     e->fond[2] = fond[2];
     e->ligne = ligne;
+    e->lignes_indices = indices;
     e->ctx = ctx;
     e->ecran_l = info.largeur;
     e->ecran_h = info.hauteur;
@@ -279,14 +288,10 @@ int gif_decoder(const unsigned char *o, unsigned long n, const unsigned char *fo
     }
     for (i = 0; i < 256; i++) {
         int k;
-        for (k = 0; k < 3; k++)
-            e->palette[i][k] = !pal ? (unsigned char)i : i < nb && pal + 3 * i + k < o + n ? pal[3 * i + k] : 0;
+        e->palette[i] = 0;
+        for (k = 0; k < 3; k++) e->palette[i] |= (unsigned)(!pal ? i : i < nb && pal + 3 * i + k < o + n ? pal[3 * i + k] : 0) << (24 - 8 * k);
     }
-    if (t >= 0) {
-        e->palette[t][0] = fond[0];
-        e->palette[t][1] = fond[1];
-        e->palette[t][2] = fond[2];
-    }
+    if (t >= 0) e->palette[t] = (unsigned)fond[0] << 24 | (unsigned)fond[1] << 16 | (unsigned)fond[2] << 8;
     e->x = e->y = e->rang = 0;
     e->courant = e->indices;
     e->y_sorti = 0;

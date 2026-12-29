@@ -1,27 +1,29 @@
 /* css.c : le CSS simple de Caravelle (css.h). */
 #include "css.h"
 #include "html.h"
+#include "bits.h"
 
 #define COMPOSES_MAX 8               /* sélecteurs composés d'un sélecteur, au plus */
 #define FILTRE_MAX 4                 /* empreintes du filtre des ancêtres d'une règle */
 #define TESTS_MAX 32                 /* tests d'un sélecteur ([attr], :not(), :nth-child()), au plus (RF1) */
 
-struct CssCompose {
+/* Un sélecteur composé, pendant sa lecture. */
+struct CssComposeLu {
     unsigned long balise;            /* 0 : toute */
-    unsigned long id;                /* 0 : sans */
+    unsigned long id;                /* empreinte ; 0 : sans */
     unsigned long classes[CSS_CLASSES];
     unsigned char nb_classes;
     unsigned char lien;              /* :link */
     unsigned char vers;              /* le combinateur vers le composé de gauche : 0, ' ', '>', '+' ou '~' */
-    unsigned char t0, nt;            /* ses tests : t[t0] à t[t0 + nt - 1] de la règle (RF1) */
+    unsigned char t0, nt;            /* ses tests : t0 à t0 + nt - 1 de la règle (RF1) */
 };
 
 /* RF1 : un test d'un composé : un attribut ([x], [x=v], ~=, ^=, $=, *=, |=), un rang (:first-child, :nth-child),
    ou une négation (:not() d'une classe, d'un id, d'une balise, d'un attribut ou d'un rang). */
-enum { T_ATTR, T_CLASSE, T_ID, T_BALISE, T_NTH };
+enum { T_ATTR, T_CLASSE, T_ID, T_BALISE, T_NTH, T_TYPE };   /* T_TYPE (S200) : comme T_NTH, parmi ceux de la même balise */
 enum { O_EXISTE, O_EGAL, O_MOT, O_DEBUT, O_FIN, O_CONTIENT, O_TIRET };
 
-struct CssTest {
+struct CssTestLu {
     unsigned char genre, op, non, sans_casse;
     short a, b;                      /* :nth-child(an+b) */
     unsigned long nom;               /* attribut : empreinte du nom ; classe, id : empreinte ; balise : css_balise */
@@ -33,23 +35,45 @@ struct CssDecl {                     /* une déclaration retenue d'une règle (R
     long valeur;
 };
 
+/* S200 : une règle est rangée d'un seul tenant, sans place perdue : elle, ses composés (de gauche à droite), leurs classes, ses tests, sa suite s'il y en a une, ses
+ * déclarations, les textes que cherchent ses tests. Une page de 3 600 règles en prend un tiers de moins. */
 struct CssRegle {
     struct CssRegle *suivante;       /* dans son alvéole */
     unsigned long cle;               /* ce qui la range : id, première classe ou balise du composé de droite */
-    unsigned long ordre, specificite;
+    unsigned long poids;             /* sa spécificité (15 bits), puis son ordre dans la page (17 bits) */
+    struct CssDecl *d;
+    unsigned short o_tests;          /* où sont ses tests, en octets depuis elle */
     unsigned char nb, nb_tests, nb_decls;
     /* F6 : le filtre des ancêtres (comme les navigateurs) : jusqu'à FILTRE_MAX empreintes courtes (0 à 255) de ce
        que des ancêtres de l'élément doivent porter (id, classe ou balise des composés à gauche d'un « » ou d'un
        « > ») ; une règle dont une empreinte manque au résumé des ancêtres ne peut pas aller. */
     unsigned char nb_filtre, filtre[FILTRE_MAX];
-    unsigned char pseudo;            /* RF87 : 1 pour ::before, 2 pour ::after, 0 sans */
-    struct CssCompose *c;            /* nb composés, de gauche à droite */
-    struct CssTest *t;
-    struct CssDecl *d;
+    unsigned char pseudo : 2;        /* RF87 : 1 pour ::before, 2 pour ::after, 0 sans */
+    unsigned char ici : 2;           /* S200 : 1, elle regarde la valeur d'un attribut ; 2, un rang ou un frère : elle peut aller à un élément et pas à son pareil */
+    unsigned char sure : 1;          /* S200 : son composé de droite n'a rien de plus que sa clé */
+    unsigned char suite : 1;         /* elle a une struct CssSuite */
+};
+struct CssCompose {
+    unsigned long balise, id;
+    unsigned short o_classes;        /* où sont ses classes, en octets depuis lui */
+    unsigned char nb_classes, lien, vers, t0, nt;
+};
+struct CssTest {
+    unsigned char genre, op, non, sans_casse;
+    short a, b;                      /* :nth-child(an+b) ; attribut : a, son rang dans noms_attrs ; b, la longueur de valeur */
+    unsigned long nom, autre;        /* classe, id, balise : nom ; attribut : les paires de lettres de valeur, autre puis nom */
+    const char *valeur;
+};
+struct CssSuite {
     struct CssDifferee *differees;   /* RF64 : ses déclarations à var(), dans l'ordre ; 0 sans */
     struct CssDifferee *locales;     /* RF67 : ses propriétés personnalisées, si elle n'est pas de la racine */
     unsigned vars;                   /* le nombre de variables définies quand d a été calculé */
 };
+#define COMPOSES(r) ((const struct CssCompose *)((r) + 1))
+#define CLASSES(c) ((const unsigned long *)((const char *)(c) + (c)->o_classes))
+#define TESTS(r) ((const struct CssTest *)((const char *)(r) + (r)->o_tests))
+#define SUITE(r) ((struct CssSuite *)(TESTS(r) + (r)->nb_tests))
+#define POIDS_ORDRE 17
 
 struct CssDifferee {                 /* RF64 : une déclaration à var() d'une règle, telle qu'écrite */
     struct CssDifferee *suivante;
@@ -120,9 +144,11 @@ static void rogner(const char **t, int *n)
 
 unsigned long css_empreinte(const char *t, int n)
 {
+    const unsigned char *p = (const unsigned char *)t;
     unsigned long h = 2166136261UL;
-    int i;
-    for (i = 0; i < n; i++) h = ((h ^ (unsigned char)t[i]) * 16777619UL) & 0xFFFFFFFFUL;
+    for (; n > 1; n -= 2, p += 2) h = ((h ^ ((unsigned)p[0] << 8 | p[1])) * 16777619UL) & 0xFFFFFFFFUL;   /* deux lettres par produit : 44 cycles d'un 68020 (S200) */
+    if (n > 0) h = ((h ^ *p) * 16777619UL) & 0xFFFFFFFFUL;
+    h ^= h >> 15;                                        /* un produit ne mêle que vers le haut ; les bits du bas servent de clé */
     return h ? h : 1;
 }
 
@@ -398,10 +424,91 @@ static long premiere_couleur(const char *t, int n)
     return -1;
 }
 
-static int gras_de(const char *v, int n)
+/* Une couleur a sur une autre b (opacités en 128es, bits 24 à 30 ; 0 : pleine ; b à -1 : rien). */
+long css_dessus(long a, long b)
 {
-    return contient(v, n, "bold") || contient(v, n, "600") || contient(v, n, "700") || contient(v, n, "800") ||
-           contient(v, n, "900");
+    long oa = a >> 24, ob = b < 0 ? 0 : b >> 24 ? b >> 24 : 128, o, r = 0;
+    int k;
+    if (!oa || !ob) return a;
+    o = oa * 128 + ob * (128 - oa);                      /* sur 128 × 128 */
+    for (k = 16; k >= 0; k -= 8) r |= ((((a >> k) & 255) * oa * 128 + ((b >> k) & 255) * ob * (128 - oa) + o / 2) / o) << k;
+    o = (o + 64) / 128;
+    return o >= 128 ? r : (o < 1 ? 1 : o) << 24 | r;
+}
+
+/* S200 : la couleur moyenne d'un dégradé, entre ses parenthèses : celle de ses arrêts ; -1 pour un motif (des arrêts en pixels). */
+static long moyenne_degrade(const char *t, int n)
+{
+    long s[3] = {0, 0, 0}, opaque = 0;
+    int i, debut = 0, p = 0, nb = 0, k;
+    for (i = 0; i <= n; i++) {
+        const char *a;
+        int na, lu = 0;
+        long c, o;
+        if (i < n) {
+            if (t[i] == '(') p++;
+            else if (t[i] == ')' && p) p--;
+            if (t[i] != ',' || p) continue;
+        }
+        a = t + debut;
+        na = i - debut;
+        debut = i + 1;
+        rogner(&a, &na);
+        c = mot(a, na, "transparent") ? (lu = 11, 0) : couleur(a, na, &lu);
+        if (c < 0) continue;                             /* un angle, un côté, une forme */
+        if (contient(a + lu, na - lu, "px")) return -1;
+        o = mot(a, na, "transparent") ? 0 : c >> 24 ? c >> 24 : 128;
+        for (k = 0; k < 3; k++) s[k] += ((c >> (16 - 8 * k)) & 255) * o;
+        opaque += o;
+        nb++;
+    }
+    if (!opaque) return -1;
+    for (k = 0; k < 3; k++) s[k] = (s[k] + opaque / 2) / opaque;
+    opaque = (opaque + nb / 2) / nb;
+    return (opaque >= 126 ? 0 : (opaque < 1 ? 1 : opaque) << 24) | s[0] << 16 | s[1] << 8 | s[2];
+}
+
+/* Celle d'un fond : ses couches séparées par des virgules, la dernière dessous. */
+static long degrades(const char *t, int n)
+{
+    static const char *const genres[2] = {"linear-gradient(", "radial-gradient("};
+    long r = -1;
+    int fin = n, debut, g;
+    for (; fin > 0; fin = debut - 1) {
+        const char *a;
+        int na, p = 0;
+        for (debut = fin; debut > 0; debut--) {
+            const char q = t[debut - 1];
+            if (q == ')') p++;
+            else if (q == '(' && p) p--;
+            else if (q == ',' && !p) break;
+        }
+        a = t + debut;
+        na = fin - debut;
+        rogner(&a, &na);
+        if (na > 8 && mot(a, 8, "-webkit-")) a += 8, na -= 8;
+        for (g = 0; g < 2; g++) {                        /* pas repeating-… : un motif */
+            int f = 16, q = 1;
+            long c;
+            if (na <= 16 || !mot(a, 16, genres[g])) continue;
+            for (; f < na && q; f++) q += a[f] == '(' ? 1 : a[f] == ')' ? -1 : 0;
+            c = moyenne_degrade(a + 16, f - 17);
+            if (c != -1) r = css_dessus(c, r);
+        }
+    }
+    return r;
+}
+
+static int grasse_face(const char *v, int n)             /* d'un @font-face : « 100 900 » d'une police variable aussi */
+{
+    return contient(v, n, "bold") || contient(v, n, "600") || contient(v, n, "700") || contient(v, n, "800") || contient(v, n, "900");
+}
+static int gras_de(const char *v, int nv)
+{
+    int k, x = 0;
+    if (mot(v, nv, "bold")) return 1;
+    for (k = 0; k < nv && v[k] >= '0' && v[k] <= '9' && x < 10000; k++) x = x * 10 + (v[k] - '0');
+    return k > 2 && k == nv && x >= 600 && x <= 1000;    /* S200 : 850 aussi, d'une police variable */
 }
 
 static void poser(struct CssStyle *s, int p, long v, int important)
@@ -684,12 +791,49 @@ static long piste(const char *t, int n)
 }
 
 /* grid-template-columns : jusqu'à quatre pistes (repeat(n, …) déroulé) dans CSS_PISTES1 et CSS_PISTES2. */
+/* S200 : la largeur la plus petite d'une piste répétée autant qu'il y a de place : « minmax(200px, 1fr) », « minmax(min(100%, 18rem), 1fr) », « 200px » ; 0 si elle ne se lit pas. */
+static long piste_minimum(const char *t, int n)
+{
+    int i, p = 0;
+    long v;
+    rogner(&t, &n);
+    if (n > 8 && (mot(t, 7, "minmax(") || mot(t, 4, "min(")) && t[n - 1] == ')') {
+        const int deux = mot(t, 4, "min("), d = deux ? 4 : 7;
+        for (i = d; i < n - 1 && (t[i] != ',' || p); i++) p += t[i] == '(' ? 1 : t[i] == ')' ? -1 : 0;
+        v = piste_minimum(t + d, i - d);
+        return v || !deux || i >= n - 1 ? v : piste_minimum(t + i + 1, n - i - 2);
+    }
+    if (!longueur_boite(t, n, &v)) return 0;
+    if (CSS_EST_REM(v)) v = (v - CSS_REM(0)) * 16 / 100;
+    if (CSS_EST_EM(v)) v = (v - CSS_EM(0)) * 16 / 100;
+    return v == CSS_AUTO || CSS_EST_PC(v) || v < 8 || v >= CSS_PISTE_REMPLIR ? 0 : v;
+}
+
 static void poser_pistes(struct CssStyle *s, const char *v, int nv, int important)
 {
     const char *m[8];
     int n[8], nb = morceaux(v, nv, m, n, 8), i, k = 0;
     long p[4] = {0, 0, 0, 0};
     if (nb <= 0) return;
+    if (nb == 1 && n[0] > 10 && mot(m[0], 7, "repeat(") && m[0][n[0] - 1] == ')') {   /* S200 : des pistes égales, plus de quatre ou autant que la place en veut */
+        const char *t = m[0] + 7;
+        int l = n[0] - 8, fois = 0;
+        long x;
+        for (i = 0; i < l && blanc(t[i]); i++) {}
+        for (k = i; k < l && t[k] >= '0' && t[k] <= '9' && fois < 1000; k++) fois = fois * 10 + (t[k] - '0');
+        for (k = i; k < l && t[k] != ','; k++) {}
+        if (k < l && !fois && (mot(t + i, 9, "auto-fill") || mot(t + i, 8, "auto-fit")) && (x = piste_minimum(t + k + 1, l - k - 1)) > 0) {
+            poser(s, CSS_PISTES1, (long)(CSS_PISTE_EGALES | CSS_PISTE_REMPLIR | x) << 16, important);
+            poser(s, CSS_PISTES2, 0, important);
+            return;
+        }
+        if (k < l && fois > 4 && fois <= 24 && (x = piste(t + k + 1, l - k - 1)) > 0 && (x & CSS_PISTE_EGALES) == CSS_PISTE_FR) {
+            poser(s, CSS_PISTES1, (long)(CSS_PISTE_EGALES | fois) << 16, important);
+            poser(s, CSS_PISTES2, 0, important);
+            return;
+        }
+        k = 0;
+    }
     for (i = 0; i < nb && k < 4; i++) {
         if (n[i] > 7 && mot(m[i], 7, "repeat(") && m[i][n[i] - 1] == ')') {
             int j = 7, fois = 0, r;
@@ -812,8 +956,21 @@ static void poser_place(struct CssStyle *s, const char *v, int nv, int important
     poser(s, CSS_PLACE, CSS_PLACE_NUMEROS | debut | fin << 8 | etendue << 16, important);
 }
 
+/* S200 : flex-basis : une longueur ou un pourcentage ; 0 pour le reste, 0 compris (la place se partage). */
+static long base_lue(const char *t, int n)
+{
+    long v;
+    int i = 0;
+    while (i < n && ((t[i] >= '0' && t[i] <= '9') || t[i] == '.')) i++;
+    if (!i || i == n || !longueur_boite(t, n, &v)) return 0;
+    if (CSS_EST_PC(v)) return v <= CSS_PC(10000) ? CSS_BASE_METTRE(v - CSS_PC(0), 1) : 0;
+    if (CSS_EST_REM(v)) v = (v - CSS_REM(0)) * 16 / 100;   /* à 16 pixels */
+    if (CSS_EST_EM(v)) v = (v - CSS_EM(0)) * 16 / 100;
+    return v > 0 && v < 4000 ? CSS_BASE_METTRE(v, 0) : 0;
+}
+
 /* RF5 : une taille de police au début de t[0..n[ : dixièmes de pixel, ou CSS_PC (pour-cent du parent : em, %, les
-   mots smaller et larger) ; 0 si elle n'est pas lue. */
+   mots smaller et larger) ; 0 si elle n'est pas lue. Quatre décimales (S200) : 1.125rem, 18 pixels, en faisait 17,9. */
 static long taille_police(const char *t, int n)
 {
     static const char *const mots[] = {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
@@ -830,17 +987,17 @@ static long taille_police(const char *t, int n)
     k = 0;
     if (i < n && t[i] == '.')
         for (i++; i < n && t[i] >= '0' && t[i] <= '9'; i++, chiffres++)
-            if (k < 2) f = f * 10 + (t[i] - '0'), k++;
-    while (k < 2) f *= 10, k++;
+            if (k < 4) f = f * 10 + (t[i] - '0'), k++;
+    while (k < 4) f *= 10, k++;
     if (!chiffres || e > 2000) return 0;
-    e = e * 100 + f;                                     /* centièmes */
+    e = e * 10000 + f;
     t += i;
     n -= i;
-    if (n == 0 || mot(t, n, "px")) return e / 10;
-    if (mot(t, n, "pt")) return e * 4 / 30;
-    if (mot(t, n, "rem")) return CSS_REM(e);             /* RF7 : de la racine, vue par le lecteur HTML */
-    if (mot(t, n, "em")) return CSS_PC(e * 100);
-    if (n == 1 && t[0] == '%') return CSS_PC(e);
+    if (n == 0 || mot(t, n, "px")) return e / 1000;
+    if (mot(t, n, "pt")) return e / 100 * 4 / 30;
+    if (mot(t, n, "rem")) return CSS_REM((e + 50) / 100);   /* RF7 : de la racine, vue par le lecteur HTML */
+    if (mot(t, n, "em")) return CSS_PC(e);
+    if (n == 1 && t[0] == '%') return CSS_PC(e / 100);
     return 0;
 }
 
@@ -863,15 +1020,63 @@ static int largeur_nulle(const char *t, int n)
     return i > 0 && (i == n || (t[i] >= 'a' && t[i] <= 'z'));
 }
 
+/* S200 : la couleur d'une bordure (CSS_TEINTE) ; -1 si ce n'en est pas une. À moitié transparente ou plus (rgba(0, 0, 0, .1), la plus courante) : sur du blanc si elle est sombre ;
+   claire, elle ne se verrait que sur un fond sombre qu'on ne connaît pas : aucune. */
+static long teinte_bordure(const char *t, int n)
+{
+    int lu, i, k, pct[4], fin, sombre;
+    long c = couleur(t, n, &lu);
+    double v[4], a;
+    if (c >= 0 && lu == n) return CSS_TEINTE((c >> 24 ? css_dessus(c, 0xFFFFFFL) : c) & 0xFFFFFFL);
+    if (mot(t, n, "transparent")) return CSS_TEINTE_NULLE;
+    if (mot(t, n, "currentcolor")) return CSS_TEINTE_TEXTE;
+    if (n > 1 && t[0] == '#') {                          /* #rgba, #rrggbbaa */
+        int h[8], m = 0;
+        for (i = 1; i < n && m < 8 && (h[m] = hexa(t[i])) >= 0; i++) m++;
+        if (i < n || (m != 4 && m != 8)) return -1;
+        for (k = 0; k < 4; k++) v[k] = m == 4 ? h[k] * 17 : h[2 * k] * 16 + h[2 * k + 1];
+        a = v[3] / 255;
+        c = (long)v[0] << 16 | (long)v[1] << 8 | (long)v[2];
+    } else if ((mot(t, n, "rgb") || mot(t, n, "rgba") || mot(t, n, "hsl") || mot(t, n, "hsla")) && n > 5 && (t[3] == '(' || t[4] == '(')) {
+        if ((k = composantes(t, n, t[3] == '(' ? 4 : 5, v, pct, &fin)) < 4) return -1;
+        a = pct[3] ? v[3] / 100 : v[3];
+        if (minuscule(t[0]) == 'h') c = depuis_hsl(v[0], v[1] / 100, v[2] / 100);
+        else for (c = 0, k = 0; k < 3; k++) c = c << 8 | (long)((pct[k] ? v[k] * 255 / 100 : v[k]) + 0.5 > 255 ? 255 : (pct[k] ? v[k] * 255 / 100 : v[k]) + 0.5);
+    } else {
+        return -1;
+    }
+    sombre = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) < 1280;
+    if (a < 0.03 || !sombre) return CSS_TEINTE_NULLE;
+    return CSS_TEINTE(css_dessus((long)(a * 128 + 0.5) << 24 | c, 0xFFFFFFL) & 0xFFFFFFL);
+}
+
+/* S200 : ce que le bloc de déclarations en cours dit de ses bordures, une propriété après l'autre (border-width: 1px; border-style: solid) : -1, rien. */
+static struct { unsigned long bloc; int style, larg, style_bas, larg_bas; } dites;
+static unsigned long bloc_lu;                            /* le numéro de ce bloc */
+
+/* Une largeur de bordure en pixels, 31 au plus ; 1 pour celles d'une autre unité. */
+static int largeur_bordure(const char *t, int n)
+{
+    int l, pct;
+    double x;
+    if (largeur_nulle(t, n)) return 0;
+    if (mot(t, n, "thin")) return 1;
+    if (mot(t, n, "medium")) return 3;
+    if (mot(t, n, "thick")) return 5;
+    x = decimal(t, n, &l, &pct);
+    return !l || (l < n && !mot(t + l, n - l, "px")) || x < 1 ? 1 : x > 31 ? 31 : (int)x;
+}
+
 /* RF15 : le raccourci border ou border-bottom : 0 si la bordure ne se voit pas (pas de style visible, ou une largeur
    nulle) ; sinon 1, plus (RF43) son épaisseur en pixels aux bits 1 à 5 (thin 1, medium ou absente 3, thick 5 ; une
    longueur en pixels, 1 à 31 ; une autre unité : 0, comme avant), et sa couleur 0xRRGGBB aux bits 6 à 29 avec le
    bit 30 si elle est donnée. */
-static long bordure_visible(const char *v, int nv)
+static long bordure_visible(const char *v, int nv, long *teinte)
 {
     const char *m[8];
-    int n[8], nb = morceaux(v, nv, m, n, 8), k, style = 0, nulle = 0, larg = 3, lu;
+    int n[8], nb = morceaux(v, nv, m, n, 8), k, style = 0, nulle = 0, larg = 3;
     long c = -1;
+    *teinte = CSS_TEINTE_TEXTE;
     for (k = 0; k < nb; k++) {
         int s = style_bordure(m[k], n[k]);
         if (s >= 0) style = s;
@@ -891,8 +1096,10 @@ static long bordure_visible(const char *v, int nv)
                     ;
             larg = mot(m[k] + i, n[k] - i, "px") || i == n[k] ? (px > 31 ? 31 : px) : 0;
         } else {
-            long cc = couleur(m[k], n[k], &lu);
-            if (cc >= 0 && lu == n[k]) c = cc;
+            const long cc = teinte_bordure(m[k], n[k]);
+            if (cc < 0) continue;
+            *teinte = cc;
+            c = cc < CSS_TEINTE_TEXTE ? cc & 0xFFFFFFL : -1;
         }
     }
     if (style != 1 || nulle) return 0;
@@ -1055,8 +1262,11 @@ static int definir(struct Css *c, const char *d, int n)
     return 1;
 }
 
-static int test_attribut(struct Css *c, const char *t, int n, int *i, struct CssTest *x);
-static int valeur_va(const struct CssTest *x, const char *v);
+static int test_attribut(struct Css *c, const char *t, int n, int *i, struct CssTestLu *x);
+static int valeur_va(const struct CssTest *x, const char *v, int nv);
+/* S200 : les dernières réponses de valeur_va, là où beaucoup de règles regardent la même valeur (test_va) : no, le numéro de l'élément, la dit. */
+static struct { unsigned long no; const char *valeur; unsigned char op, ok; } reponses[16];
+static void test_pret(struct CssTest *x, const struct CssTestLu *lu);
 
 /* RF11 : un sélecteur composé simple que l'élément <html> vérifie : html, :root ou * (ou rien), puis ses classes, son
    id (.c, #i) et ses attributs (RF64) ; ni combinateur, ni autre pseudo-classe. */
@@ -1076,11 +1286,13 @@ static int compose_racine(struct Css *c, const char *s, int n)
             continue;
         }
         if (s[i] == '[') {
+            struct CssTestLu lu;
             struct CssTest x;
             i++;
-            if (!test_attribut(c, s, n, &i, &x)) return 0;
-            for (k = 0; k < c->nb_racine_attrs && c->racine_attr_nom[k] != x.nom; k++) {}
-            if (k == c->nb_racine_attrs || !valeur_va(&x, c->racine_attr_valeur[k])) return 0;
+            if (!test_attribut(c, s, n, &i, &lu)) return 0;
+            test_pret(&x, &lu);
+            for (k = 0; k < c->nb_racine_attrs && c->racine_attr_nom[k] != lu.nom; k++) {}
+            if (k == c->nb_racine_attrs || !valeur_va(&x, c->racine_attr_valeur[k], strlen_css(c->racine_attr_valeur[k]))) return 0;
             vu = 1;
             continue;
         }
@@ -1256,6 +1468,14 @@ static long taille_de_fond(const char *v, int nv)
     return nb ? (w[0] | w[1] ? CSS_FOND_DONNEE | w[0] << 2 | w[1] << 14 : CSS_FOND_AUTO) : -1;
 }
 
+/* S200 : un fond de cette taille couvre-t-il sa boîte ? */
+int css_fond_plein(long taille)
+{
+    const long w = taille >> 2 & 0xFFF, h = taille >> 14 & 0xFFF;
+    if (taille < 0) return 0;
+    return (taille & 3) != CSS_FOND_DONNEE || ((!w || w >= (0x800 | 1000)) && (!h || h >= (0x800 | 1000)));
+}
+
 /* RF81 : background-repeat ; -1 si m n'en est pas un mot. */
 static long repete_de_fond(const char *m, int n)
 {
@@ -1410,6 +1630,11 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
 #define PROP(m) (np == (int)sizeof(m) - 1 && mot(p, np, m))
     if (nv && PROP("background-image")) {                /* RF81 */
         poser(s, CSS_FOND_IMAGE, image_de_fond(c, v, nv), important);
+        poser(s, CSS_DEGRADE, contient(v, nv, "gradient(") ? degrades(v, nv) : -1, important);
+        return;
+    }
+    if (nv && (PROP("background-clip") || PROP("-webkit-background-clip")) && mot(v, nv, "text")) {   /* un dégradé pour les lettres : pas de fond */
+        poser(s, CSS_DEGRADE, -1, 1);
         return;
     }
     if (nv && mot(v, nv, "inherit") && (PROP("font-style") || PROP("font-weight"))) {
@@ -1459,6 +1684,14 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
         else if (c && c->pseudo && !im && (mot(v, nv, "none") || mot(v, nv, "transparent") || (nv == 3 && v[0] == '0' && v[2] == '0')))
             poser(s, CSS_FOND, -1, important);           /* RF90 : le fond d'une règle plus faible est retiré */
         poser(s, CSS_FOND_IMAGE, im, important);         /* RF81 */
+        {
+            long d = contient(v, nv, "gradient(") ? degrades(v, nv) : -1;
+            int k, f, q = 0;
+            for (k = 0; d != -1 && k < nv && (q || v[k] != '/'); k++) q += v[k] == '(' ? 1 : v[k] == ')' && q ? -1 : 0;
+            for (f = k + 1; f < nv && v[f] != ','; f++) {}
+            if (d != -1 && k < nv && !css_fond_plein(taille_de_fond(v + k + 1, f - k - 1))) d = -1;   /* un trait, pas un fond : « 0 100% / 100% 2px » */
+            poser(s, CSS_DEGRADE, d, important);
+        }
         if (im) {
             long xy = CSS_FOND_XY(CSS_FOND_PC, CSS_FOND_PC), repete = 3, taille = CSS_FOND_AUTO;
             int k, p = 0;
@@ -1486,6 +1719,7 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
     } else if (PROP("background-size")) {
         long taille = taille_de_fond(v, nv);
         if (taille >= 0) poser(s, CSS_FOND_TAILLE, taille, important);
+        else poser(s, CSS_DEGRADE, -1, 1);
     } else if (PROP("font-weight")) {
         if (gras_de(v, nv) || mot(v, nv, "bolder")) poser(s, CSS_GRAS, 1, important);
         else poser(s, CSS_GRAS, 0, important);
@@ -1531,7 +1765,11 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
             m[nb] = v + d;
             n[nb] = k - d;
         }
-        poser(s, CSS_GRAS, gras_de(v, nv), important);
+        {
+            int g = 0;
+            for (k = 0; k < nb && !g && !(m[k][0] == '.' || (m[k][0] >= '0' && m[k][0] <= '9' && taille_police(m[k], n[k]) > 0 && ident(m[k][n[k] - 1]) && m[k][n[k] - 1] > '9')); k++) g = gras_de(m[k], n[k]);
+            poser(s, CSS_GRAS, g, important);
+        }
         poser(s, CSS_ITALIQUE, contient(v, nv, "italic") || contient(v, nv, "oblique"), important);
         for (k = 0; k < nb; k++) {                      /* RF5 : sa taille, avant « / interligne » et la police */
             int l = 0;
@@ -1604,21 +1842,44 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
         long tp = taille_police(v, nv);
         if (tp > 0) poser(s, CSS_TAILLE_POLICE, tp, important);
     } else if (PROP("border") || PROP("border-bottom")) {   /* RF15 */
-        poser(s, CSS_BORD_BAS, bordure_visible(v, nv), important);
-        if (PROP("border")) poser(s, CSS_CADRE, bordure_visible(v, nv), important);   /* RF60 */
-    } else if (PROP("border-bottom-style") || PROP("border-style") || PROP("border-bottom-width") ||
-               PROP("border-width")) {
+        long teinte, b = bordure_visible(v, nv, &teinte);
+        const int tout = PROP("border");
+        if (teinte == CSS_TEINTE_NULLE && !tout) b = 0;
+        poser(s, CSS_BORD_BAS, b & 1 && !tout ? b | BORDURE_PROPRE : b, important);
+        if (tout) {
+            poser(s, CSS_CADRE, b, important);           /* RF60 */
+            poser(s, CSS_BORD_COULEUR, teinte, important);   /* S200 */
+        }
+    } else if (PROP("border-color") || PROP("border-bottom-color") || PROP("border-top-color") || PROP("border-left-color") || PROP("border-right-color")) {   /* S200 : toutes, ou celle d'un côté */
         const char *m[4];
-        int n[4], nb = morceaux(v, nv, m, n, 4), b = nb >= 3 ? 2 : 0;   /* la valeur du bas */
+        int n[4], nb = morceaux(v, nv, m, n, 4), b = nb >= 3 ? 2 : 0;
+        const long c1 = nb > 0 ? teinte_bordure(m[b], n[b]) : -1;
+        if (c1 >= 0) poser(s, CSS_BORD_COULEUR, c1, important);
+    } else if (PROP("border-bottom-style") || PROP("border-style") || PROP("border-bottom-width") || PROP("border-width")) {
+        const char *m[4];
+        int n[4], nb = morceaux(v, nv, m, n, 4), b = nb >= 3 ? 2 : 0, k, tout = PROP("border-style") || PROP("border-width");   /* la valeur du bas */
+        if (dites.bloc != bloc_lu) dites.bloc = bloc_lu, dites.style = dites.larg = dites.style_bas = dites.larg_bas = -1;
         if (nb > 0) {
             if (PROP("border-bottom-style") || PROP("border-style")) {
                 int st = style_bordure(m[b], n[b]);
-                if (st >= 0) poser(s, CSS_BORD_BAS, st, important);
-                if (st == 0 && PROP("border-style")) poser(s, CSS_CADRE, 0, important);   /* RF60 */
-            } else if (largeur_nulle(m[b], n[b])) {
-                poser(s, CSS_BORD_BAS, 0, important);
-                if (PROP("border-width")) poser(s, CSS_CADRE, 0, important);   /* RF60 */
+                if (st >= 0) {
+                    dites.style_bas = st;
+                    if (tout) dites.style = st;
+                    for (k = 0; k < nb && tout; k++) if (style_bordure(m[k], n[k]) != st) dites.style = 0;
+                    if (dites.larg_bas < 0) poser(s, CSS_BORD_BAS, st, important);
+                }
+                if (st == 0 && tout) poser(s, CSS_CADRE, 0, important);   /* RF60 */
+            } else {
+                const int l = largeur_bordure(m[b], n[b]);
+                dites.larg_bas = l;
+                if (tout) dites.larg = l;
+                for (k = 0; k < nb && tout; k++) if (largeur_bordure(m[k], n[k]) != l) dites.larg = 0;
+                if (!l) poser(s, CSS_BORD_BAS, 0, important);
+                if (!dites.larg && tout) poser(s, CSS_CADRE, 0, important);   /* RF60 */
             }
+            /* S200 : l'un et l'autre dits dans le même bloc */
+            if (dites.style_bas >= 0 && dites.larg_bas >= 0) poser(s, CSS_BORD_BAS, dites.style_bas && dites.larg_bas ? 1 | (long)dites.larg_bas << 1 : 0, important);
+            if (tout && dites.style >= 0 && dites.larg >= 0) poser(s, CSS_CADRE, dites.style && dites.larg ? 1 | (long)dites.larg << 1 : 0, important);
         }
     } else if (PROP("justify-content")) {                /* RF14 */
         poser(s, CSS_JUSTIFIE, mot(v, nv, "center") ? 1 : mot(v, nv, "space-between") ? 2 :   /* RF20 */
@@ -1636,8 +1897,26 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
         poser(s, CSS_POSITION, mot(v, nv, "fixed") ? 2 : mot(v, nv, "absolute"), important);
     } else if (PROP("clear")) {                          /* RF90 */
         poser(s, CSS_DEGAGE, mot(v, nv, "both") ? 1 : mot(v, nv, "left") || mot(v, nv, "right") ? 2 : 0, important);
+    } else if (PROP("flex-grow") || PROP("flex")) {      /* S200 */
+        int lu, pct;
+        const double x = decimal(v, nv, &lu, &pct);
+        const long croit = lu ? x > 0 && !pct && !(lu < nv && ident(v[lu])) : mot(v, nv, "auto");
+        long base = s->pose & CSS_BIT(CSS_CROIT) ? s->valeur[CSS_CROIT] & ~1L : 0;   /* celle que dit le même bloc */
+        if (PROP("flex")) {                              /* sa base : ce qui a une unité ; « 0 », « auto » ou rien : pas une largeur */
+            const char *m[3];
+            int n[3], k = morceaux(v, nv, m, n, 3) - 1;
+            base = k >= 0 ? base_lue(m[k], n[k]) : 0;
+        }
+        poser(s, CSS_CROIT, croit | base, important);
+    } else if (PROP("flex-basis")) {
+        poser(s, CSS_CROIT, (s->pose & CSS_BIT(CSS_CROIT) ? s->valeur[CSS_CROIT] & 1 : 0) | base_lue(v, nv), important);
     } else if (PROP("min-height")) {                     /* RF90 */
         poser_longueur(s, CSS_HAUTEUR_MIN, v, nv, important);
+    } else if (PROP("inset") && !contient(v, nv, " ")) {   /* S200 : les quatre bords d'un coup */
+        poser_longueur(s, CSS_HAUT, v, nv, important);
+        poser_longueur(s, CSS_GAUCHE, v, nv, important);
+        poser_longueur(s, CSS_DROITE, v, nv, important);
+        poser_longueur(s, CSS_BAS, v, nv, important);
     } else if (PROP("bottom")) {                         /* RF87 */
         poser_longueur(s, CSS_BAS, v, nv, important);
     } else if (PROP("content")) {
@@ -1750,8 +2029,15 @@ static void declaration(const struct Css *c, const char *d, int n, struct CssSty
     } else if (PROP("max-height")) {
         poser_longueur(s, CSS_HAUTEUR_MAX, v, nv, important);
     } else if (PROP("overflow") || PROP("overflow-y") || PROP("overflow-x")) {
-        poser(s, CSS_DEBORDE, mot(v, nv, "hidden") ? 1 : mot(v, nv, "clip") ? 2 :
-                              mot(v, nv, "auto") || mot(v, nv, "scroll") ? 3 : 0, important);   /* RF32 : 3 */
+        int k = 0;
+        long d;
+        if (PROP("overflow")) {                          /* S200 : « hidden auto » : en largeur, puis en hauteur, celle qui compte ici */
+            while (k < nv && !blanc(v[k])) k++;
+            while (k < nv && blanc(v[k])) k++;
+            if (k == nv || v[k] == '!') k = 0;
+        }
+        d = mot(v + k, nv - k, "hidden") ? 1 : mot(v + k, nv - k, "clip") ? 2 : mot(v + k, nv - k, "auto") || mot(v + k, nv - k, "scroll") ? 3 : 0;   /* RF32 : 3 */
+        poser(s, CSS_DEBORDE, d, important);
     }
 #undef PROP
 }
@@ -1786,10 +2072,10 @@ void css_attribut(const struct Css *c, const char *texte, int n, struct CssStyle
     struct CssStyle a;
     int p;
     a.pose = a.important = 0;
+    bloc_lu++;
     declarations(c, texte, n, &a);
-    for (p = 0; p < CSS_NB; p++) {
+    CHAQUE_BIT64(p, a.pose) {
         CssMasque b = CSS_BIT(p);
-        if (!(a.pose & b)) continue;
         if ((s->important & b) && !(a.important & b)) continue;   /* le !important d'une règle passe avant */
         s->valeur[p] = a.valeur[p];
         s->pose |= b;
@@ -1805,6 +2091,11 @@ static long longueur(const char *t, int n)
     int lu, pct;
     long v;
     rogner(&t, &n);
+    if (n > 5 && mot(t, n, "calc") && t[4] == '(') {     /* S200 : « calc(1120px - 1px) », tous les seuils de Wikipédia */
+        double d[3];
+        int i = 0;
+        return produit_calc(t, n, &i, d, 0) && i == n && d[1] == 0 && d[2] == 0 && d[0] >= 0 ? (long)d[0] : -1;
+    }
     v = nombre(t, n, &lu, &pct);
     if (!lu || pct) return -1;
     t += lu;
@@ -1922,17 +2213,17 @@ int css_media(const char *texte, int n, int largeur)
 
 /* ---- les sélecteurs ---- */
 
-int css_attribut_regarde(const struct Css *c, unsigned long nom)
+int css_rang_attribut(const struct Css *c, unsigned long nom)
 {
     int i;
     for (i = 0; i < c->nb_noms_attrs; i++)
-        if (c->noms_attrs[i] == nom) return 1;
-    return 0;
+        if (c->noms_attrs[i] == nom) return i;
+    return -1;
 }
 
 static void regarder_attribut(struct Css *c, unsigned long nom)
 {
-    if (!css_attribut_regarde(c, nom) && c->nb_noms_attrs < CSS_NOMS_ATTRS) c->noms_attrs[c->nb_noms_attrs++] = nom;
+    if (css_rang_attribut(c, nom) < 0 && c->nb_noms_attrs < CSS_NOMS_ATTRS) c->noms_attrs[c->nb_noms_attrs++] = nom;
 }
 
 /* Un identifiant CSS à t[*i] (échappements simples « \: » compris, pas les échappements hexadécimaux) : copié dans
@@ -1996,7 +2287,7 @@ static int rang_lu(const char *t, int n, short *a, short *b)
 }
 
 /* Un test d'attribut entre crochets, t[*i] juste après « [ » ; *i après « ] ». 0 s'il est illisible. */
-static int test_attribut(struct Css *c, const char *t, int n, int *i, struct CssTest *x)
+static int test_attribut(struct Css *c, const char *t, int n, int *i, struct CssTestLu *x)
 {
     char nom[48];
     int k;
@@ -2053,7 +2344,7 @@ static int test_attribut(struct Css *c, const char *t, int n, int *i, struct Css
 
 /* Le simple sélecteur que :not() nie (une classe, un id, une balise, un attribut, :first-child, :nth-child) ; 0 si
    illisible, 2 si la négation vaut toujours (un état qu'aucun élément n'a au chargement : :focus, :hover…). */
-static int test_non(struct Css *c, const char *t, int n, struct CssTest *x)
+static int test_non(struct Css *c, const char *t, int n, struct CssTestLu *x)
 {
     char nom[64];
     int i = 0;
@@ -2098,7 +2389,7 @@ static int test_non(struct Css *c, const char *t, int n, struct CssTest *x)
 }
 
 /* Un sélecteur (sans virgule) compilé dans c[0..*nb[ et ses tests dans tests[0..*nt[ ; 0 s'il est écarté. */
-static int compiler(struct Css *css, const char *t, int n, struct CssCompose *c, int *nb, struct CssTest *tests,
+static int compiler(struct Css *css, const char *t, int n, struct CssComposeLu *c, int *nb, struct CssTestLu *tests,
                     int *nt, unsigned long *specificite, int *pseudo)
 {
     int i = 0, k = 0, ids = 0, classes = 0, types = 0, ntests = 0;
@@ -2126,7 +2417,7 @@ static int compiler(struct Css *css, const char *t, int n, struct CssCompose *c,
         }
     }
     while (i < n) {
-        struct CssCompose *e;
+        struct CssComposeLu *e;
         int simples = 0;
         if (k == COMPOSES_MAX) return 0;
         e = &c[k];
@@ -2167,16 +2458,16 @@ static int compiler(struct Css *css, const char *t, int n, struct CssCompose *c,
                 } else if (mot(t + d, i - d, "root") && i - d == 4 && !e->balise) {
                     e->balise = B_HTML;
                     classes++;
-                } else if (mot(t + d, i - d, "first-child") && i - d == 11) {
+                } else if ((mot(t + d, i - d, "first-child") && i - d == 11) || (mot(t + d, i - d, "first-of-type") && i - d == 13)) {
                     if (ntests == TESTS_MAX) return 0;
-                    tests[ntests].genre = T_NTH;
+                    tests[ntests].genre = i - d == 11 ? T_NTH : T_TYPE;
                     tests[ntests].non = 0;
                     tests[ntests].a = 0;
                     tests[ntests++].b = 1;
                     e->nt++;
                     classes++;
                 } else if (i < n && t[i] == '(' &&
-                           ((mot(t + d, i - d, "nth-child") && i - d == 9) || (mot(t + d, i - d, "not") && i - d == 3))) {
+                           ((mot(t + d, i - d, "nth-child") && i - d == 9) || (mot(t + d, i - d, "nth-of-type") && i - d == 11) || (mot(t + d, i - d, "not") && i - d == 3))) {
                     int f = i + 1, p = 1, est_non = i - d == 3;
                     while (f < n && p) {
                         if (t[f] == '(') p++;
@@ -2206,7 +2497,7 @@ static int compiler(struct Css *css, const char *t, int n, struct CssCompose *c,
                         simples++;
                         continue;
                     } else {
-                        tests[ntests].genre = T_NTH;
+                        tests[ntests].genre = i - d == 9 ? T_NTH : T_TYPE;
                         tests[ntests].non = 0;
                         if (!rang_lu(t + i + 1, f - i - 2, &tests[ntests].a, &tests[ntests].b)) return 0;
                     }
@@ -2244,18 +2535,14 @@ static int compiler(struct Css *css, const char *t, int n, struct CssCompose *c,
             return 0;
     *nb = k;
     *nt = ntests;
-    *specificite = (unsigned long)(ids > 255 ? 255 : ids) << 16 | (unsigned long)(classes > 255 ? 255 : classes) << 8 |
-                   (unsigned long)(types > 255 ? 255 : types);
+    *specificite = (unsigned long)(ids > 15 ? 15 : ids) << 11 | (unsigned long)(classes > 127 ? 127 : classes) << 4 | (unsigned long)(types > 15 ? 15 : types);
     return 1;
 }
 
 #define ARRONDI(x) (((x) + 3UL) & ~3UL)
 
 /* L'empreinte courte d'une clé (balise, id ou classe), pour le filtre des ancêtres : 0 à 255. */
-static unsigned empreinte_courte(unsigned long v)
-{
-    return (unsigned)(((v * 2654435761UL) & 0xFFFFFFFFUL) >> 24);
-}
+static unsigned empreinte_courte(unsigned long v) { return (unsigned)v & 255; }
 
 static void filtrer(struct CssRegle *r, unsigned long v)
 {
@@ -2266,54 +2553,194 @@ static void filtrer(struct CssRegle *r, unsigned long v)
     if (r->nb_filtre < FILTRE_MAX) r->filtre[r->nb_filtre++] = (unsigned char)e;
 }
 
+/* S200 : une règle cite-t-elle cet id ou cette classe ? Un faux oui est possible, jamais un faux non. */
+#define CITE1(e) ((unsigned)(e) & (CSS_CITES - 1))
+#define CITE2(e) ((unsigned)((e) >> 14) & (CSS_CITES - 1))
+static void citer(struct Css *c, unsigned long e)
+{
+    c->cites[CITE1(e) >> 5] |= 1UL << (CITE1(e) & 31);
+    c->cites[CITE2(e) >> 5] |= 1UL << (CITE2(e) & 31);
+}
+static int citee(const struct Css *c, unsigned long e)
+{
+    return (c->cites[CITE1(e) >> 5] >> (CITE1(e) & 31) & 1) && (c->cites[CITE2(e) >> 5] >> (CITE2(e) & 31) & 1);
+}
+
+/* S200 : un bit par paire de lettres qui se suivent, sans la casse : une valeur n'en contient une autre que si elle a toutes ses paires. */
+static void paires(const char *t, unsigned long *m)
+{
+    unsigned a = (unsigned char)*t | 32, b;
+    m[0] = m[1] = 0;
+    if (!*t) return;
+    while (*++t) {
+        b = (unsigned char)*t | 32;
+        a = a * 5 + b;
+        m[a >> 5 & 1] |= 1UL << (a & 31);
+        a = b;
+    }
+}
+
+/* Les clés d'un id et d'une balise inconnue : pas celle d'une classe de même nom (S200). */
+#define CLE_ID(e) ((e) ^ 0x5A5A5A5AUL)
+#define CLE_ELEMENT(b) ((b) < B_NOMBRE ? (b) : (b) ^ 0x33CC33CCUL)
+
+/* Un test tel que rangé ; sa valeur reste où elle est. */
+static void test_pret(struct CssTest *x, const struct CssTestLu *lu)
+{
+    x->genre = lu->genre;
+    x->op = lu->op;
+    x->non = lu->non;
+    x->sans_casse = lu->sans_casse;
+    x->a = lu->a;
+    x->b = lu->b;
+    x->nom = lu->nom;
+    x->autre = 0;
+    x->valeur = 0;
+    if (lu->genre == T_ATTR) {
+        unsigned long p[2];
+        x->b = (short)strlen_css(lu->valeur);
+        x->valeur = lu->valeur;
+        paires(lu->valeur, p);
+        x->autre = p[0];
+        x->nom = p[1];
+    }
+}
+
+static const char *texte_vu(const struct Css *c, const char *t)
+{
+    int i, k;
+    for (i = 0; i < 8; i++) {
+        const char *const q = c->textes_vus[i];
+        if (!q) break;
+        for (k = 0; q[k] == t[k] && t[k]; k++) {}
+        if (q[k] == t[k]) return q;
+    }
+    return 0;
+}
+
+/* S200 : une règle de ::before ou de ::after changerait-elle quelque chose sur un écran sans lettres lissées ? Pas une icône (un signe de la zone privée d'une police de la page), ni un
+   ornement vide, sauf s'il fait passer sous les flottants ou s'il couvre son élément d'une couleur ; ni la couleur ou les marges d'un contenu donné ailleurs. */
+static int pseudo_utile(const struct CssStyle *s)
+{
+#define A(p) (s->pose & CSS_BIT(p))
+    const long v = A(CSS_CONTENU) ? s->valeur[CSS_CONTENU] : -1;
+    const int fond = A(CSS_FOND) || A(CSS_DEGRADE);
+    if (A(CSS_DEGAGE)) return 1;
+    if (v < 0) return fond || A(CSS_VISIBILITE) || (A(CSS_DISPLAY) && !s->valeur[CSS_DISPLAY]);
+    if (v == CSS_CONTENU_VIDE) return A(CSS_POSITION) != 0;
+    return (v & CSS_CONTENU_TEXTE) || v < 0xE000 || v > 0xF8FF;
+#undef A
+}
+
 static void ranger(struct Css *c, const char *t, int n)
 {
-    struct CssCompose comp[COMPOSES_MAX];
-    struct CssTest tests[TESTS_MAX];
+    struct CssComposeLu comp[COMPOSES_MAX];
+    struct CssTestLu tests[TESTS_MAX];
     struct CssRegle *r;
-    unsigned long spec, cle, taille;
-    int nb, nt, nd = 0, k, pseudo = 0;
-    const struct CssCompose *droite;
-    char *bloc;
+    struct CssCompose *rc;
+    struct CssTest *rt;
+    unsigned long spec, cle, taille, *cl;
+    int nb, nt, nd = 0, nc = 0, k, i, pseudo = 0, textes = 0, ici = 0;
+    const struct CssComposeLu *droite;
+    const char *partages[TESTS_MAX];                     /* le texte d'un test, s'il est déjà gardé */
+    char *o;
     struct CssDifferee *dif = c->nb_differees ? c->differees[0] : 0;
     if (c->pleine || !compiler(c, t, n, comp, &nb, tests, &nt, &spec, &pseudo)) return;
+    droite = &comp[nb - 1];
     if (pseudo) {                                        /* RF87 ; « *::before » sans content (box-sizing) : sans effet */
-        const struct CssCompose *d = &comp[nb - 1];
-        if (c->nb_pseudos >= CSS_PSEUDOS_MAX || (!d->id && !d->nb_classes && !d->balise && !(c->style.pose & CSS_BIT(CSS_CONTENU))))
+        if (c->nb_pseudos >= CSS_PSEUDOS_MAX || (c->pseudo == 2 && !pseudo_utile(&c->style) && droite->balise != css_balise("q", 1)) ||
+            (!droite->id && !droite->nb_classes && !droite->balise && !(c->style.pose & CSS_BIT(CSS_CONTENU))))
             return;
     } else if (c->nb_regles >= CSS_REGLES_MAX) {
         c->pleine = 1;
         return;
     }
-    for (k = 0; k < CSS_NB; k++)
-        if (c->style.pose & CSS_BIT(k)) nd++;
-    taille = ARRONDI(sizeof(struct CssRegle)) + ARRONDI((unsigned long)nb * sizeof(struct CssCompose)) +
-             ARRONDI((unsigned long)nt * sizeof(struct CssTest)) + ARRONDI((unsigned long)nd * sizeof(struct CssDecl));
-    bloc = (char *)reserve_prendre(c->reserve, taille);
-    if (!bloc) {
+    for (k = 0; k < nt; k++)
+        if (tests[k].genre == T_ATTR) {
+            tests[k].a = (short)css_rang_attribut(c, tests[k].nom);
+            if (tests[k].op == O_EXISTE) continue;
+            if (!ici) ici = 1;
+            if (!(partages[k] = texte_vu(c, tests[k].valeur))) textes += strlen_css(tests[k].valeur) + 1;
+        } else if (tests[k].genre == T_NTH || tests[k].genre == T_TYPE) {
+            ici = 2;
+            c->a_types |= tests[k].genre == T_TYPE;
+        }
+    for (k = 0; k < nb; k++) {
+        nc += comp[k].nb_classes;
+        if (comp[k].vers == '+' || comp[k].vers == '~') ici = 2;
+    }
+    CHAQUE_BIT64(k, c->style.pose) nd++;
+    taille = sizeof(struct CssRegle) + (unsigned long)nb * sizeof(struct CssCompose) + (unsigned long)nc * sizeof(unsigned long) + (unsigned long)nt * sizeof(struct CssTest) +
+             (dif || c->locales ? sizeof(struct CssSuite) : 0) + (unsigned long)nd * sizeof(struct CssDecl);
+    r = (struct CssRegle *)reserve_prendre(c->reserve, taille + (unsigned long)textes);
+    if (!r) {
         c->pleine = 1;
         return;
     }
-    r = (struct CssRegle *)bloc;
-    r->c = (struct CssCompose *)(bloc + ARRONDI(sizeof(struct CssRegle)));
-    r->t = (struct CssTest *)((char *)r->c + ARRONDI((unsigned long)nb * sizeof(struct CssCompose)));
-    r->d = (struct CssDecl *)((char *)r->t + ARRONDI((unsigned long)nt * sizeof(struct CssTest)));
-    for (k = 0; k < nb; k++) r->c[k] = comp[k];
-    for (k = 0; k < nt; k++) r->t[k] = tests[k];
-    nd = 0;
-    for (k = 0; k < CSS_NB; k++)
-        if (c->style.pose & CSS_BIT(k)) {
-            r->d[nd].prop = (unsigned char)k;
-            r->d[nd].important = (unsigned char)((c->style.important & CSS_BIT(k)) != 0);
-            r->d[nd++].valeur = c->style.valeur[k];
-        }
     r->nb = (unsigned char)nb;
+    r->nb_tests = (unsigned char)nt;
+    r->nb_decls = (unsigned char)nd;
+    r->ici = ici;
+    r->pseudo = pseudo;
+    r->suite = dif || c->locales;
+    r->poids = spec << POIDS_ORDRE | ++c->ordre;
+    rc = (struct CssCompose *)(r + 1);
+    cl = (unsigned long *)(rc + nb);
+    rt = (struct CssTest *)(cl + nc);
+    r->o_tests = (unsigned short)((char *)rt - (char *)r);
+    for (k = 0; k < nb; k++, rc++) {
+        rc->balise = comp[k].balise;
+        rc->id = comp[k].id;
+        rc->o_classes = (unsigned short)((char *)cl - (char *)rc);
+        rc->nb_classes = comp[k].nb_classes;
+        rc->lien = comp[k].lien;
+        rc->vers = comp[k].vers;
+        rc->t0 = comp[k].t0;
+        rc->nt = comp[k].nt;
+        if (comp[k].id) citer(c, comp[k].id);
+        for (i = 0; i < comp[k].nb_classes; i++) citer(c, *cl++ = comp[k].classes[i]);
+    }
+    for (k = droite->t0; k < nt; k++)                    /* S200 : le premier de ses tests qui veut un attribut, en tête : il peut la ranger (attributs) */
+        if (tests[k].genre == T_ATTR && !tests[k].non && tests[k].a >= 0) {
+            const struct CssTestLu x = tests[k];
+            const char *const q = partages[k];
+            tests[k] = tests[droite->t0];
+            partages[k] = partages[droite->t0];
+            tests[droite->t0] = x;
+            partages[droite->t0] = q;
+            break;
+        }
+    o = (char *)r + taille;
+    for (k = 0; k < nt; k++) {
+        test_pret(&rt[k], &tests[k]);
+        if (tests[k].genre == T_ID || tests[k].genre == T_CLASSE) citer(c, tests[k].nom);
+        if (tests[k].genre != T_ATTR || tests[k].op == O_EXISTE) continue;
+        if (tests[k].a >= 0) c->valeurs[tests[k].a]++;
+        if ((rt[k].valeur = partages[k]) != 0) continue;
+        rt[k].valeur = c->textes_vus[c->n_textes_vus++ & 7] = o;
+        for (i = 0; i <= rt[k].b; i++) *o++ = tests[k].valeur[i];
+    }
+    rt += nt;
+    if (r->suite) {
+        struct CssSuite *u = (struct CssSuite *)rt;
+        u->differees = dif;
+        u->locales = c->locales;                         /* RF67 */
+        u->vars = (unsigned)c->nb_vars;
+        r->d = (struct CssDecl *)(u + 1);
+    } else {
+        r->d = (struct CssDecl *)rt;
+    }
+    nd = 0;
+    CHAQUE_BIT64(k, c->style.pose) {
+        r->d[nd].prop = (unsigned char)k;
+        r->d[nd].important = (unsigned char)((c->style.important & CSS_BIT(k)) != 0);
+        r->d[nd++].valeur = c->style.valeur[k];
+    }
     r->nb_filtre = 0;
     {                                /* les composés ancêtres, de droite à gauche (les plus proches d'abord) */
         int ancetre = 0;
         for (k = nb - 1; k > 0; k--) {
-            const struct CssCompose *a = &comp[k - 1];
-            int i;
+            const struct CssComposeLu *a = &comp[k - 1];
             if (comp[k].vers == ' ' || comp[k].vers == '>') ancetre = 1;
             if (!ancetre) continue;
             if (a->id) filtrer(r, a->id);
@@ -2321,17 +2748,9 @@ static void ranger(struct Css *c, const char *t, int n)
             if (a->balise) filtrer(r, a->balise);
         }
     }
-    r->nb_tests = (unsigned char)nt;
-    r->nb_decls = (unsigned char)nd;
-    r->differees = dif;
-    r->locales = c->locales;                             /* RF67 */
-    r->vars = (unsigned)c->nb_vars;
-    r->specificite = spec;
-    r->ordre = ++c->ordre;
-    droite = &comp[nb - 1];
-    cle = droite->id ? droite->id : droite->nb_classes ? droite->classes[0] : droite->balise;
+    cle = droite->id ? CLE_ID(droite->id) : droite->nb_classes ? droite->classes[0] : CLE_ELEMENT(droite->balise);
     r->cle = cle;
-    r->pseudo = (unsigned char)pseudo;
+    r->sure = cle && !droite->nt && !droite->lien && (droite->id != 0) + droite->nb_classes + (droite->balise != 0) == 1;
     if (pseudo) {                                        /* RF87 */
         struct CssRegle **tete = cle ? &c->pseudos[cle % CSS_ALVEOLES] : &c->pseudos_universels;
         r->suivante = *tete;
@@ -2339,12 +2758,15 @@ static void ranger(struct Css *c, const char *t, int n)
         c->nb_pseudos++;
         return;
     }
-    if (cle) {
-        r->suivante = c->alveoles[cle % CSS_ALVEOLES];
-        c->alveoles[cle % CSS_ALVEOLES] = r;
-    } else {
-        r->suivante = c->universelles;
-        c->universelles = r;
+    {
+        struct CssRegle **tete = cle ? &c->alveoles[cle % CSS_ALVEOLES] : &c->universelles;
+        const struct CssTest *x = &TESTS(r)[droite->t0];
+        if (!cle && droite->nt && x->genre == T_ATTR && !x->non && x->a >= 0) {   /* S200 : un attribut qu'elle veut la range ; sa clé, ce que sa valeur doit avoir */
+            tete = &c->attributs[x->a];
+            r->cle = x->autre;
+        }
+        r->suivante = *tete;
+        *tete = r;
     }
     c->nb_regles++;
 }
@@ -2353,8 +2775,7 @@ static void ranger(struct Css *c, const char *t, int n)
 static void fondre(struct CssStyle *a, const struct CssStyle *b, CssMasque sauf)
 {
     int k;
-    for (k = 0; k < CSS_NB; k++)
-        if (b->pose & CSS_BIT(k) & ~sauf) poser(a, k, b->valeur[k], (b->important & CSS_BIT(k)) != 0);
+    CHAQUE_BIT64(k, b->pose & ~sauf) poser(a, k, b->valeur[k], (b->important & CSS_BIT(k)) != 0);
 }
 
 /* RF64 : une déclaration à var() que Caravelle pourrait employer : pas la peine de garder les ombres, les
@@ -2433,7 +2854,7 @@ static void lire_face(struct Css *c)
         c->face.icones = (unsigned char)(contient(v, nv, "icon") || contient(v, nv, "awesome") || contient(v, nv, "glyph") ||
                                          contient(v, nv, "symbol") || contient(v, nv, "fontello") || contient(v, nv, "woocommerce"));
     } else if (mot(d, n, "font-weight")) {
-        c->face.grasse = (unsigned char)gras_de(v, nv);
+        c->face.grasse = (unsigned char)grasse_face(v, nv);
     } else if (mot(d, n, "src")) {
         static char a[CSS_ADRESSE_MAX];
         int passe;
@@ -2513,8 +2934,9 @@ static void calculer(const struct Css *c, const struct CssRegle *r, struct CssSt
         s->pose |= CSS_BIT(r->d[i].prop);
         if (r->d[i].important) s->important |= CSS_BIT(r->d[i].prop);
     }
-    for (d = r->differees; d; d = d->suivante) {
+    for (d = r->suite ? SUITE(r)->differees : 0; d; d = d->suivante) {
         un.pose = un.important = 0;
+        bloc_lu++;
         declaration(c, d->texte, d->n, &un);
         fondre(s, &un, d->apres);
     }
@@ -2525,23 +2947,23 @@ static void recalculer(struct Css *c, struct CssRegle *r)
 {
     static struct CssStyle s;
     int i, k, nb = 0, portees = c->nb_portees;
-    r->vars = (unsigned)c->nb_vars;
+    SUITE(r)->vars = (unsigned)c->nb_vars;
     c->nb_portees = 0;                                   /* RF67 : pour tous les éléments, sans ce que l'un d'eux porte */
     calculer(c, r, &s);
     c->nb_portees = portees;
-    for (k = 0; k < CSS_NB; k++) nb += (s.pose & CSS_BIT(k)) != 0;
+    CHAQUE_BIT64(k, s.pose) nb++;
     if (nb > r->nb_decls) {
         struct CssDecl *n = (struct CssDecl *)reserve_prendre(c->reserve,
                                                               ARRONDI((unsigned long)nb * sizeof(struct CssDecl)));
         if (!n) return;
         r->d = n;
     }
-    for (i = k = 0; k < CSS_NB; k++)
-        if (s.pose & CSS_BIT(k)) {
-            r->d[i].prop = (unsigned char)k;
-            r->d[i].important = (unsigned char)((s.important & CSS_BIT(k)) != 0);
-            r->d[i++].valeur = s.valeur[k];
-        }
+    i = 0;
+    CHAQUE_BIT64(k, s.pose) {
+        r->d[i].prop = (unsigned char)k;
+        r->d[i].important = (unsigned char)((s.important & CSS_BIT(k)) != 0);
+        r->d[i++].valeur = s.valeur[k];
+    }
     r->nb_decls = (unsigned char)i;
 }
 
@@ -2573,9 +2995,23 @@ void css_ouvrir(struct Css *c, struct Reserve *reserve, int largeur)
     c->nb_fonds = c->nb_bases = 0;                       /* RF81 */
     c->pseudo = c->nb_polices = c->dans_face = c->nb_contenus = 0;   /* RF87 */
     c->nb_pseudos = 0;
+    c->a_types = 0;
     for (i = 0; i < CSS_ALVEOLES; i++) c->pseudos[i] = 0;
     c->pseudos_universels = 0;
     c->avant.pose = c->apres.pose = 0;
+    for (i = 0; i < CSS_MEMO; i++) c->memo[i] = 0;       /* S200 */
+    c->valeurs_vues = 0;
+    c->n_textes_vus = 0;
+    for (i = 0; i < 8; i++) c->textes_vus[i] = 0;
+    for (i = 0; i < 16; i++) reponses[i].valeur = 0;
+    c->memo_no = 0;
+    c->nb_dep = 0;
+    c->dep_oui = 0;
+    c->memo_gen = 1;
+    for (i = 0; i < CSS_CITES / 32; i++) c->cites[i] = 0;
+    for (i = 0; i < CSS_NOMS_ATTRS; i++) c->attributs[i] = 0, c->valeurs[i] = 0;
+    c->memo_regles = c->memo_pseudos = 0;
+    c->memo_vars = c->memo_ici = c->memo_var = 0;
     css_finir(c);
 }
 
@@ -2655,6 +3091,7 @@ static void ouvrir_bloc(struct Css *c)
     c->etat = E_DECL;
     c->n_decl = 0;
     c->style.pose = c->style.important = 0;
+    bloc_lu++;
     c->nb_differees = c->nb_locales = 0;
     c->locales = c->locales_fin = 0;
     c->racine = prelude_racine(c, t, n);   /* RF9, RF11 */
@@ -2852,10 +3289,7 @@ static void importer(struct Css *c, const char *t, int n)
 
 /* ---- la résolution ---- */
 
-static unsigned long bit_frere(unsigned long v)
-{
-    return 1UL << (((v * 2654435761UL) & 0xFFFFFFFFUL) >> 27);
-}
+static unsigned long bit_frere(unsigned long v) { return 1UL << (v & 31); }
 
 unsigned long css_freres(const struct CssElement *e)
 {
@@ -2871,44 +3305,44 @@ static int egal_casse(char a, char b, int sans_casse)
     return sans_casse ? minuscule(a) == minuscule(b) : a == b;
 }
 
-/* La valeur v d'un attribut satisfait-elle le test x ? */
-static int valeur_va(const struct CssTest *x, const char *v)
+/* La valeur v d'un attribut, longue de nv, satisfait-elle le test x ? */
+static int valeur_va(const struct CssTest *x, const char *v, int nv)
 {
-    int nv = strlen_css(v), nx = strlen_css(x->valeur), i, k;
+    const char *const m = x->valeur;
+    const int nx = x->b, sc = x->sans_casse;
+    int i, k;
     switch (x->op) {
     case O_EXISTE: return 1;
     case O_EGAL: case O_TIRET:
-        for (i = 0; i < nx && i < nv && egal_casse(v[i], x->valeur[i], x->sans_casse); i++) {}
+        for (i = 0; i < nx && i < nv && egal_casse(v[i], m[i], sc); i++) {}
         if (i < nx) return 0;
         return nv == nx || (x->op == O_TIRET && v[nx] == '-');
-    case O_DEBUT:
+    case O_DEBUT: case O_FIN:
         if (!nx || nv < nx) return 0;
+        if (x->op == O_FIN) v += nv - nx;
         for (i = 0; i < nx; i++)
-            if (!egal_casse(v[i], x->valeur[i], x->sans_casse)) return 0;
+            if (!egal_casse(v[i], m[i], sc)) return 0;
         return 1;
-    case O_FIN:
+    case O_CONTIENT: case O_MOT:                         /* un mot : la même chose, entre des blancs */
         if (!nx || nv < nx) return 0;
-        for (i = 0; i < nx; i++)
-            if (!egal_casse(v[nv - nx + i], x->valeur[i], x->sans_casse)) return 0;
-        return 1;
-    case O_CONTIENT:
-        if (!nx) return 0;
-        for (i = 0; i + nx <= nv; i++) {
-            for (k = 0; k < nx && egal_casse(v[i + k], x->valeur[k], x->sans_casse); k++) {}
-            if (k == nx) return 1;
-        }
-        return 0;
-    case O_MOT:
-        if (!nx) return 0;
-        for (i = 0; i < nv;) {
-            int d;
-            while (i < nv && blanc(v[i])) i++;
-            d = i;
-            while (i < nv && !blanc(v[i])) i++;
-            if (i - d == nx) {
-                for (k = 0; k < nx && egal_casse(v[d + k], x->valeur[k], x->sans_casse); k++) {}
-                if (k == nx) return 1;
+        for (i = nv - nx + 1; i > 0; i--) {              /* i : les débuts qui restent à essayer */
+            if (!sc) {                                   /* S200 : sa première lettre d'abord */
+                const char a = *m;
+                do if (*v++ == a) break; while (--i);
+                if (!i) return 0;
+                v--;
+                for (k = 1; k < nx && v[k] == m[k]; k++) {}
+            } else {
+                for (k = 0; k < nx && egal_casse(v[k], m[k], 1); k++) {}
             }
+            if (k == nx) {
+                if (x->op == O_CONTIENT) return 1;
+                if ((i == nv - nx + 1 || blanc(v[-1])) && (i == 1 || blanc(v[nx]))) {
+                    for (k = 0; k < nx && !blanc(m[k]); k++) {}
+                    return k == nx;                      /* une valeur à blancs n'est jamais un mot */
+                }
+            }
+            v++;
         }
         return 0;
     }
@@ -2921,8 +3355,21 @@ static int test_va(const struct CssTest *x, const struct CssElement *e)
     switch (x->genre) {
     case T_ATTR:
         for (i = 0; i < e->nb_attrs; i++)
-            if (e->attr_nom[i] == x->nom) {
-                ok = valeur_va(x, e->attr_valeur[i]);
+            if (e->attr_rang[i] == x->a) {
+                if (x->op == O_EXISTE) {
+                    ok = 1;
+                } else if (!(e->paires_vues >> i & 1)) {
+                    ok = valeur_va(x, e->attr_valeur[i], e->attr_n[i]);
+                } else if (!((x->autre & ~e->attr_paires[i][0]) | (x->nom & ~e->attr_paires[i][1]))) {
+                    const unsigned k = (unsigned)((unsigned long)x->valeur >> 1 ^ e->no) & 15;
+                    if (reponses[k].no != e->no || reponses[k].valeur != x->valeur || reponses[k].op != x->op) {
+                        reponses[k].no = e->no;
+                        reponses[k].valeur = x->valeur;
+                        reponses[k].op = x->op;
+                        reponses[k].ok = (unsigned char)valeur_va(x, e->attr_valeur[i], e->attr_n[i]);
+                    }
+                    ok = reponses[k].ok;
+                }
                 break;
             }
         break;
@@ -2932,27 +3379,33 @@ static int test_va(const struct CssTest *x, const struct CssElement *e)
         break;
     case T_ID: ok = e->id == x->nom; break;
     case T_BALISE: ok = e->balise == x->nom; break;
-    case T_NTH: {
-        long r = (long)e->rang - x->b;
-        ok = x->a == 0 ? r == 0 : r % x->a == 0 && r / x->a >= 0;
+    case T_NTH: case T_TYPE: {
+        const long n = x->genre == T_NTH ? e->rang : e->rang_type, r = n - x->b;
+        ok = n && (x->a == 0 ? r == 0 : r % x->a == 0 && r / x->a >= 0);
         break;
     }
     }
     return x->non ? !ok : ok;
 }
 
-static int compose_va(const struct CssRegle *r, const struct CssCompose *c, const struct CssElement *e)
+static inline __attribute__((always_inline)) int compose_va(const struct CssRegle *r, const struct CssCompose *c, const struct CssElement *e)
 {
     int i, k;
     if (c->balise && c->balise != e->balise) return 0;
     if (c->id && c->id != e->id) return 0;
-    if (c->lien && !e->lien) return 0;
-    for (i = 0; i < c->nb_classes; i++) {
-        for (k = 0; k < e->nb_classes && e->classes[k] != c->classes[i]; k++) {}
-        if (k == e->nb_classes) return 0;
+    if ((i = c->nb_classes) != 0) {
+        const unsigned long *q = CLASSES(c);
+        do {
+            const unsigned long x = *q++, *p = e->classes;
+            for (k = e->nb_classes; k > 0 && *p != x; k--) p++;
+            if (k <= 0) return 0;
+        } while (--i);
     }
-    for (i = 0; i < c->nt; i++)
-        if (!test_va(&r->t[c->t0 + i], e)) return 0;
+    if (c->lien && !e->lien) return 0;
+    if ((i = c->nt) != 0) {
+        const struct CssTest *x = TESTS(r) + c->t0;
+        do if (!test_va(x++, e)) return 0; while (--i);
+    }
     return 1;
 }
 
@@ -2966,7 +3419,7 @@ static int frere_va(const struct CssCompose *c, const struct CssElement *e, char
         if (c->balise && c->balise != e->precedent_balise) return 0;
         if (c->id && c->id != e->precedent_id) return 0;
         for (i = 0; i < c->nb_classes; i++) {
-            for (k = 0; k < e->precedent_nb_classes && e->precedent_classes[k] != c->classes[i]; k++) {}
+            for (k = 0; k < e->precedent_nb_classes && e->precedent_classes[k] != CLASSES(c)[i]; k++) {}
             if (k == e->precedent_nb_classes) return 0;
         }
         return 1;
@@ -2975,56 +3428,57 @@ static int frere_va(const struct CssCompose *c, const struct CssElement *e, char
         if (e->rang <= 1) return 0;
         if (c->balise) b |= bit_frere(c->balise);
         if (c->id) b |= bit_frere(c->id);
-        for (i = 0; i < c->nb_classes; i++) b |= bit_frere(c->classes[i]);
+        for (i = 0; i < c->nb_classes; i++) b |= bit_frere(CLASSES(c)[i]);
         return (b & ~e->freres) == 0;
     }
 }
 
-static int correspond(const struct CssRegle *r, int k, const struct CssElement *pile, int pos);
-
 /* Les composés à gauche de k, celui-ci étant allé à pile[pos] (ou, frere, à un frère d'avant de pile[pos]). */
 static int a_gauche(const struct CssRegle *r, int k, const struct CssElement *pile, int pos, int frere)
 {
+    const struct CssCompose *c = &COMPOSES(r)[k];
     int i;
     if (k == 0) return 1;
-    switch (r->c[k].vers) {
-    case '>': return pos > 0 && correspond(r, k - 1, pile, pos - 1);
+    switch (c->vers) {
+    case '>': return pos > 0 && compose_va(r, c - 1, &pile[pos - 1]) && a_gauche(r, k - 1, pile, pos - 1, 0);
     case ' ':
         for (i = pos - 1; i >= 0; i--)
-            if (correspond(r, k - 1, pile, i)) return 1;
+            if (compose_va(r, c - 1, &pile[i]) && (k == 1 || a_gauche(r, k - 1, pile, i, 0))) return 1;
         return 0;
     default:                                             /* '+' ou '~' */
-        if (frere || !frere_va(&r->c[k - 1], &pile[pos], (char)r->c[k].vers)) return 0;
+        if (frere || !frere_va(c - 1, &pile[pos], (char)c->vers)) return 0;
         return a_gauche(r, k - 1, pile, pos, 1);
     }
 }
 
-static int correspond(const struct CssRegle *r, int k, const struct CssElement *pile, int pos)
+/* La règle va-t-elle au dernier des éléments de la pile, profondeur en tout ? (sauf pour une clé d'attribut, elle est rangée sous une clé qu'il a) */
+static int correspond(const struct CssRegle *r, const struct CssElement *pile, int profondeur)
 {
-    return compose_va(r, &r->c[k], &pile[pos]) && a_gauche(r, k, pile, pos, 0);
+    const int k = r->nb - 1;
+    if (!r->sure && !compose_va(r, &COMPOSES(r)[k], &pile[profondeur - 1])) return 0;
+    return k == 0 || a_gauche(r, k, pile, profondeur - 1, 0);
 }
 
-static void appliquer_une(const struct CssRegle *r, int p, long valeur, int imp, struct CssStyle *s, unsigned long *spec,
-                          unsigned long *ord)
+/* poids : celui de la règle qui a donné chaque propriété posée de s. */
+static inline void appliquer_une(const struct CssRegle *r, int p, long valeur, int imp, struct CssStyle *s, unsigned long *poids)
 {
-    CssMasque b = CSS_BIT(p);
-    int cur = (s->important & b) != 0;
-    if (!(s->pose & b) || imp > cur ||
-        (imp == cur && (r->specificite > spec[p] || (r->specificite == spec[p] && r->ordre > ord[p])))) {
-        s->valeur[p] = valeur;
-        s->pose |= b;
-        if (imp) s->important |= b;
-        else s->important &= ~b;
-        spec[p] = r->specificite;
-        ord[p] = r->ordre;
+    const CssMasque b = CSS_BIT(p);
+    if (s->pose & b) {
+        const int cur = (s->important & b) != 0;
+        if (imp != cur ? cur : r->poids <= poids[p]) return;
     }
+    s->valeur[p] = valeur;
+    s->pose |= b;
+    if (imp) s->important |= b;
+    else s->important &= ~b;
+    poids[p] = r->poids;
 }
 
-static void appliquer(const struct CssRegle *r, struct CssStyle *s, unsigned long *spec, unsigned long *ord)
+static void appliquer(const struct CssRegle *r, struct CssStyle *s, unsigned long *poids)
 {
+    const struct CssDecl *d = r->d;
     int i;
-    for (i = 0; i < r->nb_decls; i++)
-        appliquer_une(r, r->d[i].prop, r->d[i].valeur, r->d[i].important, s, spec, ord);
+    for (i = r->nb_decls; i > 0; i--, d++) appliquer_une(r, d->prop, d->valeur, d->important, s, poids);
 }
 
 /* RF67 : une propriété personnalisée portée par l'élément à cette profondeur. */
@@ -3081,10 +3535,37 @@ static void porter_attribut(struct Css *c, int profondeur)
 
 static int filtre_va(const struct CssRegle *r, const unsigned long *ancetres)
 {
+    const unsigned char *f = r->filtre;
     int i;
-    for (i = 0; i < r->nb_filtre; i++)
-        if (!(ancetres[r->filtre[i] >> 5] & (1UL << (r->filtre[i] & 31)))) return 0;
+    for (i = r->nb_filtre; i > 0; i--, f++)
+        if (!(ancetres[*f >> 5] >> (*f & 31) & 1)) return 0;
     return 1;
+}
+
+/* S200 : la valeur d'un attribut que beaucoup de règles regardent fait partie de ce qui rend deux éléments pareils (memo_place). */
+#define IDENTITE(c, rang) ((c)->valeurs[rang] > 4)
+
+/* S200 : regarde-t-elle la valeur d'un attribut que cet élément ou un de ses ancêtres a ? Sinon ses pareils lui répondent comme lui. */
+static int attribut_la(const struct Css *c, const struct CssRegle *r, const struct CssElement *pile, int profondeur)
+{
+    const struct CssTest *x = TESTS(r);
+    int i, k, q;
+    for (k = r->nb_tests; k > 0; k--, x++)
+        if (x->genre == T_ATTR && x->op != O_EXISTE && x->a >= 0 && !IDENTITE(c, x->a))
+            for (i = profondeur - 1; i >= 0; i--)
+                for (q = 0; q < pile[i].nb_attrs; q++) if (pile[i].attr_rang[q] == x->a) return 1;
+    return 0;
+}
+
+/* S200 : une règle qui pourrait aller va-t-elle ? Si elle peut répondre autrement à un élément pareil, elle est notée, avec sa réponse. */
+static int va(struct Css *c, const struct CssRegle *r, const struct CssElement *pile, int profondeur)
+{
+    const int oui = correspond(r, pile, profondeur);
+    if (r->ici == 2 || (r->ici && !c->memo_ici && attribut_la(c, r, pile, profondeur))) {
+        if (c->nb_dep == CSS_DEP) c->memo_ici = 1;
+        else c->dep[c->nb_dep] = r, c->dep_oui |= (unsigned)oui << c->nb_dep++;
+    }
+    return oui;
 }
 
 /* RF87 : les styles de ::before et de ::after de l'élément, dans c->avant et c->apres ; ses propriétés personnalisées sont déjà
@@ -3092,89 +3573,180 @@ static int filtre_va(const struct CssRegle *r, const unsigned long *ancetres)
 static void resoudre_pseudos(struct Css *c, const struct CssElement *pile, int profondeur, const unsigned long *cles, int nb,
                              const unsigned long *ancetres)
 {
-    static unsigned long spec[2][CSS_NB], ord[2][CSS_NB];
+    static unsigned long poids[2][CSS_NB];
     static struct CssStyle un;
     const struct CssRegle *r;
     int i, k;
     for (i = 0; i <= nb; i++)
         for (r = i < nb ? c->pseudos[cles[i] % CSS_ALVEOLES] : c->pseudos_universels; r; r = r->suivante) {
             struct CssStyle *s = r->pseudo == 1 ? &c->avant : &c->apres;
-            if ((i < nb && r->cle != cles[i]) || !filtre_va(r, ancetres) || !correspond(r, r->nb - 1, pile, profondeur - 1)) continue;
-            if (!r->differees) {
-                appliquer(r, s, spec[r->pseudo - 1], ord[r->pseudo - 1]);
+            if ((i < nb && r->cle != cles[i]) || !filtre_va(r, ancetres)) continue;
+            if (!va(c, r, pile, profondeur)) continue;
+            if (r->suite && SUITE(r)->differees && !c->nb_portees && SUITE(r)->vars != (unsigned)c->nb_vars) recalculer(c, (struct CssRegle *)r);   /* S200 : gardé dans la règle, comme pour les éléments */
+            if (!r->suite || !SUITE(r)->differees || !c->nb_portees) {
+                appliquer(r, s, poids[r->pseudo - 1]);
                 continue;
             }
             calculer(c, r, &un);
-            for (k = 0; k < CSS_NB; k++)
-                if (un.pose & CSS_BIT(k))
-                    appliquer_une(r, k, un.valeur[k], (un.important & CSS_BIT(k)) != 0, s, spec[r->pseudo - 1], ord[r->pseudo - 1]);
+            CHAQUE_BIT64(k, un.pose) appliquer_une(r, k, un.valeur[k], (un.important & CSS_BIT(k)) != 0, s, poids[r->pseudo - 1]);
         }
 }
 
-void css_resoudre(struct Css *c, const struct CssElement *pile, int profondeur, struct CssStyle *s)
+static void portees_fermer(struct Css *c, int profondeur)   /* RF67 : ce que portaient les éléments refermés */
 {
-    const struct CssElement *e = &pile[profondeur - 1];
-    unsigned long cles[CSS_CLASSES_ELEMENT + 2], spec[CSS_NB], ord[CSS_NB], ancetres[8];
+    int i;
+    if (!c->nb_portees || c->portees[c->nb_portees - 1].profondeur < profondeur) return;
+    while (c->nb_portees && c->portees[c->nb_portees - 1].profondeur >= profondeur)
+        c->n_portees_texte = c->portees[--c->nb_portees].texte;
+    for (c->portees_noms = 0, i = 0; i < c->nb_portees; i++) c->portees_noms |= 1UL << (c->portees[i].empreinte & 31);
+}
+
+/* S200 : les règles rangées sous un attribut qu'une valeur vérifie. Quand beaucoup le regardent, une page en donne quelques dizaines (les listes de classes d'une grille), et
+ * chacune des centaines de fois. */
+#define VALEURS_VUES 64
+#define VALEURS_REGLES 24
+struct CssValeurs {
+    unsigned long cle, gen;          /* l'empreinte de la valeur, et la génération des règles */
+    unsigned char rang, nb;
+    unsigned long paires[2];
+    const struct CssRegle *regles[VALEURS_REGLES];
+};
+
+/* Celles de l'attribut i de e, dans v ; 0 s'il faut les parcourir toutes. */
+static const struct CssValeurs *valeurs(struct Css *c, struct CssElement *e, int i)
+{
+    const unsigned long cle = css_empreinte(e->attr_valeur[i], e->attr_n[i]);
+    const int q = e->attr_rang[i];
+    const struct CssRegle *r;
+    struct CssValeurs *v;
+    unsigned long p[2];
+    if (!c->valeurs_vues) {
+        if (c->reserve->pris + 2 * RESERVE_BLOC > c->reserve->budget ||
+            !(c->valeurs_vues = (struct CssValeurs *)reserve_prendre(c->reserve, ARRONDI(VALEURS_VUES * sizeof(struct CssValeurs))))) return 0;
+        for (v = c->valeurs_vues; v < c->valeurs_vues + VALEURS_VUES; v++) v->gen = 0;
+    }
+    v = &c->valeurs_vues[cle % VALEURS_VUES];
+    if (v->gen != c->memo_gen || v->cle != cle || v->rang != q) {
+        v->nb = 254;                                     /* à remplir */
+        paires(e->attr_valeur[i], v->paires);
+    }
+    e->attr_paires[i][0] = v->paires[0];
+    e->attr_paires[i][1] = v->paires[1];
+    e->paires_vues |= 1 << i;
+    if (v->nb == 254) {
+        v->gen = c->memo_gen;
+        v->cle = cle;
+        v->rang = (unsigned char)q;
+        v->nb = 0;
+        p[0] = ~v->paires[0];
+        p[1] = ~v->paires[1];
+        for (r = c->attributs[q]; r; r = r->suivante) {
+            const struct CssCompose *d;
+            const struct CssTest *x;
+            int k;
+            if (r->cle & p[0]) continue;
+            d = &COMPOSES(r)[r->nb - 1];
+            x = &TESTS(r)[d->t0];
+            if (x->nom & p[1]) continue;
+            for (k = 0; k < d->nt; k++, x++)             /* tout ce que son composé de droite demande à cette valeur */
+                if (x->genre == T_ATTR && x->a == q && !test_va(x, e)) break;
+            if (k < d->nt) continue;
+            if (v->nb == VALEURS_REGLES) {
+                v->nb = 255;
+                break;
+            }
+            v->regles[v->nb++] = r;
+        }
+    }
+    return v->nb == 255 ? 0 : v;
+}
+
+/* Le résumé m, avec ce que porte a. */
+static void resumer(unsigned long *m, const struct CssElement *a)
+{
+    unsigned x = empreinte_courte(a->balise);
+    int k;
+    m[x >> 5] |= 1UL << (x & 31);
+    if (a->id) {
+        x = empreinte_courte(a->id);
+        m[x >> 5] |= 1UL << (x & 31);
+    }
+    for (k = 0; k < a->nb_classes; k++) {
+        x = empreinte_courte(a->classes[k]);
+        m[x >> 5] |= 1UL << (x & 31);
+    }
+}
+
+/* Le style du dernier des éléments de la pile ; ancetres : le résumé des autres (F6). */
+static void resoudre(struct Css *c, struct CssElement *pile, int profondeur, struct CssStyle *s, const unsigned long *ancetres)
+{
+    struct CssElement *e = &pile[profondeur - 1];
+    unsigned long cles[CSS_CLASSES_ELEMENT + 2], poids[CSS_NB];
     struct CssRegle *r, *cites[32];
     const struct CssRegle *locales[16];
     int nb = 0, i, k, nb_cites = 0, nb_locales = 0;
     s->pose = s->important = 0;
     c->avant.pose = c->avant.important = c->apres.pose = c->apres.important = 0;
-    if (c->nb_portees && c->portees[c->nb_portees - 1].profondeur >= profondeur) {   /* RF67 : ce que portaient les
-                                                                                        éléments refermés */
-        while (c->nb_portees && c->portees[c->nb_portees - 1].profondeur >= profondeur)
-            c->n_portees_texte = c->portees[--c->nb_portees].texte;
-        for (c->portees_noms = 0, i = 0; i < c->nb_portees; i++) c->portees_noms |= 1UL << (c->portees[i].empreinte & 31);
-    }
+    c->nb_dep = c->memo_ici = c->memo_var = 0;           /* S200 : pour css_resoudre_element */
+    c->dep_oui = 0;
+    portees_fermer(c, profondeur);
     if (!c->nb_regles && !c->nb_pseudos) return;
-    for (i = 0; i < 8; i++) ancetres[i] = 0;
-    for (i = 0; i < profondeur - 1; i++) {      /* le résumé des ancêtres : 256 bits */
-        const struct CssElement *a = &pile[i];
-        unsigned x = empreinte_courte(a->balise);
-        ancetres[x >> 5] |= 1UL << (x & 31);
-        if (a->id) {
-            x = empreinte_courte(a->id);
-            ancetres[x >> 5] |= 1UL << (x & 31);
-        }
-        for (k = 0; k < a->nb_classes; k++) {
-            x = empreinte_courte(a->classes[k]);
-            ancetres[x >> 5] |= 1UL << (x & 31);
-        }
-    }
 #define FILTRE_VA(r) filtre_va(r, ancetres)
     /* RF64 : à jour des variables de la racine ; RF67 : une règle à var() attend ce que l'élément porte. */
 #define APPLIQUER(r) do { \
-        if ((r)->locales && nb_locales < 16) locales[nb_locales++] = r; \
-        if ((r)->differees && nb_cites < 32) cites[nb_cites++] = r; \
-        else appliquer(r, s, spec, ord); \
+        if ((r)->suite && SUITE(r)->locales && nb_locales < 16) locales[nb_locales++] = r; \
+        if ((r)->suite && SUITE(r)->differees && nb_cites < 32) cites[nb_cites++] = r; \
+        else appliquer(r, s, poids); \
     } while (0)
-    if (e->id) cles[nb++] = e->id;
+    if (e->id) cles[nb++] = CLE_ID(e->id);
     for (i = 0; i < e->nb_classes; i++) {
         for (k = 0; k < nb && cles[k] != e->classes[i]; k++) {}
         if (k == nb) cles[nb++] = e->classes[i];
     }
-    cles[nb++] = e->balise;
+    cles[nb++] = CLE_ELEMENT(e->balise);
     for (i = 0; i < nb; i++)
         for (r = c->alveoles[cles[i] % CSS_ALVEOLES]; r; r = r->suivante)
-            if (r->cle == cles[i] && FILTRE_VA(r) && correspond(r, r->nb - 1, pile, profondeur - 1)) {
+            if (r->cle == cles[i] && FILTRE_VA(r) && va(c, r, pile, profondeur)) {
                 APPLIQUER(r);
             }
+    for (i = 0; i < e->nb_attrs; i++) {                  /* S200 : celles que range un attribut */
+        const int q = e->attr_rang[i];
+        const struct CssValeurs *v;
+        unsigned long manque;
+        for (k = 0; k < i && e->attr_rang[k] != q; k++) {}
+        if (k < i || !c->attributs[q]) continue;
+        if (IDENTITE(c, q) && (v = valeurs(c, e, i)) != 0) {
+            for (k = 0; k < v->nb; k++) {
+                const struct CssRegle *w = v->regles[k];
+                if (FILTRE_VA(w) && va(c, w, pile, profondeur)) {
+                    APPLIQUER((struct CssRegle *)w);
+                }
+            }
+            continue;
+        }
+        /* Les paires écartent d'un coup d'œil ; sinon va note celles qui regardent la valeur, même si elles ne vont pas. */
+        manque = e->paires_vues >> i & 1 ? ~e->attr_paires[i][0] : 0;
+        for (r = c->attributs[q]; r; r = r->suivante)
+            if (!(r->cle & manque) && FILTRE_VA(r) && va(c, r, pile, profondeur)) {
+                APPLIQUER(r);
+            }
+    }
     for (r = c->universelles; r; r = r->suivante)
-        if (FILTRE_VA(r) && correspond(r, r->nb - 1, pile, profondeur - 1)) {
+        if (FILTRE_VA(r) && va(c, r, pile, profondeur)) {
             APPLIQUER(r);
         }
+    if (nb_locales || (nb_cites && c->nb_portees)) c->memo_ici = 1;   /* ce qu'il porte, ou reprend d'un ancêtre */
+    if (nb_cites) c->memo_var = 1;
 #undef FILTRE_VA
 #undef APPLIQUER
     for (i = 1; i < nb_locales; i++) {                   /* RF67 : dans l'ordre de la cascade, la plus forte la dernière */
         const struct CssRegle *x = locales[i];
-        for (k = i; k > 0 && (locales[k - 1]->specificite > x->specificite ||
-                              (locales[k - 1]->specificite == x->specificite && locales[k - 1]->ordre > x->ordre)); k--)
-            locales[k] = locales[k - 1];
+        for (k = i; k > 0 && locales[k - 1]->poids > x->poids; k--) locales[k] = locales[k - 1];
         locales[k] = x;
     }
     for (i = 0; i < nb_locales; i++) {
         const struct CssDifferee *l;
-        for (l = locales[i]->locales; l; l = l->suivante) {
+        for (l = SUITE(locales[i])->locales; l; l = l->suivante) {
             int nn = (int)l->apres;
             porter(c, l->texte, nn, l->texte + nn, l->n - nn, l->noms, profondeur, c->n_portees_texte);
         }
@@ -3183,19 +3755,194 @@ void css_resoudre(struct Css *c, const struct CssElement *pile, int profondeur, 
     for (i = 0; i < nb_cites; i++) {
         const struct CssDifferee *d;
         r = cites[i];
-        for (d = r->differees; d && !(d->noms & c->portees_noms); d = d->suivante) {}
+        for (d = SUITE(r)->differees; d && !(d->noms & c->portees_noms); d = d->suivante) {}
         if (d && c->nb_portees) {                        /* une variable portée : pour cet élément seulement */
             static struct CssStyle un;
             calculer(c, r, &un);
-            for (k = 0; k < CSS_NB; k++)
-                if (un.pose & CSS_BIT(k))
-                    appliquer_une(r, k, un.valeur[k], (un.important & CSS_BIT(k)) != 0, s, spec, ord);
+            CHAQUE_BIT64(k, un.pose) appliquer_une(r, k, un.valeur[k], (un.important & CSS_BIT(k)) != 0, s, poids);
         } else {
-            if (r->vars != (unsigned)c->nb_vars) recalculer(c, r);
-            appliquer(r, s, spec, ord);
+            if (SUITE(r)->vars != (unsigned)c->nb_vars) recalculer(c, r);
+            appliquer(r, s, poids);
         }
     }
     if (c->nb_pseudos) resoudre_pseudos(c, pile, profondeur, cles, nb, ancetres);   /* RF87 */
+}
+
+void css_resoudre(struct Css *c, const struct CssElement *pile, int profondeur, struct CssStyle *s)
+{
+    unsigned long ancetres[8];
+    int i;
+    for (i = 0; i < 8; i++) ancetres[i] = 0;
+    for (i = 0; i < profondeur - 1; i++) resumer(ancetres, &pile[i]);
+    resoudre(c, (struct CssElement *)pile, profondeur, s, ancetres);   /* n'y pose que paires_vues, pour lui */
+}
+
+/* S200 : une page répète les mêmes éléments : les cellules et les liens d'un tableau, les lignes d'une liste. Deux éléments sont pareils s'ils ont la même balise, les
+ * mêmes id et classes parmi ceux qu'une règle cite, les mêmes noms d'attributs regardés (et les mêmes valeurs, pour ceux dont beaucoup de règles regardent la valeur), eux
+ * et leurs ancêtres : un numéro, avec celui du parent, dit toute la chaîne. Leurs styles ne diffèrent alors que par les règles qui regardent la valeur d'un autre attribut,
+ * un rang ou un frère : elles sont gardées avec le style, et réessayées ; si l'une répond autrement, tout se calcule. Ce qui dépend de variables portées par un ancêtre se
+ * calcule toujours. */
+#define MEMO_CLASSES 8
+#define MEMO_VALEURS 24
+#define MEMO_PSEUDO 10               /* propriétés d'un ::before ou d'un ::after gardées avec un style, au plus */
+struct CssMemo {
+    unsigned long parent, balise, id, attrs, classes[MEMO_CLASSES];   /* attrs : une empreinte de ses attributs */
+    unsigned long no, gen;           /* gen : la génération des règles où cette place a été prise ; elle ne vaut que pour elle */
+    unsigned char nb_classes, lien, nb, var, style;      /* var : il cite des variables ; style : il est calculé */
+    unsigned char prop[MEMO_VALEURS];
+    long valeur[MEMO_VALEURS];
+    CssMasque pose, important;
+    const struct CssRegle *dep[CSS_DEP];
+    unsigned dep_oui;
+    int nb_dep;
+    unsigned char a_pseudos;
+    struct CssMemoPseudos {          /* les styles de son ::before et de son ::after ; pris au premier besoin, gardés avec la place */
+        CssMasque pose[2], important[2];
+        long valeur[2][MEMO_PSEUDO];
+        unsigned char nb[2], prop[2][MEMO_PSEUDO];
+    } *pseudos;
+};
+
+static struct CssMemo *memo_place(struct Css *c, const struct CssElement *e, unsigned long parent)
+{
+    const unsigned long id = e->id && citee(c, e->id) ? e->id : 0;
+    unsigned long h = parent ^ e->balise << 4 ^ id, attrs = 0, classes[MEMO_CLASSES];
+    struct CssMemo *m;
+    int i, nb = 0;
+    if (!c->nb_regles) return 0;
+    for (i = 0; i < e->nb_classes; i++) {
+        if (!citee(c, e->classes[i])) continue;
+        if (nb == MEMO_CLASSES) return 0;
+        classes[nb++] = e->classes[i];
+        h = (h << 5 | (h & 0xFFFFFFFFUL) >> 27) ^ e->classes[i];
+    }
+    for (i = 0; i < e->nb_attrs; i++) {
+        attrs = attrs * 33 + e->attr_rang[i] + 1;
+        if (IDENTITE(c, e->attr_rang[i])) attrs = (attrs << 5 ^ css_empreinte(e->attr_valeur[i], e->attr_n[i])) & 0xFFFFFFFFUL;
+    }
+    h ^= attrs;
+    i = (int)((h ^ h >> 7 ^ h >> 16) % CSS_MEMO);
+    m = c->memo[i];
+    if (!m) {                                            /* les règles d'abord : rien quand la place leur est comptée */
+        if (c->reserve->pris + 2 * RESERVE_BLOC > c->reserve->budget || !(m = (struct CssMemo *)reserve_prendre(c->reserve, ARRONDI(sizeof(struct CssMemo))))) return 0;
+        m->pseudos = 0;
+        c->memo[i] = m;
+    } else if (m->gen == c->memo_gen && m->parent == parent && m->balise == e->balise && m->id == id && m->attrs == attrs && m->nb_classes == nb && m->lien == e->lien) {
+        for (i = 0; i < nb && m->classes[i] == classes[i]; i++) {}
+        if (i == nb) return m;
+    }
+    m->parent = parent;                                  /* celui d'avant perd sa place */
+    m->balise = e->balise;
+    m->id = id;
+    m->attrs = attrs;
+    m->nb_classes = (unsigned char)nb;
+    m->lien = e->lien;
+    for (i = 0; i < nb; i++) m->classes[i] = classes[i];
+    m->no = ++c->memo_no;
+    m->gen = c->memo_gen;
+    m->style = m->a_pseudos = 0;
+    return m;
+}
+
+/* Le résumé des n premiers éléments de la pile : gardé avec chacun, fait quand il sert. */
+static const unsigned long *resume(struct CssElement *pile, int n)
+{
+    static const unsigned long rien[8];
+    int i = n, k;
+    if (!n) return rien;
+    while (i > 0 && !pile[i - 1].resume_fait) i--;
+    for (; i < n; i++) {
+        for (k = 0; k < 8; k++) pile[i].resume[k] = i ? pile[i - 1].resume[k] : 0;
+        resumer(pile[i].resume, &pile[i]);
+        pile[i].resume_fait = 1;
+    }
+    return pile[n - 1].resume;
+}
+
+void css_passer_element(struct Css *c, struct CssElement *pile, int profondeur)
+{
+    struct CssElement *e = &pile[profondeur - 1];
+    e->resume_fait = e->paires_vues = 0;
+    e->no = ++c->memo_no;
+}
+
+void css_resoudre_element(struct Css *c, struct CssElement *pile, int profondeur, struct CssStyle *s)
+{
+    struct CssElement *e = &pile[profondeur - 1];
+    struct CssMemo *m;
+    int i, k;
+    if (c->memo_regles != c->nb_regles || c->memo_pseudos != c->nb_pseudos || c->memo_vars != c->nb_vars) {
+        c->memo_regles = c->nb_regles;
+        c->memo_pseudos = c->nb_pseudos;
+        c->memo_vars = c->nb_vars;
+        c->memo_gen++;                                   /* une règle nouvelle peut distinguer ceux qui étaient pareils */
+        for (i = 0; i < profondeur - 1; i++) pile[i].no = ++c->memo_no;
+    }
+    e->resume_fait = e->paires_vues = 0;
+    m = memo_place(c, e, profondeur > 1 ? pile[profondeur - 2].no : 0);
+    e->no = m ? m->no : ++c->memo_no;
+    if (c->n_attribut && contient(c->attribut, c->n_attribut, "--")) m = 0;   /* RF67 : son style= porte peut-être des variables */
+    if (m && m->style) {
+        portees_fermer(c, profondeur);
+        for (i = 0; i < m->nb_dep && correspond(m->dep[i], pile, profondeur) == (int)(m->dep_oui >> i & 1); i++) {}
+        if (i == m->nb_dep && (!m->var || !c->nb_portees)) {
+            s->pose = m->pose;
+            s->important = m->important;
+            for (i = 0; i < m->nb; i++) s->valeur[m->prop[i]] = m->valeur[i];
+            c->avant.pose = c->avant.important = c->apres.pose = c->apres.important = 0;
+            for (k = 0; m->a_pseudos && k < 2; k++) {
+                struct CssStyle *const d = k ? &c->apres : &c->avant;
+                const struct CssMemoPseudos *const q = m->pseudos;
+                d->pose = q->pose[k];
+                d->important = q->important[k];
+                for (i = 0; i < q->nb[k]; i++) d->valeur[q->prop[k][i]] = q->valeur[k][i];
+            }
+            return;
+        }
+    }
+    resoudre(c, pile, profondeur, s, resume(pile, profondeur - 1));
+    if (!m) return;
+    m->style = m->a_pseudos = 0;
+    if (c->memo_ici) return;
+    if (c->avant.pose | c->apres.pose) {
+        struct CssMemoPseudos *q = m->pseudos;
+        int n;
+        if (!q && !(q = m->pseudos = (struct CssMemoPseudos *)reserve_prendre(c->reserve, sizeof(*q)))) return;
+        for (n = 0; n < 2; n++) {
+            const struct CssStyle *const d = n ? &c->apres : &c->avant;
+            i = 0;
+            CHAQUE_BIT64(k, d->pose) {
+                if (i == MEMO_PSEUDO) return;
+                q->prop[n][i] = (unsigned char)k;
+                q->valeur[n][i++] = d->valeur[k];
+            }
+            q->nb[n] = (unsigned char)i;
+            q->pose[n] = d->pose;
+            q->important[n] = d->important;
+        }
+        m->a_pseudos = 1;
+    }
+    i = 0;
+    CHAQUE_BIT64(k, s->pose) {
+        if (i == MEMO_VALEURS) return;
+        m->prop[i] = (unsigned char)k;
+        m->valeur[i++] = s->valeur[k];
+    }
+    m->nb = (unsigned char)i;
+    m->pose = s->pose;
+    m->important = s->important;
+    m->var = (unsigned char)c->memo_var;
+    for (i = 0; i < c->nb_dep; i++) m->dep[i] = c->dep[i];
+    m->nb_dep = c->nb_dep;
+    m->dep_oui = c->dep_oui;
+    m->style = 1;
+}
+
+int css_sous_sa_boite(const struct CssStyle *s)
+{
+    const CssMasque m = CSS_BIT(CSS_DEBORDE) | CSS_BIT(CSS_HAUTEUR) | CSS_BIT(CSS_INTERLIGNE);
+    return (s->pose & m) == m && s->valeur[CSS_DEBORDE] == 1 && s->valeur[CSS_HAUTEUR] > 0 && s->valeur[CSS_HAUTEUR] < 100 && s->valeur[CSS_INTERLIGNE] < 20000 &&
+           s->valeur[CSS_INTERLIGNE] >= 30 * s->valeur[CSS_HAUTEUR];
 }
 
 int css_hors_ecran(const struct CssStyle *s)
@@ -3214,6 +3961,7 @@ int css_hors_ecran(const struct CssStyle *s)
         (PETIT(CSS_LARGEUR) || PETIT(CSS_HAUTEUR) ||
                                                         PETIT(CSS_HAUTEUR_MAX)))
         return 1;
+    if (css_sous_sa_boite(s)) return 1;
     return 0;
 #undef POSE
 #undef PETIT

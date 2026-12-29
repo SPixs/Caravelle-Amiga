@@ -29,6 +29,9 @@ enum {
     F_HORS_FLUX = 0x10000000,    /* RF87 : un pseudo-élément en position absolue */
     F_BOUTON_MENU = 0x4000000,   /* RF83 : un bouton de menu : ☰ s'il ne montre rien d'autre */
     F_MENU_MONTRE = 0x8000000,   /* RF83 : un menu caché que la page montre */
+    F_FLEX_COLONNE = 0x20000000, /* S200 : une boîte flex en colonne */
+    F_ENFERME = 0x40000000,      /* S200 : les marges de ses enfants restent en lui (overflow, enfant d'une boîte flex) : CSS 2.1, 8.3.1 */
+    F_BOITE_CASE = (int)0x80000000,   /* S200 : un bloc à fond ou à remplissages dans une case (tableau_boite) */
     F_BANDE = 0x1000000          /* RF69 : une bande qui défile (nowrap et overflow) : ses blocs en ligne sur une rangée */
 };
 
@@ -86,32 +89,36 @@ static int chasse_espace(const struct Page *p)
     return w ? w : 8;
 }
 
-static enum Categorie categorie(enum Balise b)
-{
-    switch (b) {
-    case B_ICONE: case B_BR: case B_HR: case B_IMG: case B_INPUT: case B_META: case B_LINK: case B_WBR: case B_SOURCE:
-        return C_VIDE;
-    case B_ADDRESS: case B_ARTICLE: case B_ASIDE: case B_BLOCKQUOTE: case B_BODY: case B_CAPTION: case B_CENTER:
-    case B_DD: case B_DETAILS: case B_DIV: case B_DL: case B_DT: case B_FIELDSET: case B_FIGCAPTION: case B_FIGURE:
-    case B_FOOTER: case B_FORM: case B_H1: case B_H2: case B_H3: case B_H4: case B_H5: case B_H6: case B_HEADER:
-    case B_HTML: case B_LEGEND: case B_LI: case B_MAIN: case B_NAV: case B_NOSCRIPT: case B_OL: case B_P: case B_PRE:
-    case B_SECTION: case B_SUMMARY: case B_TABLE: case B_TBODY: case B_TFOOT: case B_THEAD: case B_TR: case B_UL:
-        return C_BLOC;
-    default:
-        return C_EN_LIGNE;
-    }
-}
-
-static int cache(enum Balise b)
-{
-    switch (b) {
-    case B_HEAD: case B_SCRIPT: case B_STYLE: case B_SVG: case B_MATH: case B_TEMPLATE: case B_SELECT:
-    case B_IFRAME: case B_OBJECT: case B_VIDEO: case B_AUDIO: case B_CANVAS:
-        return 1;
-    default:
-        return 0;
-    }
-}
+/* Ce que chaque balise est, une fois pour toutes (S200) : sa catégorie, si son contenu ne se montre jamais, si elle n'est qu'en ligne, sans rien d'à elle qu'un style ou un lien,
+   si elle change les lettres, et si, dans un élément caché, elle ne fait vraiment rien. */
+enum { S_CACHE = 4, S_SIMPLE = 8, S_LETTRES = 16, S_MUETTE = 32 };
+static const unsigned char sortes[B_NOMBRE] = {
+#define M S_MUETTE
+#define B (C_BLOC | M)
+#define V (C_VIDE | M)
+#define S (S_SIMPLE | M)
+#define L (S_SIMPLE | S_LETTRES | M)
+#define C (S_CACHE | M)
+#define T (B | S_LETTRES)
+    [B_AUTRE] = S, [B_A] = S, [B_ABBR] = S, [B_ADDRESS] = B, [B_ARTICLE] = B, [B_ASIDE] = B, [B_AUDIO] = C, [B_B] = S, [B_BIG] = L, [B_BLOCKQUOTE] = B,
+    [B_BODY] = C_BLOC, [B_BR] = V, [B_BUTTON] = M, [B_CANVAS] = C, [B_CAPTION] = B, [B_CENTER] = B, [B_CITE] = S, [B_CODE] = L, [B_DD] = B, [B_DEL] = S,
+    [B_DETAILS] = B, [B_DFN] = S, [B_DIV] = B, [B_DL] = B, [B_DT] = B, [B_EM] = S, [B_FIELDSET] = B, [B_FIGCAPTION] = B, [B_FIGURE] = B, [B_FONT] = L, [B_FOOTER] = B,
+    [B_FORM] = B, [B_H1] = T, [B_H2] = T, [B_H3] = T, [B_H4] = T, [B_H5] = T, [B_H6] = T, [B_HEAD] = S_CACHE, [B_HEADER] = B, [B_HR] = V, [B_HTML] = C_BLOC, [B_I] = S,
+    [B_IFRAME] = C, [B_IMG] = V, [B_INPUT] = V, [B_INS] = S, [B_KBD] = L, [B_LABEL] = S, [B_LEGEND] = B, [B_LI] = B, [B_LINK] = V, [B_MAIN] = B, [B_MARK] = S, [B_MATH] = C,
+    [B_META] = V, [B_NAV] = B, [B_NOSCRIPT] = B, [B_OBJECT] = C, [B_OL] = B, [B_OPTION] = 0, [B_P] = B, [B_PICTURE] = S, [B_PRE] = T, [B_Q] = M, [B_S] = S, [B_SAMP] = L,
+    [B_SCRIPT] = C, [B_SECTION] = B, [B_SELECT] = C, [B_SMALL] = L, [B_SOURCE] = V, [B_SPAN] = S, [B_STRIKE] = S, [B_STRONG] = S, [B_STYLE] = C, [B_SUB] = S,
+    [B_SUMMARY] = B, [B_SUP] = S, [B_SVG] = C, [B_TABLE] = B, [B_TBODY] = B, [B_TD] = M, [B_TEMPLATE] = C, [B_TEXTAREA] = M | S_LETTRES, [B_TFOOT] = B, [B_TH] = M, [B_THEAD] = B,
+    [B_TITLE] = 0, [B_TR] = B, [B_TT] = L, [B_U] = S, [B_UL] = B, [B_VAR] = S, [B_VIDEO] = C, [B_WBR] = V, [B_ICONE] = V
+#undef M
+#undef B
+#undef V
+#undef S
+#undef L
+#undef C
+#undef T
+};
+static inline enum Categorie categorie(enum Balise b) { return (enum Categorie)(sortes[b] & 3); }
+static inline int cache(enum Balise b) { return sortes[b] & S_CACHE; }
 
 /* La couleur d'un indice de la table (S26), ou blanc pour 0 : le fond d'une page sans couleur. */
 const struct FondImage *page_fond_image(const struct Page *p, int indice)
@@ -185,6 +192,13 @@ static long fond_courant(const struct Page *p)
     return rvb_indice(p, p->fond_page);
 }
 
+/* S200 : la couleur que le CSS veut et qui ne se lit pas ici (Page.voulue) ; -1 : plus aucune. */
+static void vouloir(struct Page *p, struct ElementOuvert *e, long couleur)
+{
+    if (!e->voulue_dite) e->voulue_avant = p->voulue, e->voulue_dite = 1;
+    p->voulue = couleur;
+}
+
 /* RF81 : ce fond-là est-il une image ? Les couleurs du CSS y valent telles quelles : la page les a choisies pour elle. */
 static int sur_image(const struct Page *p)
 {
@@ -194,31 +208,49 @@ static int sur_image(const struct Page *p)
     return p->fond_page >= PAGE_COULEURS;
 }
 
+/* S200 : une hauteur du CSS en rangées de l'écran : sur un écran non entrelacé (Classic), une rangée vaut deux pixels. Dans la mise en page au pixel, tout ce qui est
+   vertical est en rangées. */
+static long rangs(const struct Page *p, long px)
+{
+    return p->g->hauteur_pixel == 2 ? (px > 0 ? px + 1 : px) / 2 : px;
+}
+
 /* RF5 : une marge verticale du CSS en lignes vides : rien jusqu'à 12 pixels, une jusqu'à 32, deux au-delà (une
    ligne de Caravelle vaut à peu près 20 pixels de Chrome ; la marge d'un paragraphe, 16 pixels, en donne une). */
 static int lignes_de_marge(const struct Page *p, long v)
 {
     long px = css_px(v, p->droite - p->marge);
-    if (AU_PIXEL(p)) return px == CSS_AUTO || px < 0 ? 0 : px > 2000 ? 2000 : (int)px;
+    if (AU_PIXEL(p)) return px == CSS_AUTO || px < 0 ? 0 : (int)rangs(p, px > 2000 ? 2000 : px);
     if (px == CSS_AUTO || px <= 12) return 0;
     return px <= 32 ? 1 : 2;
 }
 
-/* RF55 : un remplissage vertical CSS (k : JB_REMB_H ou JB_REMB_B) en pixels, de 0 à 255. */
-static int remb_px(const struct Page *p, const struct Jeton *j, int k)
+/* S200 : l'épaisseur en pixels de la bordure complète d'un bloc (border: 1px solid…), 0 sans, ou quand le bas en a été ôté. */
+static int cadre_px(const struct Page *p, const struct Jeton *j)
 {
     long v;
-    if (!((j->css_boite_pose >> k) & 1)) return 0;
+    int ep;
+    if (!((j->css_boite_pose >> JB_CADRE) & 1) || !AU_PIXEL(p) || !((v = j->css_boite[JB_CADRE]) & 1)) return 0;
+    if (((j->css_boite_pose >> JB_BORD_BAS) & 1) && !(j->css_boite[JB_BORD_BAS] & 1)) return 0;
+    ep = (int)((v >> 1) & 31);
+    return ep < 1 ? 1 : ep > 7 ? 7 : ep;
+}
+
+/* RF55 : un remplissage CSS (k : JB_REMB_H, B, G ou D), de 0 à 255 : en pixels, en rangées s'il est vertical et au pixel. */
+#define remb_px(p, j, k) (((j)->css_boite_pose >> (k)) & 1 ? remb_px_vrai(p, j, k) : 0)
+static int remb_px_vrai(const struct Page *p, const struct Jeton *j, int k)
+{
+    long v;
     v = css_px(j->css_boite[k], p->droite - p->marge);
     if (v == CSS_AUTO || v <= 0 || v > 255) return 0;
-    return (int)v;
+    return (int)(AU_PIXEL(p) && (k == JB_REMB_H || k == JB_REMB_B) ? rangs(p, v) : v);
 }
 
 /* RF90 : la hauteur demandée d'une rangée ou d'une case (CSS, sinon l'attribut height), 0 sans. */
 static int haut_demande(const struct Page *p, const struct Jeton *j)
 {
     long v = (j->css_boite_pose >> JB_HAUTEUR) & 1 ? css_px(j->css_boite[JB_HAUTEUR], p->droite - p->marge) : j->hauteur;
-    return v == CSS_AUTO || v <= 0 || v > 4000 ? 0 : (int)v;
+    return v == CSS_AUTO || v <= 0 || v > 4000 ? 0 : (int)rangs(p, v);
 }
 
 /* Lignes vides avant (ouverture) et après un bloc. Les grands titres h1 et h2 ont deux lignes avant (S17). */
@@ -228,10 +260,10 @@ static int espace_bloc(const struct Page *p, enum Balise b, int ouverture)
         static const unsigned char titres[6] = {67, 83, 100, 133, 167, 233};
         int cem = b >= B_H1 && b <= B_H6 ? titres[b - B_H1] : b == B_P || b == B_BLOCKQUOTE || b == B_PRE || b == B_DL ||
                   b == B_FIGURE || b == B_UL || b == B_OL ? 100 : 0, i;
-        if (b == B_PRE && p->police == 160) return 13;
+        if (b == B_PRE && p->police == 160) return (int)rangs(p, 13);
         for (i = 0; (b == B_UL || b == B_OL) && i < p->profondeur - 1; i++)
             if (p->pile[i].balise == B_UL || p->pile[i].balise == B_OL) cem = 0;
-        return (int)(((long)p->police * cem + 500) / 1000);
+        return (int)rangs(p, ((long)p->police * cem + 500) / 1000);
     }
     if (ouverture && (b == B_H1 || b == B_H2)) return 2;
     switch (b) {
@@ -428,8 +460,9 @@ static void puce_ecrire(struct Page *p)
     p->puce_li = -1;
     if (AU_PIXEL(p) && !en_grille(p)) {                /* RF90 */
         static const char ronde = (char)SIGNE_PUCE;
-        const char *t = (unsigned char)p->puce[0] == 0xB7 ? &ronde : p->puce;
-        int n = (unsigned char)p->puce[0] == 0xB7 ? 1 : p->n_puce, s = police_courante(p) | style_courant(p);
+        const int signe = p->g->lisse && (unsigned char)p->puce[0] == 0xB7;   /* des lettres en points n'ont que le point médian */
+        const char *t = signe ? &ronde : p->puce;
+        int n = signe ? 1 : p->n_puce, s = police_courante(p) | style_courant(p);
         int w = (int)((mep_largeur64(p->g, s, t, n) + 32) >> 6) + 7, avant = mep_courante(p)->nb_morceaux;
         mep_suspendre(mep_courante(p), w);
         texte_tel(p, t, n);
@@ -449,14 +482,39 @@ static int autre_langue(const struct Page *p, const char *hreflang)
     return !p->langue[0] || *a != *hreflang;
 }
 
+/* La hauteur d'une ligne des lettres en cours, quand le CSS n'en dit rien. S200 : celle de Chrome (1,15 fois la taille), ou de la police en points si elle est plus haute. */
+static int ligne_normale(const struct Page *p)
+{
+    int h, police;
+    if (p->g->lisse) return p->g->lisse->sortes[MEP_POLICE_DE(police_courante(p))].normale;
+    police = p->g->ligne_taille[p->pre ? 0 : p->taille];
+    h = (int)rangs(p, (p->police * 23L + 100) / 200);
+    return h > police ? h : police;
+}
+
 /* RF11 : le line-height de Chrome du texte courant, en pixels (0 : normal, la hauteur de la police décide). */
-static int interligne_px(const struct Page *p)
+static int interligne_calculer(const struct Page *p)
 {
     long v = p->interligne, px;
-    if (v == CSS_IL_NORMAL) return 0;
+    if (v == CSS_IL_NORMAL) return AU_PIXEL(p) && !p->g->lisse ? ligne_normale(p) : 0;
     px = CSS_EST_IL_FACTEUR(v) ? ((v - CSS_IL_FACTEUR(0)) * p->police + 500) / 1000 : (v + 5) / 10;
-    if (AU_PIXEL(p) && px < p->ligne_bloc) px = p->ligne_bloc;   /* RF90 : au moins celle du bloc */
+    if (AU_PIXEL(p)) {
+        px = rangs(p, px);
+        if (px < p->ligne_bloc) px = p->ligne_bloc;      /* RF90 : au moins celle du bloc */
+        if (!p->g->lisse) {                              /* S200 : pas moins que des lettres en points, sauf le blanc au-dessus d'un titre (RF63) */
+            int police = p->g->ligne_taille[p->pre ? 0 : p->taille], min = p->pre || !p->taille || p->taille == 3 ? police : police - MEP_HAUT_LIBRE(police);
+            if (px < min) px = min;
+        }
+    }
     return (int)(px < 0 ? 0 : px > 255 ? 255 : px);
+}
+
+/* S200 : demandé à chaque texte ; gardé jusqu'à ce que les lettres changent (IL_CHANGE : taille, interligne, ligne du bloc, texte préformaté). */
+#define IL_CHANGE(p) ((p)->il = -1)
+static int interligne_px(struct Page *p)
+{
+    if (p->il < 0) p->il = (short)interligne_calculer(p);
+    return p->il;
 }
 
 /* Les lignes d'une première case en attente sont posées telles quelles : ce n'était pas une colonne (S28). */
@@ -535,7 +593,7 @@ static void icone(struct Page *p, const struct Jeton *j)
     struct Jeton im;
     int n = 0, k, l, centre = 0;
     long c;
-    if (!AU_PIXEL(p) || p->cache || !e || (j->colspan && !j->src)) return;
+    if (!p->g->lisse || p->cache || !e || (j->colspan && !j->src)) return;   /* S200 : pas de lettres d'une police de la page sur un écran AGA */
     if (!j->colspan) {                                   /* un trait : posé quand l'élément finira */
         const struct LisseSorte *s = &p->g->lisse->sortes[MEP_POLICE_DE(police_courante(p))];
         int il = interligne_px(p), lettres = s->montee + s->descente, bas, h = (int)j->css_boite[JB_HAUTEUR];
@@ -692,6 +750,7 @@ static void trait_bordure(struct Page *p, int bord)
     int ep = bord & 7;
     if (AU_PIXEL(p) && !en_grille(p)) {                  /* RF90 : juste sa hauteur ; ses marges sont celles du CSS */
         sortir_de_rangee(p);
+        ep = (int)rangs(p, ep);
         mep_separateur(mep_courante(p), ep, bord >> 3, ep);
         return;
     }
@@ -889,8 +948,9 @@ static int champ_boite(const struct Page *p, const struct Jeton *j, struct Champ
         il = v == CSS_IL_NORMAL ? 0 : CSS_EST_PC(v) ? f * (v - CSS_PC(0)) / 100000
              : CSS_EST_IL_FACTEUR(v) ? ((v - CSS_IL_FACTEUR(0)) * f + 500) / 1000 : (v + 5) / 10;
     }
+    il = rangs(p, il);
     if (il < p->g->hauteur_ligne || j->type_champ == TYPE_CHOIX) il = p->g->hauteur_ligne;   /* menu : normal, chez Chrome */
-    if (r[0] + r[1] > 0 && il < 80) c->haut = (unsigned char)(il + r[0] + r[1] + 2);
+    if (r[0] + r[1] > 0 && il < 80) c->haut = (unsigned char)(il + rangs(p, r[0] + r[1]) + 2);
     if ((j->css_boite_pose >> JB_LARGEUR) & 1 && (v = j->css_boite[JB_LARGEUR]) != CSS_AUTO) {
         if (CSS_EST_PC(v)) *plein = v - CSS_PC(0) >= 9900;
         else if (v > 24 && v < 2000)
@@ -948,6 +1008,7 @@ static void champ(struct Page *p, const struct Jeton *j)
         c->lien = (unsigned short)numero;
         p->lien = numero;
         p->gras = p->italique = p->souligne = p->pre = p->entete = p->couleur = p->taille = 0;
+        IL_CHANGE(p);
         {
             int plein, l = champ_boite(p, j, c, &plein), n = c->taille, u = p->g->chasse[0]['_'];
             c->largeur = 0;
@@ -955,12 +1016,13 @@ static void champ(struct Page *p, const struct Jeton *j)
             else if (l && u > 0 && n > l / u) n = l / u > 3 ? l / u : 3;
             texte(p, traits, n);
             if (l || plein) mep_elargir(mep_courante(p), l, &c->largeur, plein);
-            if (c->haut) mep_cale(mep_courante(p), c->haut);
+            if (c->haut || (AU_PIXEL(p) && !p->g->lisse)) mep_cale(mep_courante(p), c->haut ? c->haut : p->g->hauteur_ligne);   /* S200 : au moins un gadget de saisie */
         }
         p->lien = lien;
         p->gras = gras, p->italique = italique, p->souligne = souligne, p->pre = pre, p->entete = entete;
         p->couleur = couleur;
         p->taille = taille;
+        IL_CHANGE(p);
     }
     p->nb_champs++;
 }
@@ -1114,6 +1176,14 @@ static int image(struct Page *p, const struct Jeton *j)
        l'image (une image pas encore lue), il ferait d'une vignette un carré de toute la largeur. */
     if (((j->css_boite_pose >> JB_LARGEUR) & 1) && j->css_boite[JB_LARGEUR] > 0 && j->css_boite[JB_LARGEUR] < 4000)
         l = j->css_boite[JB_LARGEUR];
+    if (AU_PIXEL(p)) {                                   /* S200 : la hauteur seule, donnée ou limitée : la largeur à proportion */
+        const int posee = (j->css_boite_pose >> JB_LARGEUR) & 1, libre = posee ? j->css_boite[JB_LARGEUR] == CSS_AUTO : j->largeur <= 0;
+        const long hc = (j->css_boite_pose >> JB_HAUTEUR) & 1 ? j->css_boite[JB_HAUTEUR] : 0;
+        const long hm = (unsigned)j->css_boite_pose >> JB_HAUTEUR_MAX & 1 ? j->css_boite[JB_HAUTEUR_MAX] : 0;
+        if (libre && hc > 0 && hc < 4000) l = largeur * hc / hauteur;
+        else if ((libre || (posee && j->css_boite[JB_LARGEUR] > 0 && j->css_boite[JB_LARGEUR] < 4000)) && hm > 0 && (long)hauteur * l / largeur > hm) l = largeur * hm / hauteur;
+        if (l < 1) l = 1;
+    }
     if (((j->css_boite_pose >> JB_LARGEUR_MAX) & 1) && j->css_boite[JB_LARGEUR_MAX] > 0 &&
         j->css_boite[JB_LARGEUR_MAX] < l)                /* RF66 : max-width en pixels (le logo de micromiga.com) */
         l = j->css_boite[JB_LARGEUR_MAX];
@@ -1316,7 +1386,8 @@ static void fond_actualiser(struct Page *p)
 {
     int i, fond = 0, x = 0, d = 0, niveau = -1, bord = 0, haut = en_grille(p) ? p->grille : p->profondeur;
     for (i = haut - 1; i >= 0; i--)
-        if (p->pile[i].fond && !(AU_PIXEL(p) && p->pile[i].mep_boite)) {   /* RF90 : un bloc a son rectangle */
+        if (p->pile[i].fond) {
+            if (AU_PIXEL(p) && p->pile[i].mep_boite) break;   /* RF90 : un bloc a son rectangle ; S203 : les bandes de ce qui le contient le couvriraient */
             fond = p->pile[i].fond;
             x = p->pile[i].fond_x;
             d = p->pile[i].fond_d;
@@ -1355,9 +1426,11 @@ static int au_bord(const struct Page *p, const struct ElementOuvert *e)
 static void boite_ouvrir(struct Page *p, struct ElementOuvert *e, const struct Jeton *j, int remb)
 {
     struct MiseEnPage *m = mep_courante(p);
+    if (!e->fond && !(j->css_boite_pose & (1 << JB_HAUTEUR | 1 << JB_CADRE))) return;   /* presque tous */
+    const int ep = cadre_px(p, j);
     int rayon = (j->css_boite_pose >> JB_BORD_COMPRIS) & 1 ? BOITE_RAYON(j->css_boite[JB_BORD_COMPRIS]) | BOITE_COINS(j->css_boite[JB_BORD_COMPRIS]) << 5 : 0, i, nu = 1;
-    long h = (j->css_boite_pose >> JB_HAUTEUR) & 1 ? j->css_boite[JB_HAUTEUR] : 0;
-    for (i = 0; i < p->profondeur - 1; i++) nu &= !p->pile[i].bande;
+    long h = (j->css_boite_pose >> JB_HAUTEUR) & 1 && j->css_boite[JB_HAUTEUR] != CSS_AUTO ? rangs(p, j->css_boite[JB_HAUTEUR]) : 0;
+    for (i = 0; e->fond && i < p->profondeur - 1; i++) nu &= !p->pile[i].bande;
     if (!(e->effets & F_ZONE) && e->largeur_css && e->fond_x + e->largeur_css < e->fond_d) e->fond_d = (short)(e->fond_x + e->largeur_css);
                                                          /* trop étroite pour une zone (un filet) : sa boîte quand même */
     if (e->fond) {
@@ -1365,7 +1438,18 @@ static void boite_ouvrir(struct Page *p, struct ElementOuvert *e, const struct J
         if (!nu || p->fond_page >= PAGE_COULEURS || e->fond != p->fond_page)
             e->bande = mep_bande_ouvrir(m, e->fond, e->fond_x, e->fond_d, au_bord(p, e), rayon);
     }
-    if (h > 0 && h < 4000 && h != CSS_AUTO && !e->image_posee) {
+    if (ep) {                                            /* S200 : son cadre, avec son fond ou seul */
+        const long v = j->css_boite[JB_CADRE];
+        e->mep_boite = m;
+        if (!e->bande) e->bande = mep_bande_ouvrir(m, 0, e->fond_x, e->fond_d, 0, rayon);
+        if (e->bande) {
+            e->bande->cadre = (unsigned char)(v >> 30 & 1 ? couleur_indice(p, v >> 6 & 0xFFFFFFL) : j->css_couleur >= 0 ? couleur_indice(p, j->css_couleur)
+                                              : p->couleur ? p->couleur : couleur_indice(p, 0L));
+            e->bande->trait = (unsigned char)ep;
+        }
+        e->bord_bas = e->separe = 0;                     /* pas un trait de plus en bas */
+    }
+    if (h > 0 && h < 4000 && !e->image_posee) {
         if (!(((j->css_boite_pose >> JB_BORD_COMPRIS) & 1) && BOITE_COMPRIS(j->css_boite[JB_BORD_COMPRIS]))) h += remb;
         e->mep_boite = m;
         e->haut_boite = (short)h;
@@ -1499,6 +1583,20 @@ static void retenir_grille(struct Page *p, const struct ElementOuvert *e)
    seconde ouverte (celle du tableau), la première est reposée comme en S28 : mise de côté, puis colonne à gauche si
    elle est assez étroite, la seconde à sa droite (S37 : l'en-tête d'Aminet, dont le tableau de « Search: » est dans
    la seconde case ; avant, les cases déjà lues étaient reposées l'une sous l'autre). */
+static int ouvrir_colonne_case(struct Page *p, struct ElementOuvert *e, int parent, int gauche, long w);
+static void fond_actualiser(struct Page *p);
+
+/* S203 : au pixel, la case à côté de la colonne de gauche a son rectangle : les bandes de sa rangée iraient d'un bord à l'autre, par-dessus la colonne
+   (l'en-tête d'Aminet : le bas du logo). */
+static void fond_a_cote(struct Page *p, struct ElementOuvert *e, int fond, int x)
+{
+    if (!AU_PIXEL(p) || !fond) return;
+    mep_fond(&p->mep, 0, 0, 0, MEP_NIVEAU_TABLEAU, 0);
+    mep_fond_suite(&p->mep, fond, x, p->droite);
+    e->fond = (unsigned char)fond;
+    e->mep_boite = &p->mep;
+}
+
 static void derouler(struct Page *p)
 {
     struct Tableau *t = &p->tab;
@@ -1507,24 +1605,49 @@ static void derouler(struct Page *p)
     /* RF13 : la case en cours (et celles d'avant dans sa rangée), lues en colonnes puis reposées ici, sont du contenu :
        une case à largeur qui viendrait ensuite dans la rangée n'est pas une colonne qui l'ouvre */
     if (td >= 0 && tr >= 0 && !p->pile[tr].compteur) p->pile[tr].compteur = 1;
+    /* S200 : la première case de sa rangée, à largeur donnée et d'au plus la moitié de la place : une colonne à gauche, comme si le tableau avait été déroulé d'emblée */
+    if (AU_PIXEL(p) && td >= 0 && td == p->profondeur - 1 && tr == td - 1 && p->pile[td].large_case > 0 && p->colonne == COLONNE_RIEN && t->page == &p->mep && p->rg->niveau < 0 &&
+        !p->rg->r.en_colonne && p->pile[td].large_case <= (p->droite - p->marge) / 2 && tableau_une_case(t, &c1)) {
+        struct ElementOuvert *e = &p->pile[td];
+        const int fond = tableau_fond_case(t, c1);
+        tableau_derouler(t, 0, c1);
+        mep_bloc(&p->mep, 0, p->marge);
+        if (ouvrir_colonne_case(p, e, tr, p->marge, e->large_case)) {
+            if (fond) e->fond = (unsigned char)fond;
+            p->pile[tr].compteur = 1;
+            fond_actualiser(p);
+            t->page = mep_courante(p);
+            t->base = p->marge;
+            tableau_derouler(t, c1 + TABLEAU_CASE, tableau_garde(t));
+            tableau_fin_deroule(t);
+            t->page = &p->mep;
+            return;
+        }
+        tableau_derouler(t, c1, tableau_garde(t));
+        tableau_fin_deroule(t);
+        return;
+    }
     if (td >= 0 && tr >= 0 && p->pile[tr].balise == B_TR) p->pile[tr].contenu_vu = 1;   /* RF16 : son contenu */
     if (td < 0 || p->colonne != COLONNE_RIEN || p->rg->r.en_colonne || t->page != &p->mep ||
         !tableau_deux_cases(t, &c1, &c2)) {
         tableau_lineariser(t);
         return;
     }
-    tableau_derouler(t, 0, c1 + 3);                      /* jusqu'à la première case, comprise */
+    tableau_derouler(t, 0, c1 + TABLEAU_CASE);                      /* jusqu'à la première case, comprise */
     if (!mep_mettre_de_cote(&p->mep, COLONNE_MAX(p))) {
-        tableau_derouler(t, c1 + 3, tableau_garde(t));
+        tableau_derouler(t, c1 + TABLEAU_CASE, tableau_garde(t));
         tableau_fin_deroule(t);
         return;
     }
-    tableau_derouler(t, c1 + 3, c2);                     /* la première case, mise de côté */
+    tableau_derouler(t, c1 + TABLEAU_CASE, c2);                     /* la première case, mise de côté */
     int w = mep_fin_de_cote(&p->mep) ? colonne_largeur(p) : 0, ecart = 2 * chasse_espace(p);
+    if (w > 0 && tableau_voulu_case(t, c1) > w && tableau_voulu_case(t, c1) <= COLONNE_MAX(p)) w = tableau_voulu_case(t, c1);   /* S200 : la largeur qu'elle demande */
     if (w > 0 && w <= COLONNE_MAX(p)) {
         struct ElementOuvert *e = &p->pile[td];
-        tableau_derouler(t, c2, c2 + 3);                 /* la seconde case : son bloc et son fond */
-        mep_colonne(&p->mep, w + ecart / 2);
+        const int fond = tableau_fond_case(t, c1);
+        tableau_derouler(t, c2, c2 + TABLEAU_CASE);                 /* la seconde case : son bloc et son fond */
+        mep_colonne(&p->mep, w + ecart / 2, fond);
+        fond_a_cote(p, e, tableau_fond_case(t, c2), w + ecart / 2);
         if (w + ecart > p->marge) {
             p->marge = w + ecart;
             e->effets |= F_MARGE;
@@ -1532,7 +1655,7 @@ static void derouler(struct Page *p)
         mep_bloc(&p->mep, 0, p->marge);
         p->colonne = COLONNE_POSEE;
         p->colonne_td = td;
-        tableau_derouler(t, c2 + 3, tableau_garde(t));
+        tableau_derouler(t, c2 + TABLEAU_CASE, tableau_garde(t));
     } else {
         mep_poser(&p->mep);
         tableau_derouler(t, c2, tableau_garde(t));
@@ -1669,7 +1792,8 @@ static void colonne_case(struct Page *p, const struct Jeton *j, struct ElementOu
     if (p->colonne == COLONNE_ATTENTE && tr == p->colonne_tr) {
         int w = colonne_largeur(p), ecart = 2 * chasse_espace(p);
         if (w > 0 && w <= COLONNE_MAX(p)) {
-            mep_colonne(&p->mep, w + ecart / 2);
+            mep_colonne(&p->mep, w + ecart / 2, p->colonne_fond);
+            fond_a_cote(p, e, e->fond ? e->fond : p->pile[tr].fond, w + ecart / 2);
             if (w + ecart > p->marge) {
                 p->marge = w + ecart;
                 e->effets |= F_MARGE;
@@ -1680,9 +1804,10 @@ static void colonne_case(struct Page *p, const struct Jeton *j, struct ElementOu
         } else {
             colonne_abandon(p);
         }
-    } else if (p->colonne == COLONNE_RIEN && p->pile[tr].compteur == 0 && j->colspan == 1 &&
+    } else if (p->colonne == COLONNE_RIEN && p->pile[tr].compteur == 0 && (j->colspan & 0xFF) == 1 &&
                mep_mettre_de_cote(&p->mep, COLONNE_MAX(p))) {
         p->colonne = COLONNE_DE_COTE;
+        p->colonne_fond = e->fond ? e->fond : p->pile[tr].fond;
         p->colonne_tr = tr;
         p->colonne_td = p->profondeur - 1;
     }
@@ -1711,9 +1836,65 @@ static void fixe_placer(struct Page *p, const struct ElementOuvert *e, struct Ra
     rangee_en_haut(r, e->fixe_haut);
 }
 
+static void styles_rendre(struct Page *p, const struct ElementOuvert *e)
+{
+    p->gras = e->gras_avant;
+    p->italique = e->italique_avant;
+    p->souligne = e->souligne_avant;
+    if (p->pre != e->pre_avant) p->pre = e->pre_avant, IL_CHANGE(p);
+    p->sans_marque = e->sans_marque_avant;
+    p->casse = e->casse_avant;                           /* RF29 */
+}
+
+/* Le parent des colonnes se ferme (RF4). */
+static void rangee_du_parent(struct Page *p, const struct ElementOuvert *e)
+{
+    /* RF25 : un élément en ligne (le lien autour d'une vignette) ne borne pas ses flottants : comme dans Chrome,
+       la suite les contourne */
+    if (categorie((enum Balise)e->balise) == C_EN_LIGNE && !(e->effets & F_EN_LIGNE)) sortir_de_rangee(p);
+    /* RF45 : un bloc qui n'a contenu que des flottants à gauche (sans boîte qui les contienne) : la rangée lui
+       survit, au niveau de son parent ; un flottant qui suit la continue */
+    else if (p->rg->cote == 1 && !p->rg->franchie && !p->rg->r.flux && !p->rg->r.directe &&
+             p->rg->r.nb_colonnes > 0 && p->profondeur > 0 && !(e->effets & F_CONTIENT) && !e->fond &&   /* RF76 : un
+                                                              bloc à fond les contient (un clearfix, en pratique) */
+             !(e->effets & (F_GRILLE | F_FLEX)) && !p->cache) {
+        p->rg->niveau = p->profondeur - 1;
+        p->rg->franchie = 1;
+    } else
+        fin_rangee(p);
+}
+
 static void depiler(struct Page *p)
 {
     struct ElementOuvert *e = &p->pile[--p->profondeur];
+    if (e->court) {                                      /* S200 : rien que ses styles à défaire */
+        const unsigned long f = e->effets;
+        if (e->trait_h && !p->cache && e->trait.m == mep_courante(p))   /* RF87 */
+            mep_trait_sous(e->trait.m, &e->trait, e->trait_couleur, e->trait_x, e->trait_l, e->trait_h, e->trait_dy);
+        if (p->rg->niveau == p->profondeur) rangee_du_parent(p, e);
+        if (f) {
+            if (f & F_LIEN) p->lien = e->lien_avant;
+            if (f & F_COULEUR) p->couleur = e->couleur_avant;
+            if (f & F_CSS) styles_rendre(p, e);
+            else if (f & (F_GRAS | F_ITALIQUE | F_SOULIGNE)) {
+                if (f & F_GRAS) p->gras--;
+                if (f & F_ITALIQUE) p->italique--;
+                if (f & F_SOULIGNE) p->souligne--;
+            }
+            if (f & F_CACHE) p->cache--;
+        }
+        if (e->voulue_dite) p->voulue = e->voulue_avant;
+        if (e->court == 2) {
+            IL_CHANGE(p);
+            p->taille = e->taille_avant;
+            p->police = e->police_avant;
+            p->famille = e->famille_avant;
+            p->espacement = e->espacement_avant;
+            p->interligne = e->interligne_avant;
+        }
+        return;
+    }
+    if (p->coupe == p->profondeur) p->coupe = e->coupe_avant;   /* S200 */
     if ((e->effets & F_BOUTON_MENU) && p->produits == e->produits_avant && !p->cache && !p->bouton) {   /* RF83 */
         static const char menu[2] = {(char)SYMBOLE_MENU, (char)(SYMBOLE_MENU + 1)};
         unsigned numero = lien_nouveau(p, PAGE_MENU), lien = p->lien;
@@ -1731,8 +1912,10 @@ static void depiler(struct Page *p)
             int n = 0, taille = p->taille;
             while (p->bouton_nom[n]) n++;
             p->taille = 3;                             /* en petit : il tient la place d'une icône */
+            IL_CHANGE(p);
             texte_tel(p, p->bouton_nom, n);
             p->taille = taille;
+            IL_CHANGE(p);
         }
         if (AU_PIXEL(p)) {
             if (p->bouton_n >= 0 && p->bouton_marque.m == mep_courante(p))
@@ -1743,21 +1926,8 @@ static void depiler(struct Page *p)
         e->fond = 0;                                   /* elle ne vaut que pour lui */
         p->bouton = 0;
     }
-    if (p->rg->niveau == p->profondeur) {              /* RF4 : le parent des colonnes se ferme */
-        /* RF25 : un élément en ligne (le lien autour d'une vignette) ne borne pas ses flottants : comme dans Chrome,
-           la suite les contourne */
-        if (categorie((enum Balise)e->balise) == C_EN_LIGNE && !(e->effets & F_EN_LIGNE)) sortir_de_rangee(p);
-        /* RF45 : un bloc qui n'a contenu que des flottants à gauche (sans boîte qui les contienne) : la rangée lui
-           survit, au niveau de son parent ; un flottant qui suit la continue */
-        else if (p->rg->cote == 1 && !p->rg->franchie && !p->rg->r.flux && !p->rg->r.directe &&
-                 p->rg->r.nb_colonnes > 0 && p->profondeur > 0 && !(e->effets & F_CONTIENT) && !e->fond &&   /* RF76 : un
-                                                                  bloc à fond les contient (un clearfix, en pratique) */
-                 !(e->effets & (F_GRILLE | F_FLEX)) && !p->cache) {
-            p->rg->niveau = p->profondeur - 1;
-            p->rg->franchie = 1;
-        } else
-            fin_rangee(p);
-    }
+    if (e->insecable) tableau_insecable(&p->tab, 0);
+    if (p->rg->niveau == p->profondeur) rangee_du_parent(p, e);
     if (p->case_flottante == p->profondeur) {          /* RF13 : la rangée de tableau finit, ses colonnes aussi */
         mep_degager(&p->mep, p->marge, p->droite);
         p->case_flottante = -1;
@@ -1792,14 +1962,7 @@ static void depiler(struct Page *p)
     if (e->effets & F_ITALIQUE) p->italique--;
     if (e->effets & F_SOULIGNE) p->souligne--;
     if (e->effets & F_PRE) p->pre--;
-    if (e->effets & F_CSS) {                           /* après les effets de la balise elle-même (RC5) */
-        p->gras = e->gras_avant;
-        p->italique = e->italique_avant;
-        p->souligne = e->souligne_avant;
-        p->pre = e->pre_avant;
-        p->sans_marque = e->sans_marque_avant;
-        p->casse = e->casse_avant;                     /* RF29 */
-    }
+    if (e->effets & F_CSS) styles_rendre(p, e);        /* après les effets de la balise elle-même (RC5) */
     if (e->effets & F_CACHE) p->cache--;
     if (e->balise == B_OPTION && p->choix.option) {      /* RF47 : la première option lue */
         p->choix.option = 0;
@@ -1813,8 +1976,10 @@ static void depiler(struct Page *p)
     if (e->effets & F_LIEN) p->lien = e->lien_avant;
     if (e->effets & F_MARGE) p->marge = e->marge_avant;
     if (e->effets & F_COULEUR) p->couleur = e->couleur_avant;
+    if (e->voulue_dite) p->voulue = e->voulue_avant;
     if (e->effets & F_FORMULAIRE) p->formulaire = -1;
     if (e->effets & F_TAILLE) p->taille = e->taille_avant;
+    IL_CHANGE(p);
     p->police = e->police_avant;
     p->famille = e->famille_avant;                       /* RF85 */
     p->espacement = e->espacement_avant;
@@ -1822,7 +1987,7 @@ static void depiler(struct Page *p)
     p->ligne_bloc = e->ligne_bloc_avant;
     if ((e->effets & F_ALIGNE) && !(e->effets & F_BLOC) && !p->cache && !en_grille(p))
         bloc(p, 0, p->marge);                          /* la dernière ligne d'une case déroulée, alignée (S52) */
-    if (e->balise == B_Q) texte(p, "\"", 1);
+    if (e->balise == B_Q && !e->sans_guillemets) texte(p, "\"", 1);
     if (e->justifie && e->repere_mep && !(e->effets & F_EN_LIGNE) && !p->cache && e->repere_mep == mep_courante(p))
         mep_pousser(e->repere_mep, e->repere_ligne, e->repere_x, e->justifie == 3);   /* RF20 : son dernier enfant à
                                                           droite, s'il est encore sur sa ligne */
@@ -1837,11 +2002,11 @@ static void depiler(struct Page *p)
         struct MiseEnPage *mc = mep_courante(p);
         unsigned long l;
         mep_repere(mc, &l);
-        if (l == e->cadre_ligne) mep_cadre(mc, e->cadre_l, e->cadre & 7, e->cadre >> 3, e->cadre_h);
+        if (l == e->cadre_ligne) mep_cadre(mc, e->cadre_l, (int)rangs(p, e->cadre & 7), e->cadre >> 3, e->cadre_h);
         bloc(p, 0, p->marge);
     }
     if (e->effets & F_EN_LIGNE) {                      /* RF4 : un blanc entre deux entrées */
-        p->dans_ligne--;
+        if (!e->ouvert) p->dans_ligne--;
         if (AU_PIXEL(p) && !p->cache && !en_grille(p)) {     /* RF90 */
             if (e->boite_large && e->trait.m == mep_courante(p)) mep_largeur_min(e->trait.m, &e->trait, e->largeur_css, e->texte_centre);
             if (e->cale && !e->trait_h) mep_haut_ligne(mep_courante(p), e->cale);
@@ -1864,13 +2029,18 @@ static void depiler(struct Page *p)
         trait_bordure(p, e->bord_bas);                   /* RF43 : à son épaisseur et dans sa couleur */
     else if (e->separe && (e->effets & F_BLOC) && !p->cache && !en_grille(p)) {   /* RF51 : un filet, sa ligne */
         sortir_de_rangee(p);
-        mep_separateur(mep_courante(p), e->bord_bas & 7, e->bord_bas >> 3, e->separe);
+        mep_separateur(mep_courante(p), AU_PIXEL(p) ? (int)rangs(p, e->bord_bas & 7) : e->bord_bas & 7, e->bord_bas >> 3, AU_PIXEL(p) ? (int)rangs(p, e->separe) : e->separe);
     }
     if (AU_PIXEL(p) && (e->effets & F_CONTIENT) && e->mep_boite && !p->cache && !en_grille(p) &&
         mep_nb_flottants(mep_courante(p)) != (unsigned short)e->droites[2])
         mep_degager(mep_courante(p), p->marge, p->droite);   /* RF90 : son fond va jusqu'au bas des flottants qu'il contient */
     if ((e->effets & F_BLOC) && !p->cache && e->remb_bas && !en_grille(p) && (mep_courante(p) == &p->mep || AU_PIXEL(p)))
         mep_ligne_cale(mep_courante(p), e->remb_bas);    /* RF55 : son remplissage bas */
+    if (e->effets & F_BOITE_CASE) {
+        tableau_fin_boite(&p->tab, e->remb_bas);
+        e->remb_bas = 0;
+    }
+    if ((e->effets & F_ENFERME) && !p->cache && !en_grille(p)) mep_ordonnee(mep_courante(p));
     if (e->mep_boite) boite_fermer(e);                   /* RF90 */
     if ((e->effets & F_BLOC) && !p->cache)
         bloc(p, e->espace_apres >= 0 ? e->espace_apres : espace_bloc(p, (enum Balise)e->balise, 0), p->marge);
@@ -1897,7 +2067,10 @@ static void depiler(struct Page *p)
     if (e->effets & F_ALIGNE) {                        /* après sa dernière ligne (S52) */
         p->alignement = e->alignement_avant;
         p->alignement_html = e->alignement_html_avant;
+        p->aligne_css = e->aligne_css_avant;
         mep_aligner(mep_courante(p), p->alignement);
+        if (AU_PIXEL(p) && en_grille(p) && e->balise != B_TD && e->balise != B_TH && e->balise != B_TR)   /* S200 */
+            tableau_aligner(&p->tab, p->alignement == ALIGNE_CENTRE ? MEP_CENTRE : p->alignement == ALIGNE_DROITE ? MEP_DROITE : 0);
     }
     if (e->fond) fond_actualiser(p);                   /* après la dernière ligne de l'élément (S26) */
     /* La colonne à gauche (S28). */
@@ -1983,6 +2156,7 @@ static int zone(struct Page *p, const struct Jeton *j, enum Balise b, int base)
     if (DONNEE(JB_REMB_D) && j->css_boite[JB_REMB_D] != CSS_AUTO) rd = css_px(j->css_boite[JB_REMB_D], Wp);
     if (rg < 0) rg = 0;
     if (rd < 0) rd = 0;
+    if (b != B_TABLE && (pose >> JB_CADRE & 1)) rg += cadre_px(p, j), rd += cadre_px(p, j);   /* S200 : sa bordure */
     if (DONNEE(JB_LARGEUR)) w = css_px(j->css_boite[JB_LARGEUR], Wp);
     else if (b == B_TABLE && j->largeur > 0) w = j->largeur;
     else if (b == B_TABLE && j->largeur_pc > 0) w = (long)W * j->largeur_pc / 100;
@@ -2006,6 +2180,9 @@ static int zone(struct Page *p, const struct Jeton *j, enum Balise b, int base)
         p->boite_voulue = (int)(bv + mg + md);
     }
     if (bw > W) bw = W;
+    /* S200 : des retraits faits pour une page plus large (les places de deux colonnes latérales, sur un écran de 640 pixels) : s'ils prennent plus de la moitié d'une grande boîte
+       et laissent moins de 300 pixels au texte, il la prend toute. */
+    if (AU_PIXEL(p) && bw * 2 > p->g->largeur && (rg + rd) * 2 > bw && bw - rg - rd < 300) rg = rd = 0;
     centre = (auto_g && auto_d) ||
              ((w != CSS_AUTO || b == B_TABLE) && p->centre_blocs > 0 && !(b == B_TABLE &&
                                                                          j->alignement != ALIGNE_ABSENT)) ||
@@ -2022,6 +2199,11 @@ static int zone(struct Page *p, const struct Jeton *j, enum Balise b, int base)
         else L = p->marge + mg;
         R = L + bw;
     }
+    if (AU_PIXEL(p) && j->css_flotte && L < 0) {         /* S200 : une colonne que sa marge négative mettait dans les retraits du parent : à sa largeur, au bord */
+        R -= L;
+        L = mg = 0;
+    }
+    if (AU_PIXEL(p) && j->css_flotte && md < 0) md = 0;
     p->boite_g = (int)(L - mg);
     p->boite_d = (int)(R + md);
     p->bord_g = (int)(L < 0 ? 0 : L);
@@ -2050,6 +2232,7 @@ static int grille_ouvrir(struct Page *p, const struct Jeton *j)
     g->pistes[3] = (j->css_boite_pose >> JB_PISTES2) & 1 ? (unsigned short)j->css_boite[JB_PISTES2] : 0;
     for (g->nb = 0; g->nb < 4 && g->pistes[g->nb]; g->nb++) {}
     if (!g->nb) return 0;
+    g->egales = 0;
     g->niveau = (short)(p->profondeur - 1);
     g->marge = (short)p->marge;
     g->largeur = (short)(p->droite - p->marge);
@@ -2057,6 +2240,16 @@ static int grille_ouvrir(struct Page *p, const struct Jeton *j)
     if ((j->css_boite_pose >> JB_ECART) & 1) {
         long e = css_px(j->css_boite[JB_ECART], g->largeur);
         if (e > 0 && e != CSS_AUTO && e < g->largeur) g->ecart = (short)e;
+    }
+    if ((g->pistes[0] & CSS_PISTE_EGALES) == CSS_PISTE_EGALES) {   /* S200 */
+        long n = g->pistes[0] & 63;
+        if (g->pistes[0] & CSS_PISTE_REMPLIR) n = (g->largeur + g->ecart) / ((g->pistes[0] & (CSS_PISTE_REMPLIR - 1)) + g->ecart);
+        g->egales = g->nb = (short)(n < 1 ? 1 : n > 24 ? 24 : n);
+        for (k = 0; k < 4; k++) g->zones[k] = 0;
+        g->suivante = 1;
+        g->contenu = g->milieu = 0;
+        p->nb_grilles++;
+        return 1;
     }
     for (k = 0; k < 4; k++)
         g->zones[k] = (j->css_boite_pose >> (JB_ZONES1 + k)) & 1 ? (unsigned long)j->css_boite[JB_ZONES1 + k] : 0;
@@ -2086,7 +2279,7 @@ static int place_grille(struct Page *p, const struct Jeton *j, int *colonne, int
     int k, debut = 0, fin = 0, n;
     if (!g || g->niveau != p->profondeur - 2) return 0;
     n = g->nb;
-    for (k = 0; k < n; k++) {
+    for (k = 0; k < n && !g->egales; k++) {
         unsigned v = g->pistes[k];
         w[k] = 0;
         if (v & CSS_PISTE_FR) fr += v & 0x3FFF;
@@ -2095,12 +2288,16 @@ static int place_grille(struct Page *p, const struct Jeton *j, int *colonne, int
     }
     libre = g->largeur - fixe - (long)g->ecart * (n - 1);
     if (libre < 0) libre = 0;
-    for (k = 0; k < n; k++) {
+    for (k = 0; k < n && !g->egales; k++) {
         unsigned v = g->pistes[k];
         if (v & CSS_PISTE_FR) w[k] = libre * (long)(v & 0x3FFF) / fr;
         else if ((v & CSS_PISTE_CONTENU) && !fr) w[k] = libre / contenu;
     }
     pl = (j->css_boite_pose >> JB_PLACE) & 1 ? j->css_boite[JB_PLACE] : 0;
+    if (g->egales && !pl && (g->largeur + g->ecart) / n - g->ecart < 64) {   /* une douzaine de pistes qui ne servent qu'à placer : sa place n'a pas été lue ; toute la rangée */
+        g->suivante = 1;
+        return 0;
+    }
     if (g->contenu && !pl) {                             /* RF80 : avec la place que laissent les pistes d'avant */
         int de[4], d = g->suivante - 1;
         long total;
@@ -2145,18 +2342,27 @@ static int place_grille(struct Page *p, const struct Jeton *j, int *colonne, int
         if (!debut && fin) debut = fin;
     }
     if (!debut) debut = fin = g->suivante;
+    if (g->egales && fin > n && fin - debut < n && !(pl & 255)) fin -= debut - 1, debut = 1;   /* elle ne tient plus sur la ligne : la suivante */
     if (debut > n) debut = n;
     if (fin > n) fin = n;
     if (fin < debut) fin = debut;
     g->suivante = (short)(fin + 1 > n ? 1 : fin + 1);
-    for (k = 0; k < debut - 1; k++) x += w[k] + g->ecart;
-    for (k = debut - 1; k < fin; k++) l += w[k] + (k > debut - 1 ? g->ecart : 0);
+    if (g->egales) {
+        const long tout = g->largeur + g->ecart;
+        x = tout * (debut - 1) / n;
+        l = tout * fin / n - x - g->ecart;
+    } else {
+        for (k = 0; k < debut - 1; k++) x += w[k] + g->ecart;
+        for (k = debut - 1; k < fin; k++) l += w[k] + (k > debut - 1 ? g->ecart : 0);
+    }
     if (l < 8 * chasse_espace(p)) return 0;
     *colonne = debut;
     *toutes = debut == 1 && fin == n;
     *derniere = 1;                                       /* ne la suivent que des pistes de contenu (ou aucune) */
-    for (k = fin; k < n; k++)
-        if (!(g->pistes[k] & CSS_PISTE_CONTENU)) *derniere = 0;
+    if (g->egales) *derniere = fin == n;
+    else
+        for (k = fin; k < n; k++)
+            if (!(g->pistes[k] & CSS_PISTE_CONTENU)) *derniere = 0;
     p->marge = (int)(g->marge + x);
     p->droite = (int)(g->marge + x + l);
     return 1;
@@ -2182,6 +2388,132 @@ static int marge_de_tete(struct Page *p, const struct Jeton *j)
     return 1;
 }
 
+/* S200 : le contenu d'un bloc à hauteur maximale (max-height, ou height qui cache ce qui dépasse) s'arrête là où Chrome le coupe : le sommaire de Wikipédia sans scripts,
+   200 pixels au lieu de cinq écrans. Celui d'une boîte qui défile, Caravelle le montre en entier, sauf une navigation ; et tout, une fois les menus ouverts (☰). */
+static void coupe_ouvrir(struct Page *p, struct ElementOuvert *e, const struct Jeton *j, int bloc_vrai)
+{
+    long h = j->css_boite[JB_HAUTEUR_MAX];
+    struct MiseEnPage *m;
+    if (h < 0 && (p->nav >= 0 || CSS_T_NAVIGATION(j->css_texte))) h = -h;
+    if (!bloc_vrai || h <= 0 || p->menus || p->cache || en_grille(p) || e->balise == B_BODY || e->balise == B_HTML) return;
+    m = mep_courante(p);
+    e->coupe_mep = m;
+    e->coupe_y = m->y + (m->posees ? (long)m->espace_avant * (AU_PIXEL(p) ? 1 : m->g->hauteur_ligne) : 0) + rangs(p, h);
+    e->coupe_avant = (signed char)p->coupe;
+    p->coupe = p->profondeur - 1;
+}
+
+/* S200 : un bloc dans une case d'un tableau en colonnes : son fond, ses remplissages et ses marges de côté. */
+static void boite_de_case(struct Page *p, struct ElementOuvert *e, const struct Jeton *j)
+{
+    if (j->css_fond < 0 && !(j->css_boite_pose & (1 << JB_REMB_H | 1 << JB_REMB_B | 1 << JB_REMB_G | 1 << JB_REMB_D))) return;
+    const int haut = remb_px(p, j, JB_REMB_H), bas = remb_px(p, j, JB_REMB_B), rg = remb_px(p, j, JB_REMB_G), rd = remb_px(p, j, JB_REMB_D);
+    const int fond = j->css_fond >= 0 ? couleur_indice(p, j->css_fond) : 0;
+    if (!fond && !haut && !bas && !rg && !rd) return;
+    tableau_boite(&p->tab, fond, (j->css_boite_pose >> JB_BORD_COMPRIS) & 1 ? BOITE_RAYON(j->css_boite[JB_BORD_COMPRIS]) | BOITE_COINS(j->css_boite[JB_BORD_COMPRIS]) << 5 : 0,
+                  haut, p->marge, rd);
+    e->effets |= F_BOITE_CASE;
+    e->remb_bas = (unsigned char)bas;
+    if (fond) e->fond = (unsigned char)fond;             /* ce que ses couleurs de texte ont derrière elles */
+    if (rg && !(j->balise == B_UL || j->balise == B_OL)) {
+        p->marge += rg;
+        e->effets |= F_MARGE;
+        bloc(p, 0, p->marge);
+    }
+}
+
+/* La ligne à venir est-elle sous le bas de l'un d'eux ? Le reste de son contenu ne se voit pas. */
+static void couper(struct Page *p)
+{
+    const struct MiseEnPage *m = mep_courante(p);
+    int i;
+    for (i = p->coupe; i >= 0; i = p->pile[i].coupe_avant)
+        if (p->pile[i].coupe_mep == m && m->y >= p->pile[i].coupe_y && !m->nb_morceaux) {
+            p->pile[i].effets |= F_CACHE;
+            p->cache++;
+            return;
+        }
+}
+
+/* Les tailles (S44) : h1 et h2 très grand, h3 grand, h4 à h6 normal ; <font size> 1 à 3 normal, 4 et 5 grand,
+   6 et 7 très grand ; <big> une taille de plus, <small> normal. */
+#define BOITE_LETTRES (1 << JB_TAILLE_POLICE | 1 << JB_INTERLIGNE | 1 << JB_BORD_COMPRIS)
+#define LETTRES(j, b) (((j)->css_boite_pose & BOITE_LETTRES) || CSS_T_FAMILLE((j)->css_texte) || (sortes[b] & S_LETTRES))
+static void lettres(struct Page *p, struct ElementOuvert *e, const struct Jeton *j, enum Balise b)
+{
+    int t = -1;
+    IL_CHANGE(p);
+    if (b == B_H1 || b == B_H2) t = 2;
+    else if (b == B_H3) t = 1;
+    else if (b == B_H4 || b == B_H5 || b == B_H6 || b == B_SMALL) t = 0;
+    else if (b == B_BIG) t = p->taille == 3 ? 0 : p->taille < 2 ? p->taille + 1 : 2;   /* 3 : la petite (RF7) */
+    else if (b == B_FONT && j->taille_police) t = j->taille_police >= 6 ? 2 : j->taille_police >= 4 ? 1 : 0;
+    if (t >= 0) {
+        p->taille = t;
+        e->effets |= F_TAILLE;
+    }
+    /* RF5 : la taille de police en pixels, comme Chrome : celle des balises, puis celle du CSS (em et % du
+       parent) ; une taille du CSS choisit la taille de Caravelle (moins de 18 pixels : normal ; moins de 23 :
+       grand ; sinon très grand). */
+    {
+        static const short font_px[8] = {0, 100, 130, 160, 180, 240, 320, 480};
+        long f = p->police, parent = p->police;
+        if (b == B_H1) f = f * 2;
+        else if (b == B_H2) f = f * 3 / 2;
+        else if (b == B_H3) f = f * 117 / 100;
+        else if (b == B_H5 || b == B_SMALL) f = f * 83 / 100;
+        else if (b == B_H6) f = f * 67 / 100;
+        else if (b == B_BIG) f = f * 6 / 5;
+        else if (b == B_FONT && j->taille_police >= 1 && j->taille_police <= 7) f = font_px[j->taille_police];
+        if ((j->css_boite_pose >> JB_TAILLE_POLICE) & 1) {
+            long v = j->css_boite[JB_TAILLE_POLICE];
+            f = CSS_EST_PC(v) ? parent * (v - CSS_PC(0)) / 10000 : v;   /* em et % : du parent */
+            if (f < 10) f = 10;
+            p->taille = TAILLE_DE_PX(f);
+            e->effets |= F_TAILLE;
+        } else if (t >= 0) {
+            p->taille = TAILLE_DE_PX(f);             /* RF7 : celle des balises aussi, de leurs pixels (h3 sous
+                                                        une racine à 90 % : 16,8 pixels, normal) */
+        }
+        p->police = (int)(f > 30000 ? 30000 : f);
+        if (b == B_CODE || b == B_KBD || b == B_SAMP || b == B_TT || b == B_PRE || b == B_TEXTAREA) p->famille = LISSE_MONO;
+        if (CSS_T_FAMILLE(j->css_texte)) p->famille = (unsigned char)(CSS_T_FAMILLE(j->css_texte) - 1);   /* RF85 */
+        if (((j->css_boite_pose >> JB_BORD_COMPRIS) & 1) && (j->css_boite[JB_BORD_COMPRIS] & BOITE_ESPACE)) {
+            long v = BOITE_ESPACEMENT(j->css_boite[JB_BORD_COMPRIS]);
+            if (v >= CSS_ESPACE_EM) v = ((v & ~CSS_ESPACE_EM) - 1000) * p->police * 64 / 10000;
+            p->espacement = (int)(v < -512 ? -512 : v > 2048 ? 2048 : v);
+        }
+    }
+    /* RF11 : line-height, après la taille de l'élément : un nombre reste un facteur (ses enfants le reprennent
+       de leur taille) ; em et % deviennent des pixels de cette taille-ci, comme chez Chrome. */
+    if ((j->css_boite_pose >> JB_INTERLIGNE) & 1) {
+        long v = j->css_boite[JB_INTERLIGNE];
+        p->interligne = CSS_EST_PC(v) ? p->police * (v - CSS_PC(0)) / 10000 : v;
+    }
+}
+
+/* S200 : l'alignement d'une case : le sien (CSS, puis align), sinon celui dont elle hérite de sa rangée, de son tableau et d'autour ; un <th> qui n'hérite de rien est au milieu. */
+static int alignement_case(const struct Page *p, const struct Jeton *j)
+{
+    if ((j->css_boite_pose >> JB_ALIGNE) & 1) return (int)j->css_boite[JB_ALIGNE];
+    if (j->alignement != ALIGNE_ABSENT) return j->alignement;
+    return p->alignement != ALIGNE_ABSENT ? p->alignement : j->balise == B_TH ? ALIGNE_CENTRE : ALIGNE_GAUCHE;
+}
+
+/* Les styles de texte d'avant e, que sa fermeture remettra (F_CSS). */
+static void styles_garder(const struct Page *p, struct ElementOuvert *e)
+{
+    e->gras_avant = (signed char)p->gras;
+    e->italique_avant = (signed char)p->italique;
+    e->souligne_avant = (signed char)p->souligne;
+    e->pre_avant = (signed char)p->pre;
+    e->sans_marque_avant = (signed char)p->sans_marque;
+    e->casse_avant = (unsigned char)p->casse;            /* RF29 */
+}
+
+/* css_texte d'un élément simple : graisse, italique, souligné, blancs, marque, casse, famille, et ce qui ne regarde que les boîtes (overflow, clear, flex-grow…). */
+#define TEXTE_SIMPLE (0xFFF | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 21 | 3 << 22 | 1 << 26 | 1 << 28)
+
 static void ouvrir(struct Page *p, const struct Jeton *j)
 {
     enum Balise b = j->balise;
@@ -2189,6 +2521,25 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     struct Jeton voile, nav;
     int cache_avant = -1, est_nav = CSS_T_NAVIGATION(j->css_texte) && cat == C_BLOC;
     fermetures_implicites(p, b);
+    if (p->cache && !p->menus && (sortes[b] & S_MUETTE)) {   /* S200 : caché : il n'est là que pour sa fermante */
+        struct ElementOuvert *e;
+        if (cat == C_VIDE || j->auto_fermante) return;
+        if (p->profondeur >= PAGE_PROFONDEUR) {
+            p->trop_profond++;
+            return;
+        }
+        e = &p->pile[p->profondeur++];
+        e->balise = (unsigned char)b;
+        e->court = 1;
+        e->effets = 0;
+        e->zeros = (struct ElementZeros){0};
+        if (b == B_TABLE) p->nb_tableaux++;              /* leurs numéros ne dépendent pas de ce qui se voit */
+        if (j->masque || cache(b)) {
+            p->cache++;
+            e->effets = F_CACHE;
+        }
+        return;
+    }
     if (est_nav && p->menus && (p->cache || j->masque) && p->profondeur < PAGE_PROFONDEUR) {   /* RF83 : un menu caché, montré */
         nav = *j;
         nav.masque = 0;
@@ -2323,7 +2674,38 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     }
     int saute = j->masque;                           /* hidden, display:none… ; la navigation n'est plus sautée (RC5) */
     struct ElementOuvert *e = &p->pile[p->profondeur++];
+    int css_d = j->css_display, en_ligne = 0, en_bloc = 0;
     e->balise = (unsigned char)b;
+    /* S200 : un élément en ligne qui n'a que des styles de texte (un lien, du gras) : quatre sur dix. Rien de ce qui suit, jusqu'à ses effets, n'est pour lui. */
+    if ((sortes[b] & S_SIMPLE) && !saute && !p->cache && !css_d && !j->css_flotte && j->css_fond < 0 && !(j->css_boite_pose & ~BOITE_LETTRES) &&
+        !(j->css_texte & ~TEXTE_SIMPLE) && !j->auto_fermante && !(p->profondeur >= 2 && (p->pile[p->profondeur - 2].effets & F_FLEX))) {
+        struct ElementOuvert *par = p->profondeur >= 2 ? &p->pile[p->profondeur - 2] : 0;
+        e->court = 1;
+        e->effets = 0;
+        e->zeros = (struct ElementZeros){0};
+        if (par) {
+            par->texte_apres = 0;
+            if (par->enfants < 255) par->enfants++;
+        }
+        e->couleur_avant = (unsigned char)p->couleur;
+        if (LETTRES(j, b)) {
+            e->court = 2;
+            e->police_avant = (short)p->police;
+            e->famille_avant = p->famille;
+            e->espacement_avant = (short)p->espacement;
+            e->interligne_avant = p->interligne;
+            e->taille_avant = (unsigned char)p->taille;
+            if (b == B_FONT && j->couleur >= 0) {
+                p->couleur = couleur_indice(p, j->couleur);
+                e->effets |= F_COULEUR;
+            }
+            lettres(p, e, j, b);
+        }
+        if (j->css_texte) styles_garder(p, e);
+        e->lien_avant = (unsigned short)p->lien;
+        goto effets;
+    }
+    e->court = 0;
     e->effets = transparent ? F_TRANSPARENT : 0;
     if (cache_avant >= 0) {                          /* RF83 */
         e->effets |= F_MENU_MONTRE;
@@ -2342,16 +2724,9 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     e->interligne_avant = p->interligne;
     e->ligne_bloc_avant = (short)p->ligne_bloc;
     e->espace_apres = -1;
-    e->bande = 0;                                        /* RF90 */
-    e->mep_boite = 0;
-    e->haut_boite = e->ecart_flex = 0;
-    e->posees = ~0UL;
-    e->trait_h = 0;                                      /* RF87 */
-    e->fixe = 0;                                         /* RF92 */
-    e->cale = 0;
-    e->images = e->texte_apres = e->sous_flottant = e->image_posee = e->boite_large = 0;
+    e->zeros = (struct ElementZeros){0};                 /* S200 */
+    e->posees = ~0UL;                                    /* RF90 */
     if (p->profondeur >= 2) p->pile[p->profondeur - 2].texte_apres = 0;
-    e->largeur_css = 0;
     e->texte_centre = ((j->css_boite_pose >> JB_ALIGNE) & 1) && j->css_boite[JB_ALIGNE] == ALIGNE_CENTRE;
     if (AU_PIXEL(p) && ((j->css_boite_pose >> JB_LARGEUR) & 1) && j->css_boite[JB_LARGEUR] > 0 && j->css_boite[JB_LARGEUR] < 400)
         e->largeur_css = (short)j->css_boite[JB_LARGEUR];
@@ -2362,21 +2737,15 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     e->taille_avant = (unsigned char)p->taille;
     e->alignement_avant = (unsigned char)p->alignement;
     e->alignement_html_avant = (unsigned char)p->alignement_html;
-    e->gras_avant = (signed char)p->gras;
-    e->italique_avant = (signed char)p->italique;
-    e->souligne_avant = (signed char)p->souligne;
-    e->pre_avant = (signed char)p->pre;
-    e->sans_marque_avant = (signed char)p->sans_marque;
-    e->casse_avant = (unsigned char)p->casse;          /* RF29 */
-    e->fond = 0;
+    e->aligne_css_avant = (unsigned char)p->aligne_css;
+    if (j->css_texte) styles_garder(p, e);
     /* RF15 : sa bordure du bas, et s'il est le premier enfant de son parent et un titre */
-    e->bord_bas = e->separe = e->remb_bas = e->cadre = 0;
     if (((j->css_boite_pose >> JB_BORD_BAS) & 1) && (j->css_boite[JB_BORD_BAS] & 1)) {   /* RF43 : épaisseur, couleur */
         long v = j->css_boite[JB_BORD_BAS];
         int ep = (int)((v >> 1) & 31), ci = 0;
         if (ep < 1) ep = 1;
         if (ep > 7) ep = 7;
-        if (ep > 1 && ((v >> 30) & 1)) ci = couleur_indice(p, (v >> 6) & 0xFFFFFFL);
+        if ((ep > 1 || AU_PIXEL(p)) && ((v >> 30) & 1) && !p->cache && !j->masque) ci = couleur_indice(p, (v >> 6) & 0xFFFFFFL);   /* S200 : au pixel, un trait fin aussi */
         e->bord_bas = (unsigned char)(ep | ci << 3);
         if (ep <= 2 && ((v >> 30) & 1) && !(b >= B_H1 && b <= B_H6) && !p->cache && !j->masque) {   /* RF51 */
             long h = ep, r;
@@ -2402,21 +2771,17 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             if ((v >> 30) & 1) ci = couleur_indice(p, (v >> 6) & 0xFFFFFFL);
             bloc(p, 0, p->marge);
             mc = mep_courante(p);
-            h = mc->g->hauteur_ligne + 2 * ep;
-            for (k = JB_REMB_H; k <= JB_REMB_B; k++)
+            for (h = 2 * ep, k = JB_REMB_H; k <= JB_REMB_B; k++)
                 if (((j->css_boite_pose >> k) & 1) && (r = j->css_boite[k]) != CSS_AUTO && !CSS_EST_PC(r) && r > 0 &&
                     r < 60)
                     h += r;
+            h = mc->g->hauteur_ligne + rangs(p, h);
             e->cadre = (unsigned char)(ep | ci << 3);
             e->cadre_h = (unsigned char)(h > 120 ? 120 : h);
             e->cadre_l = (short)w;
             mep_repere(mc, &e->cadre_ligne);
         }
     }
-    e->enfants = e->titre_premier = 0;
-    e->justifie = 0;                                   /* RF20 */
-    e->flotte_g = 0;                                   /* RF58 */
-    e->repere_mep = 0;
     if (p->profondeur >= 2) {
         struct ElementOuvert *par = &p->pile[p->profondeur - 2];
         if (!par->enfants && b >= B_H1 && b <= B_H6) par->titre_premier = 1;
@@ -2426,6 +2791,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         if (!p->cache) boite(p, j);                  /* RF50 : sauf une boîte de couleur */
         p->cache++;
         e->effets = F_CACHE;
+        e->bord_bas = e->separe = e->cadre = 0;      /* S200 : à sa fin, rien de lui ne se voit non plus */
         return;
     }
 
@@ -2466,58 +2832,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         p->couleur = couleur_indice(p, j->couleur);
         e->effets |= F_COULEUR;
     }
-    /* Les tailles (S44) : h1 et h2 très grand, h3 grand, h4 à h6 normal ; <font size> 1 à 3 normal, 4 et 5 grand,
-       6 et 7 très grand ; <big> une taille de plus, <small> normal. */
-    {
-        int t = -1;
-        if (b == B_H1 || b == B_H2) t = 2;
-        else if (b == B_H3) t = 1;
-        else if (b == B_H4 || b == B_H5 || b == B_H6 || b == B_SMALL) t = 0;
-        else if (b == B_BIG) t = p->taille == 3 ? 0 : p->taille < 2 ? p->taille + 1 : 2;   /* 3 : la petite (RF7) */
-        else if (b == B_FONT && j->taille_police) t = j->taille_police >= 6 ? 2 : j->taille_police >= 4 ? 1 : 0;
-        if (t >= 0) {
-            p->taille = t;
-            e->effets |= F_TAILLE;
-        }
-        /* RF5 : la taille de police en pixels, comme Chrome : celle des balises, puis celle du CSS (em et % du
-           parent) ; une taille du CSS choisit la taille de Caravelle (moins de 18 pixels : normal ; moins de 23 :
-           grand ; sinon très grand). */
-        {
-            static const short font_px[8] = {0, 100, 130, 160, 180, 240, 320, 480};
-            long f = p->police, parent = p->police;
-            if (b == B_H1) f = f * 2;
-            else if (b == B_H2) f = f * 3 / 2;
-            else if (b == B_H3) f = f * 117 / 100;
-            else if (b == B_H5 || b == B_SMALL) f = f * 83 / 100;
-            else if (b == B_H6) f = f * 67 / 100;
-            else if (b == B_BIG) f = f * 6 / 5;
-            else if (b == B_FONT && j->taille_police >= 1 && j->taille_police <= 7) f = font_px[j->taille_police];
-            if ((j->css_boite_pose >> JB_TAILLE_POLICE) & 1) {
-                long v = j->css_boite[JB_TAILLE_POLICE];
-                f = CSS_EST_PC(v) ? parent * (v - CSS_PC(0)) / 10000 : v;   /* em et % : du parent */
-                if (f < 10) f = 10;
-                p->taille = TAILLE_DE_PX(f);
-                e->effets |= F_TAILLE;
-            } else if (t >= 0) {
-                p->taille = TAILLE_DE_PX(f);             /* RF7 : celle des balises aussi, de leurs pixels (h3 sous
-                                                            une racine à 90 % : 16,8 pixels, normal) */
-            }
-            p->police = (int)(f > 30000 ? 30000 : f);
-            if (b == B_CODE || b == B_KBD || b == B_SAMP || b == B_TT || b == B_PRE || b == B_TEXTAREA) p->famille = LISSE_MONO;
-            if (CSS_T_FAMILLE(j->css_texte)) p->famille = (unsigned char)(CSS_T_FAMILLE(j->css_texte) - 1);   /* RF85 */
-            if (((j->css_boite_pose >> JB_BORD_COMPRIS) & 1) && (j->css_boite[JB_BORD_COMPRIS] & BOITE_ESPACE)) {
-                long v = BOITE_ESPACEMENT(j->css_boite[JB_BORD_COMPRIS]);
-                if (v >= CSS_ESPACE_EM) v = ((v & ~CSS_ESPACE_EM) - 1000) * p->police * 64 / 10000;
-                p->espacement = (int)(v < -512 ? -512 : v > 2048 ? 2048 : v);
-            }
-        }
-        /* RF11 : line-height, après la taille de l'élément : un nombre reste un facteur (ses enfants le reprennent
-           de leur taille) ; em et % deviennent des pixels de cette taille-ci, comme chez Chrome. */
-        if ((j->css_boite_pose >> JB_INTERLIGNE) & 1) {
-            long v = j->css_boite[JB_INTERLIGNE];
-            p->interligne = CSS_EST_PC(v) ? p->police * (v - CSS_PC(0)) / 10000 : v;
-        }
-    }
+    if (LETTRES(j, b)) lettres(p, e, j, b);
     if (b == B_TABLE || b == B_TR || b == B_TD || b == B_TH)
         e->fond = (unsigned char)couleur_indice(p, j->fond >= 0 ? j->fond : j->css_fond);   /* ou du CSS (RC5) */
     if (b == B_TABLE && !p->cache && !en_grille(p)) e->fond = (unsigned char)fond_image(p, j, e->fond, 0);   /* RF81 */
@@ -2530,7 +2845,6 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     /* RF4 : display. Un bloc en ligne (inline, inline-block, enfant d'une boîte flex en rangée, flottant sans
        largeur) va bout à bout avec ses voisins, comme les entrées d'un menu ; un élément en ligne en display: block
        passe à la ligne. Pas pour les éléments des tableaux, ni html et body. */
-    int css_d = j->css_display, en_ligne = 0, en_bloc = 0;
     {
         int parent_flex = p->profondeur >= 2 && (p->pile[p->profondeur - 2].effets & F_FLEX);
         int tableau_ou_corps = b == B_TABLE || b == B_TR || b == B_TD || b == B_TH || b == B_CAPTION ||
@@ -2543,6 +2857,10 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         int sous_rangee = j->css_flotte == CSS_F_GAUCHE && !large && p->rg->niveau == p->profondeur - 2 &&
                           p->rg->franchie && !p->rg->r.en_colonne && !p->rg->r.flux && !p->rg->r.directe &&
                           p->rg->r.nb_colonnes >= 2 && p->rg->r.nb_colonnes < RANGEE_COLONNES;
+        if (AU_PIXEL(p) && parent_flex && large && (cat == C_EN_LIGNE || cat == C_BLOC) && b != B_IMG && !p->dans_ligne && !p->cache && !en_grille(p)) {   /* S200 : un enfant de boîte flex est un bloc */
+            cat = C_BLOC;
+            css_d = css_d == CSS_D_FLEX_EN_LIGNE ? CSS_D_FLEX : css_d == CSS_D_GRILLE_EN_LIGNE ? CSS_D_GRILLE : css_d == CSS_D_EN_LIGNE || css_d == CSS_D_BLOC_EN_LIGNE ? CSS_D_BLOC : css_d;
+        }
         if (!p->cache && !tableau_ou_corps && cat != C_VIDE) {
             /* RF24 : un flottant à largeur est un bloc, même déclaré inline (CSS 2.1, 9.7 ; le contenu de hackaday.com) */
             en_ligne = (!(j->css_flotte && large) &&
@@ -2573,7 +2891,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                 e->effets |= F_FLEX_CENTRE;                /* RF14 */
             else if (((j->css_boite_pose >> JB_JUSTIFIE) & 1) && j->css_boite[JB_JUSTIFIE] >= 2)
                 e->justifie = (unsigned char)j->css_boite[JB_JUSTIFIE];   /* RF20 */
-        }
+        } else if (css_d == CSS_D_FLEX) e->effets |= F_FLEX_COLONNE;
     }
     if (cat == C_BLOC && !en_ligne && b != B_BODY && b != B_HTML && b != B_TABLE && b != B_TR && b != B_TD &&
         b != B_TH && !p->cache && !en_grille(p)) {
@@ -2582,7 +2900,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             e->fond = (unsigned char)fond_image(p, j, e->fond, 0);   /* RF81 ; la vignette d'un flottant : RF35 */
     }
     /* RF57 : les marges gauche et droite d'un élément en ligne ; celle de droite dans remb_bas (libre hors d'un bloc) */
-    if (cat == C_EN_LIGNE && !en_ligne && !en_bloc && !j->css_flotte && !p->cache && !en_grille(p) && b != B_IMG) {
+    if (cat == C_EN_LIGNE && !en_ligne && !en_bloc && (!j->css_flotte || AU_PIXEL(p)) && !p->cache && !en_grille(p) && b != B_IMG) {   /* S200 : un lien flottant (un menu) aussi */
         int W = p->droite - p->marge, m[2], k;
         for (k = 0; k < 2; k++) {
             int q = k ? JB_MARGE_D : JB_MARGE_G;
@@ -2603,6 +2921,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     }
     if (CSS_T_STANDARD(j->css_texte)) p->standard = 1;   /* RF90 */
     if (AU_PIXEL(p) && p->standard && (cat == C_BLOC || en_ligne || b == B_TD || b == B_TH)) {   /* RF90 : ses lignes, au moins */
+        IL_CHANGE(p);
         p->ligne_bloc = 0;
         p->ligne_bloc = interligne_px(p);
     }
@@ -2612,7 +2931,10 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             mep_flottant_en_ligne(mep_courante(p), 1);
         }
         e->effets |= F_EN_LIGNE;
-        p->dans_ligne++;
+        /* S200 : « display: inline » n'enferme rien (CSS 2.1, 9.2.1.1) : les blocs qu'il contient restent des blocs (la colonne principale de hackaday.com) ; un bloc en ligne,
+           un flottant sans largeur ou l'enfant d'une rangée flex, eux, gardent tout sur leur ligne. */
+        e->ouvert = cat == C_BLOC && css_d == CSS_D_EN_LIGNE && !j->css_flotte && !p->dans_ligne && !(p->profondeur >= 2 && (p->pile[p->profondeur - 2].effets & F_FLEX));
+        if (!e->ouvert) p->dans_ligne++;
         if (AU_PIXEL(p) && !p->cache && !en_grille(p)) {     /* RF90 : pas de blanc entre deux enfants d'une rangée flex */
             struct ElementOuvert *f = p->profondeur >= 2 ? &p->pile[p->profondeur - 2] : 0;
             if (f && (f->effets & F_FLEX)) {
@@ -2634,11 +2956,11 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                 md = css_px(j->css_boite[JB_MARGE_D], (int)W);
             if (AU_PIXEL(p)) {                           /* RF90 : au pixel, remplissages compris (ceux d'un bouton : sa boîte) */
                 int rv = remb_px(p, j, JB_REMB_H) + remb_px(p, j, JB_REMB_B);
-                long hv = (j->css_boite_pose >> JB_HAUTEUR) & 1 && j->css_boite[JB_HAUTEUR] < 200 ? j->css_boite[JB_HAUTEUR] : 0;
+                long hv = (j->css_boite_pose >> JB_HAUTEUR) & 1 && j->css_boite[JB_HAUTEUR] < 200 ? rangs(p, j->css_boite[JB_HAUTEUR]) : 0;
                 if (rv || hv > 0) {                      /* RF92 : sa hauteur, sur la ligne */
                     int il = interligne_px(p);
                     if (!il || css_d == CSS_D_FLEX_EN_LIGNE || css_d == CSS_D_FLEX)   /* une boîte flex : celle de ses enfants */
-                        il = p->g->lisse->sortes[MEP_POLICE_DE(police_courante(p))].normale;
+                        il = ligne_normale(p);
                     if (hv > il + (BOITE_COMPRIS((j->css_boite_pose >> JB_BORD_COMPRIS) & 1 ? j->css_boite[JB_BORD_COMPRIS] : 0) ? rv : 0))
                         il = (int)hv - (BOITE_COMPRIS((j->css_boite_pose >> JB_BORD_COMPRIS) & 1 ? j->css_boite[JB_BORD_COMPRIS] : 0) ? rv : 0);
                     e->cale = (short)(il + rv);
@@ -2658,8 +2980,13 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             if (md > 0 && md < W / 2) e->droites[3] = (short)md;
         }
         if (AU_PIXEL(p) && !p->cache && !en_grille(p) && e->largeur_css && e->largeur_css <= 8 && j->css_fond >= 0 && cat == C_BLOC)
-            mep_filet(mep_courante(p), couleur_indice(p, j->css_fond), e->largeur_css, e->cale ? e->cale : p->police / 10);
-        if (p->profondeur >= 2 && p->pile[p->profondeur - 2].justifie && !p->cache) {   /* RF20 : l'enfant d'une rangée
+            mep_filet(mep_courante(p), couleur_indice(p, j->css_fond), e->largeur_css, e->cale ? e->cale : (int)rangs(p, p->police / 10));
+        if (AU_PIXEL(p) && p->profondeur >= 2 && (p->pile[p->profondeur - 2].effets & F_FLEX) && !p->cache) {   /* S200 : l'enfant qui grandit repousse au bord droit ceux qui le suivent */
+            struct ElementOuvert *f = &p->pile[p->profondeur - 2];
+            if (CSS_T_CROIT(j->css_texte)) f->croit = 1, f->justifie = 3, f->repere_mep = 0;
+            else if (f->croit == 1) f->croit = 2;
+        }
+        if (p->profondeur >= 2 && p->pile[p->profondeur - 2].justifie && p->pile[p->profondeur - 2].croit != 1 && !p->cache) {   /* RF20 : l'enfant d'une rangée
                                                           flex justifiée : où il commence sur la ligne */
             struct ElementOuvert *f = &p->pile[p->profondeur - 2];
             unsigned long ligne = f->repere_ligne;
@@ -2695,7 +3022,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                         ((b == B_BLOCKQUOTE || b == B_DD) && ((j->css_boite_pose >> JB_MARGE_G) & 1))))
             retrait = 0;
         if (retrait) { p->marge += retrait; e->effets |= F_MARGE; }
-        if (b == B_PRE) { p->pre++; e->effets |= F_PRE; }
+        if (b == B_PRE) { p->pre++; e->effets |= F_PRE; IL_CHANGE(p); }
         int grille = !p->cache && en_grille(p);
         /* RF4 : sa zone, hors d'un tableau en colonnes et d'une colonne à gauche (S28). */
         if (!p->cache && !grille && p->colonne == COLONNE_RIEN) {
@@ -2718,14 +3045,16 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                 mep_courante(p) == &p->mep) {
                 fin_rangee(p);
                 e->fixe = ((j->css_boite_pose >> JB_MARGE_G) & 1) && j->css_boite[JB_MARGE_G] == CSS_AUTO ? 2 : 1;
-                e->fixe_haut = (short)j->css_boite[JB_MARGE_H];
+                e->fixe_haut = (short)rangs(p, j->css_boite[JB_MARGE_H]);
                 p->marge = 0;
                 p->droite = p->g->largeur;
             }
             descendre(p);                                /* RF17 : une rangée dans une colonne */
             int col = 0, toutes = 1, derniere = 0, parent = p->profondeur - 2, colonne;
             int en_grille_css = place_grille(p, j, &col, &toutes, &derniere);   /* enfant d'une grille */
-            int z = en_grille_css;
+            int z = en_grille_css, ecart = 0;
+            const struct Jeton *jz = j;                  /* S200 : lui, ou sa copie élargie */
+            static struct Jeton elargi;
             int flottant = (j->css_flotte || image_absolue) && ((j->css_boite_pose >> JB_LARGEUR) & 1) &&
                            j->css_boite[JB_LARGEUR] != CSS_AUTO;
             /* RF49 : un flottant à gauche sans largeur après une rangée franchie (RF45) : sous sa dernière colonne */
@@ -2746,6 +3075,22 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                     if (l == CSS_AUTO || m < l) l = m;
                 }
                 flottant = l != CSS_AUTO && l > 0 && l < W0;
+                if (AU_PIXEL(p) && flottant) {           /* S200 : gap ; et ceux qui grandissent se partagent la rangée, autant qu'il en tient */
+                    ecart = p->pile[parent].ecart_flex;
+                    if (CSS_T_CROIT(j->css_texte) && ((j->css_boite_pose >> JB_LARGEUR) & 1) && !CSS_EST_PC(j->css_boite[JB_LARGEUR]) && l == j->css_boite[JB_LARGEUR]) {
+                        const int n = (int)((W0 + ecart) / (l + ecart));
+                        long m = (W0 + ecart) / (n < 1 ? 1 : n) - ecart;
+                        if (((j->css_boite_pose >> JB_LARGEUR_MAX) & 1) && j->css_boite[JB_LARGEUR_MAX] != CSS_AUTO && css_px(j->css_boite[JB_LARGEUR_MAX], W0) < m)
+                            m = css_px(j->css_boite[JB_LARGEUR_MAX], W0);
+                        if (n >= 2 && m > l) {
+                            elargi = *j;
+                            elargi.css_boite[JB_LARGEUR] = m;
+                            elargi.css_boite_pose |= 1 << JB_BORD_COMPRIS;
+                            elargi.css_boite[JB_BORD_COMPRIS] = (((j->css_boite_pose >> JB_BORD_COMPRIS) & 1) ? j->css_boite[JB_BORD_COMPRIS] : 0) | 1;
+                            jz = &elargi;
+                        }
+                    }
+                }
             }
             /* Un flottant à largeur se range à côté des flottants d'avant de la rangée (à gauche ou à droite) ; s'il
                n'y tient pas, une autre rangée commence sous elle. */
@@ -2759,10 +3104,15 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             } else if (flottant && !en_grille_css && !p->rg->r.en_colonne) {
                 int marge0 = p->marge, droite0 = p->droite, dans_rangee = p->rg->niveau == parent;
                 if (dans_rangee) {
-                    p->marge = p->rg->gauche;
+                    p->marge = p->rg->gauche + ecart;
                     p->droite = p->rg->droite;
                 }
-                int tient = zone(p, j, b, droite0 - marge0);
+                int tient = zone(p, jz, b, droite0 - marge0);
+                if (dans_rangee && ecart && (!tient || p->boite_voulue > p->rg->droite - p->rg->gauche - ecart)) {   /* S200 : Chrome la resserrerait de l'écart */
+                    p->marge = p->rg->gauche;
+                    p->droite = p->rg->droite;
+                    tient = zone(p, jz, b, droite0 - marge0);
+                }
                 int pleine = dans_rangee && p->rg->r.nb_colonnes >= RANGEE_COLONNES;   /* RF18 : une autre rangée */
                 /* RF14 : une boîte qui remplit juste la place qui reste ne change pas la zone, mais elle tient */
                 if (!tient && dans_rangee && p->droite > p->marge && p->boite_g == p->marge && p->boite_d == p->droite &&
@@ -2776,7 +3126,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                         fin_rangee(p);
                         descendre(p);                     /* RF18 : la suivante au même niveau */
                     }
-                    z |= zone(p, j, b, 0);
+                    z |= zone(p, jz, b, 0);
                 } else {
                     z = 1;
                 }
@@ -2874,7 +3224,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                     p->rg->r.marge_bas = 0;              /* RF38 : sa marge basse, si elle finit en vignette */
                     if ((j->css_boite_pose >> JB_MARGE_B) & 1) {
                         long mb = css_px(j->css_boite[JB_MARGE_B], p->droite - p->marge);
-                        if (mb != CSS_AUTO && mb > 0 && mb < 4000) p->rg->r.marge_bas = (int)mb;
+                        if (mb != CSS_AUTO && mb > 0 && mb < 4000) p->rg->r.marge_bas = (int)rangs(p, mb);
                     }
                 }
                 /* RF27 : un flottant descend d'une grande marge haute (en pixels, trois lignes au moins ; hackaday.com :
@@ -2901,22 +3251,30 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                 e->espace_apres = (short)lignes_de_marge(p, j->css_boite[JB_MARGE_B]);
             if (((j->css_boite_pose >> JB_MARGE_H) & 1) && marge_de_tete(p, j)) avant = 0;
             if (AU_PIXEL(p) && b == B_BODY) {            /* RF91 */
-                avant += marge_corps(j, JB_MARGE_H);
-                e->espace_apres = (short)(e->espace_apres + marge_corps(j, JB_MARGE_B));
+                avant += (int)rangs(p, marge_corps(j, JB_MARGE_H));
+                e->espace_apres = (short)(e->espace_apres + rangs(p, marge_corps(j, JB_MARGE_B)));
             }
             if (!p->cache && !(grille && (b == B_TR || b == B_CAPTION))) {
+                const int cadre = (j->css_boite_pose >> JB_CADRE & 1) && b != B_BODY && b != B_HTML && b != B_TABLE && b != B_TR ? (int)rangs(p, cadre_px(p, j)) : 0;   /* S200 */
                 bloc(p, avant, p->marge);
+                if (AU_PIXEL(p) && en_grille(p) && b != B_TR && b != B_TD && b != B_TH && b != B_TABLE && b != B_CAPTION && b != B_BODY && b != B_HTML)
+                    boite_de_case(p, e, j);
                 if (AU_PIXEL(p) && !en_grille(p) && b != B_BODY && b != B_HTML && b != B_TABLE && b != B_TR && b != B_TD && b != B_TH)
-                    boite_ouvrir(p, e, j, remb_px(p, j, JB_REMB_H) + remb_px(p, j, JB_REMB_B));   /* RF90 */
+                    boite_ouvrir(p, e, j, remb_px(p, j, JB_REMB_H) + remb_px(p, j, JB_REMB_B) + 2 * cadre);   /* RF90 */
+                if (AU_PIXEL(p) && !en_grille(p) && (CSS_T_CONTIENT(j->css_texte) || (p->profondeur >= 2 && p->pile[p->profondeur - 2].effets & (F_FLEX | F_FLEX_COLONNE))) &&
+                    b != B_BODY && b != B_HTML && b != B_TABLE && b != B_TR && b != B_TD && b != B_TH) {
+                    mep_ordonnee(mep_courante(p));
+                    e->effets |= F_ENFERME;
+                }
                 if (!en_grille(p) && (mep_courante(p) == &p->mep || AU_PIXEL(p)) && !e->separe) {   /* RF55 : ses remplissages */
-                    int h = remb_px(p, j, JB_REMB_H);
+                    int h = remb_px(p, j, JB_REMB_H) + cadre;
                     /* RF71 : une marge haute négative remonte le bloc : elle se retranche de son remplissage (les ancres de
                        canalplus.com : margin-top: -100px; padding-top: 100px) */
                     if (h && ((j->css_boite_pose >> JB_MARGE_H) & 1) && j->css_boite[JB_MARGE_H] < 0)
                         h = h + j->css_boite[JB_MARGE_H] > 0 ? (int)(h + j->css_boite[JB_MARGE_H]) : 0;
                     if (h && e->fond) fond_actualiser(p);   /* RF57 : le remplissage est dans son fond */
                     if (h) mep_ligne_cale(mep_courante(p), h);
-                    e->remb_bas = (unsigned char)remb_px(p, j, JB_REMB_B);
+                    e->remb_bas = (unsigned char)(remb_px(p, j, JB_REMB_B) + cadre);
                 }
             }
         }
@@ -2926,17 +3284,21 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         /* L'alignement des lignes (S52) : <center> ; align sur p, div, h1 à h6, td et th ; th centré sans align
            (S41). Il vaut pour le contenu, et revient à l'ancien à la fermeture (depiler). */
         {
-            int css = (j->css_boite_pose >> JB_ALIGNE) & 1 && !grille && p->colonne == COLONNE_RIEN &&
-                      b != B_TR && b != B_TD && b != B_TH && b != B_TABLE && b != B_CENTER;   /* RF5, hors tableau */
+            const int px = AU_PIXEL(p);
+            int css = (j->css_boite_pose >> JB_ALIGNE) & 1 && (!grille || px) && p->colonne == COLONNE_RIEN &&
+                      ((b != B_TR && b != B_TABLE) || px) && b != B_TD && b != B_TH && b != B_CENTER;   /* RF5, hors tableau ; S200 : au pixel, dedans aussi */
             int a = b == B_CENTER ? ALIGNE_CENTRE
-                    : b == B_TABLE ? ALIGNE_GAUCHE              /* un tableau repart à gauche (mode quirks) */
+                    : b == B_TABLE && !(px && (css || (p->standard && p->aligne_css))) ? px ? ALIGNE_ABSENT : ALIGNE_GAUCHE   /* un tableau repart à gauche : en mode quirks, ou d'un align */
                     : css ? (int)j->css_boite[JB_ALIGNE]
+                    : px && (b == B_TR || b == B_TBODY || b == B_THEAD || b == B_TFOOT) && j->alignement != ALIGNE_ABSENT ? j->alignement
                     : (b == B_P || b == B_DIV || b == B_H1 || b == B_H2 || b == B_H3 || b == B_H4 || b == B_H5 ||
                        b == B_H6) && j->alignement != ALIGNE_ABSENT ? j->alignement : -1;
             if (a >= 0) {
                 if (!css) p->alignement_html = a;
+                p->aligne_css = css;
                 p->alignement = a;
                 mep_aligner(mep_courante(p), a == ALIGNE_CENTRE ? MEP_CENTRE : a == ALIGNE_DROITE ? MEP_DROITE : 0);
+                if (px && grille) tableau_aligner(&p->tab, a == ALIGNE_CENTRE ? MEP_CENTRE : a == ALIGNE_DROITE ? MEP_DROITE : 0);   /* S200 */
                 e->effets |= F_ALIGNE;
             }
             if (b == B_CENTER || (j->alignement == ALIGNE_CENTRE && (b == B_DIV || b == B_P))) {
@@ -2951,7 +3313,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         if (b == B_TR) p->valign_rangee = j->valign;     /* celui de ses cases sans valign (S54) */
         if (grille && b == B_CAPTION) {
             tableau_rangee(&p->tab, 0);
-            tableau_case(&p->tab, 0, 0, 0, 0, 0);
+            tableau_case(&p->tab, 0, AU_PIXEL(p) && j->css_fond >= 0 ? couleur_indice(p, j->css_fond) : 0, 0, AU_PIXEL(p) ? ALIGNE_CENTRE : 0, 0);   /* S200 : son fond, au milieu */
         }
         if (b == B_LI && !p->cache) {
             int i = trouver(p, B_OL, B_UL, B_UL);
@@ -2978,8 +3340,10 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             }
         }
     }
+    if (((unsigned)j->css_boite_pose >> JB_HAUTEUR_MAX) & 1) coupe_ouvrir(p, e, j, cat == C_BLOC && !en_ligne);
+effets:
     switch (b) {
-    case B_B: case B_STRONG: case B_TH: case B_DT:
+    case B_B: case B_STRONG: case B_TH:
         p->gras++; e->effets |= F_GRAS; break;
     case B_H1: case B_H2: case B_H3: case B_H4: case B_H5: case B_H6:
         p->gras++; p->entete++; e->effets |= F_GRAS | F_TITRE; break;
@@ -2994,6 +3358,8 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             /* body link, ou le bleu des liens de Chrome (RF5 ; la touche C garde ceux de Rivage) (S26) */
             if (!p->couleur_lien) p->couleur_lien = couleur_indice(p, 0x0000EEL);
             p->couleur = p->couleur_lien;
+            if (AU_PIXEL(p) && rvb_indice(p, p->couleur_lien) == 0x0000EEL && !contraste(0x0000EEL, fond_courant(p), 6) && !sur_image(p))
+                p->couleur = couleur_indice(p, 0x9E9EFFL);   /* S200 : sur un fond sombre, le bleu clair de Chrome */
             e->effets |= F_COULEUR;
         }
         break;
@@ -3008,7 +3374,9 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         }
         break;
     case B_Q:
-        texte(p, "\"", 1); break;
+        e->sans_guillemets = (unsigned char)CSS_T_GUILLEMETS(j->css_texte);
+        if (!e->sans_guillemets) texte(p, "\"", 1);
+        break;
     case B_FORM:
         if (!p->cache) {
             formulaire(p, j);
@@ -3022,11 +3390,15 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         texte(p, " ", 1);                              /* RF23 : un blanc entre les cases d'un tableau transparent */
     if ((b == B_TD || b == B_TH) && !p->cache && !dans_transparent(p, p->profondeur - 1)) {   /* RF23 */
         if (en_grille(p)) {
-            tableau_case(&p->tab, j->colspan, e->fond, j->sans_coupure,
-                         j->alignement == ALIGNE_ABSENT && b == B_TH ? ALIGNE_CENTRE : j->alignement,   /* S41 */
+            tableau_case(&p->tab, j->colspan & 0xFF, e->fond, j->sans_coupure || (AU_PIXEL(p) && CSS_T_NOWRAP(j->css_texte)),
+                         AU_PIXEL(p) ? alignement_case(p, j) : j->alignement == ALIGNE_ABSENT && b == B_TH ? ALIGNE_CENTRE : j->alignement,   /* S41 */
                          j->valign != VALIGNE_ABSENT ? j->valign : p->valign_rangee);   /* S54 */
             if (AU_PIXEL(p)) {                           /* RF90 : sa hauteur, ses remplissages (le CSS, sinon cellpadding) */
-                int t = tableau_de(p, p->profondeur - 1), c = t >= 0 ? p->pile[t].marge_cases : 1;
+                const long w = largeur_case(p, j, p->droite - p->marge);
+                const int t = tableau_de(p, p->profondeur - 1), pc = t >= 0 ? p->pile[t].marge_cases : 1, c = (int)rangs(p, pc);
+                const int rg = (j->css_boite_pose >> JB_REMB_G) & 1 ? remb_px(p, j, JB_REMB_G) : pc, rd = (j->css_boite_pose >> JB_REMB_D) & 1 ? remb_px(p, j, JB_REMB_D) : pc;
+                e->large_case = (short)(w > 0 && w < 4000 ? w : 0);
+                tableau_largeur(&p->tab, w > 0 && !(((j->css_boite_pose >> JB_BORD_COMPRIS) & 1) && BOITE_COMPRIS(j->css_boite[JB_BORD_COMPRIS])) ? w + rg + rd : w, rg, rd, j->colspan >> 8 & 0xFF);
                 tableau_pixels(&p->tab, haut_demande(p, j), (j->css_boite_pose >> JB_REMB_H) & 1 ? remb_px(p, j, JB_REMB_H) : c,
                                (j->css_boite_pose >> JB_REMB_B) & 1 ? remb_px(p, j, JB_REMB_B) : c);
             }
@@ -3067,8 +3439,9 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             }
         }
         /* Son alignement vaut aussi pour la page (S52) : case déroulée, ou contenu venu après un déroulement. */
-        int a = j->alignement != ALIGNE_ABSENT ? j->alignement : b == B_TH ? ALIGNE_CENTRE : ALIGNE_GAUCHE;
+        int a = AU_PIXEL(p) ? alignement_case(p, j) : j->alignement != ALIGNE_ABSENT ? j->alignement : b == B_TH ? ALIGNE_CENTRE : ALIGNE_GAUCHE;
         p->alignement = p->alignement_html = a;
+        p->aligne_css = AU_PIXEL(p) && ((j->css_boite_pose >> JB_ALIGNE & 1) || (j->alignement == ALIGNE_ABSENT && p->aligne_css));   /* S200 */
         mep_aligner(mep_courante(p), a == ALIGNE_CENTRE ? MEP_CENTRE : a == ALIGNE_DROITE ? MEP_DROITE : 0);
         e->effets |= F_ALIGNE;
     }
@@ -3096,7 +3469,7 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         }
         /* RF4 : un tableau dans une colonne d'une rangée est mis en page dans la colonne ; ailleurs, un flottant de
            la page finit d'abord seul (le tableau ne le contourne pas). */
-        if (mep_courante(p) != &p->mep) p->tab.page = mep_courante(p);   /* RF17 : la colonne la plus profonde */
+        p->tab.page = mep_courante(p);                   /* RF17 : la colonne la plus profonde ; S200 : ou la page, même après un tableau resté dans une colonne finie */
         mep_degager(mep_courante(p), p->marge, p->droite);   /* RF25 : ceux d'une colonne aussi */
         if (!tableau_a_rangees(p, p->nb_tableaux) &&     /* RF16 : déroulé d'emblée à la relecture */
             tableau_debut(&p->tab, p->marge, e->fond, a == ALIGNE_CENTRE ? MEP_CENTRE : a == ALIGNE_DROITE ? MEP_DROITE : 0)) {
@@ -3104,10 +3477,12 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
                 int m = (j->colspan >> 8) & 0xFF, s = (j->colspan >> 16) & 0xFF;
                 long v = (j->css_boite_pose >> JB_ECART) & 1 ? css_px(j->css_boite[JB_ECART], 0) : s ? s - 1 : 2;
                 e->marge_cases = (unsigned char)(m ? m - 1 : 1);
-                tableau_ecart(&p->tab, v >= 0 && v < 100 ? (int)v : 2);
+                tableau_ecart(&p->tab, (int)rangs(p, v >= 0 && v < 100 ? v : 2), (int)(v >= 0 && v < 100 ? v : 2));
             }
             p->grille = p->profondeur - 1;
-            if (e->effets & F_ZONE) tableau_cible(&p->tab, 0, 100, p->nb_tableaux);   /* RF4 : sa zone entière */
+            if (e->effets & F_ZONE || (AU_PIXEL(p) && (j->css_boite_pose >> JB_LARGEUR & 1) && j->css_boite[JB_LARGEUR] != CSS_AUTO &&
+                                       css_px(j->css_boite[JB_LARGEUR], p->droite - p->marge) >= p->droite - p->marge))   /* S200 : « width: 100% » du CSS, sans zone à lui */
+                tableau_cible(&p->tab, 0, 100, p->nb_tableaux);   /* RF4 : sa zone entière */
             else tableau_cible(&p->tab, j->largeur > 0 ? j->largeur : 0, j->largeur_pc, p->nb_tableaux);
         }
     }
@@ -3119,13 +3494,17 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
         if (CSS_T_ITALIQUE(t)) p->italique = CSS_T_ITALIQUE(t) == CSS_T_HERITE ? e->italique_avant
                                              : CSS_T_ITALIQUE(t) == CSS_T_OUI ? (p->italique > 0 ? p->italique : 1) : 0;
         if (CSS_T_SOULIGNE(t)) p->souligne = CSS_T_SOULIGNE(t) == CSS_T_OUI ? (p->souligne > 0 ? p->souligne : 1) : 0;
-        if (CSS_T_PRE(t)) p->pre = CSS_T_PRE(t) == CSS_T_OUI ? (p->pre > 0 ? p->pre : 1) : 0;
+        if (CSS_T_PRE(t)) p->pre = CSS_T_PRE(t) == CSS_T_OUI ? (p->pre > 0 ? p->pre : 1) : 0, IL_CHANGE(p);
         if (CSS_T_MARQUE(t)) p->sans_marque = CSS_T_MARQUE(t) == CSS_T_NON;
         if (CSS_T_CASSE(t)) p->casse = (unsigned char)(CSS_T_CASSE(t) - 1);   /* RF29 */
         if (CSS_T_CONTIENT(t) && cat == C_BLOC && !en_ligne && b != B_TABLE && b != B_TR && b != B_TD && b != B_TH) {
             e->effets |= F_CONTIENT;                   /* RF32 : les flottants posés jusqu'ici, dans droites[2] */
             if (CSS_T_NOWRAP(j->css_texte)) e->effets |= F_BANDE;   /* RF69 */
             e->droites[2] = (short)mep_nb_flottants(mep_courante(p));
+        }
+        if (CSS_T_NOWRAP(t) && AU_PIXEL(p) && !p->cache && en_grille(p) && b != B_TABLE && b != B_TR && b != B_TD && b != B_TH && !j->auto_fermante) {   /* S200 */
+            tableau_insecable(&p->tab, 1);
+            e->insecable = 1;
         }
         e->effets |= F_CSS;
     }
@@ -3144,8 +3523,8 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
             p->bouton_marge = r != CSS_AUTO && r >= 0 && r <= 30 ? (int)r : 6;
             if (AU_PIXEL(p)) {                           /* RF90 */
                 int il = interligne_px(p), hr = remb_px(p, j, JB_REMB_H) + remb_px(p, j, JB_REMB_B);
-                long h = (j->css_boite_pose >> JB_HAUTEUR) & 1 ? j->css_boite[JB_HAUTEUR] : 0;
-                if (!il) il = p->g->lisse->sortes[MEP_POLICE_DE(police_courante(p))].normale;
+                long h = (j->css_boite_pose >> JB_HAUTEUR) & 1 ? rangs(p, j->css_boite[JB_HAUTEUR]) : 0;
+                if (!il) il = ligne_normale(p);
                 p->bouton_marge = remb_px(p, j, JB_REMB_G);
                 p->bouton_droite = remb_px(p, j, JB_REMB_D);
                 p->bouton_haut = h > 0 && h < 200 ? (int)h + (BOITE_COMPRIS((j->css_boite_pose >> JB_BORD_COMPRIS) & 1 ?
@@ -3160,8 +3539,15 @@ static void ouvrir(struct Page *p, const struct Jeton *j)
     if (j->css_couleur >= 0 && (sur_image(p) || lisible_ici(j, fond_courant(p)))) {
         p->couleur = couleur_indice(p, j->css_couleur);
         e->effets |= F_COULEUR;
+        if (p->voulue >= 0) vouloir(p, e, -1);
+    } else if (j->css_couleur >= 0) {
+        vouloir(p, e, j->css_couleur);               /* S200 : un bloc à l'intérieur aura peut-être un fond où elle se lit */
     } else if (j->css_couleur == CSS_COULEUR_HERITEE && (e->effets & F_COULEUR)) {
         p->couleur = e->couleur_avant;               /* RF10 : color: inherit, celle du parent (un lien aussi) */
+    } else if (p->voulue >= 0 && e->fond && !p->lien && contraste(p->voulue, fond_courant(p), 6)) {   /* le voici */
+        p->couleur = couleur_indice(p, p->voulue);
+        e->effets |= F_COULEUR;
+        vouloir(p, e, -1);
     }
     if ((e->fond && p->bouton != p->profondeur && !e->mep_boite) || b == B_TABLE) fond_actualiser(p);   /* une case ou une rangée à fond déroulée ; un tableau (S26) */
     if (image_flottante) {                           /* RF32 : l'image dans sa colonne, puis la fin du bloc */
@@ -3202,6 +3588,7 @@ static void recevoir(void *ctx, const struct Jeton *j)
     struct Page *p = (struct Page *)ctx;
     if (p->journal) journal_ecrire(p->journal, j);       /* pour la relecture (S64) */
     if (p->mep.pleine) return;
+    if (p->coupe >= 0 && !p->cache && j->type != JETON_FERMANTE) couper(p);
     switch (j->type) {
     case JETON_TEXTE:
         if (p->choix.niveau >= 0 && p->choix.option) {   /* RF47 : le texte de la première option */
@@ -3244,7 +3631,8 @@ void page_ouvrir(struct Page *p, const struct Gabarit *g, Allouer allouer, Liber
     reserve_ouvrir(&p->reserve, allouer, liberer, ctx, budget);
     html_ouvrir(&p->lecteur, recevoir, p);
     html_css(&p->lecteur, &p->reserve, g->largeur);   /* les <style> (RC5) */
-    p->lecteur.css->pseudo = g->lisse != 0;              /* RF87 */
+    p->lecteur.css->pseudo = g->lisse ? 1 : g->au_pixel ? 2 : 0;   /* RF87, S200 */
+    p->voulue = -1;
     mep_ouvrir(&p->mep, g, &p->reserve);
     mep_hauteurs_images(&p->mep, hauteur_image, largeur_image, p);
     p->moteur = 0;
@@ -3279,6 +3667,7 @@ void page_ouvrir(struct Page *p, const struct Gabarit *g, Allouer allouer, Liber
     p->lecteur.signes = g->lisse != 0;                   /* RF86 */
     p->interligne = CSS_IL_NORMAL;                   /* RF11 */
     p->ligne_bloc = p->standard = 0;
+    IL_CHANGE(p);
     p->case_flottante = -1;                          /* RF13 */
     p->centre_blocs = 0;
     tableau_ouvrir(&p->tab, &p->mep, &p->reserve);
@@ -3298,6 +3687,7 @@ void page_ouvrir(struct Page *p, const struct Gabarit *g, Allouer allouer, Liber
     p->nb_couleurs = 0;
     p->couleur = p->couleur_lien = p->fond_page = p->bord_a_bord = 0;
     p->menus = p->boutons_menu = p->nb_navs = 0;         /* RF83 */
+    p->coupe = -1;                                       /* S200 */
     p->nav = -1;
     p->produits = 0;
     p->tete_px = 0;                                      /* RF82 */
@@ -3314,6 +3704,7 @@ void page_ouvrir(struct Page *p, const struct Gabarit *g, Allouer allouer, Liber
     p->formulaire = -1;
     p->taille = 0;
     p->alignement = p->alignement_html = ALIGNE_ABSENT;
+    p->aligne_css = 0;
     p->valign_rangee = VALIGNE_ABSENT;
     p->nb_tableaux = 0;
     p->largeur_page = 0;
@@ -3420,7 +3811,7 @@ void page_feuille_finie(struct Page *p)
 
 void page_css(struct Page *p, struct Css *c, int relu)
 {
-    c->pseudo = p->g->lisse != 0;                        /* RF87 */
+    c->pseudo = p->g->lisse ? 1 : p->g->au_pixel ? 2 : 0;   /* RF87, S200 */
     html_css_externe(&p->lecteur, c, relu);
 }
 

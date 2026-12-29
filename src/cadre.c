@@ -124,7 +124,7 @@ static void ecrire(LONG police, const char *t, int n, int x, int cy, int limite,
 
 /* --- le contrat d'UiHorizonAPI --- */
 
-static LONG surface(UiHorizonWindow *w, UiHorizonSurface *s)
+static __stdargs LONG surface(UiHorizonWindow *w, UiHorizonSurface *s)
 {
     (void)w;
     s->pixels = rvb_pixels();
@@ -141,19 +141,19 @@ static LONG surface(UiHorizonWindow *w, UiHorizonSurface *s)
     return 0;
 }
 
-static void presenter(UiHorizonWindow *w, Rect r)
+static __stdargs void presenter(UiHorizonWindow *w, Rect r)
 {
     (void)w;
     if (couper(&r)) rvb_presenter(fenetre->RPort, r.x, r.y, r.x, r.y, r.w, r.h);
 }
 
-static void titre(UiHorizonWindow *w, const char *t) { (void)w; (void)t; }
-static void fond(UiHorizonWindow *w, Rect r, ULONG c) { (void)w; remplir(r, c); }
-static void carte(UiHorizonWindow *w, Rect r, ULONG c) { (void)w; arrondi(r, c); }
-static void fermer(UiHorizonWindow *w) { (void)w; }
+static __stdargs void titre(UiHorizonWindow *w, const char *t) { (void)w; (void)t; }
+static __stdargs void fond(UiHorizonWindow *w, Rect r, ULONG c) { (void)w; remplir(r, c); }
+static __stdargs void carte(UiHorizonWindow *w, Rect r, ULONG c) { (void)w; arrondi(r, c); }
+static __stdargs void fermer(UiHorizonWindow *w) { (void)w; }
 
 /* Ses deux couleurs dépendent de ce qui est dessous : clair dans la rangée du haut, sombre dans la bande d'état. */
-static void icone(UiHorizonWindow *w, LONG id, LONG x, LONG y)
+static __stdargs void icone(UiHorizonWindow *w, LONG id, LONG x, LONG y)
 {
     const UBYTE *p = icones[id], *d = rvb_pixels() + (y + ICONE_COTE / 2) * rvb_pas() + 3 * x;
     int sombre = d[0] < 128, i, j;
@@ -163,9 +163,9 @@ static void icone(UiHorizonWindow *w, LONG id, LONG x, LONG y)
             if (*p & 127) meler((int)x + i, (int)y + j, *p & 128 ? (sombre ? CLAIR : VIF) : sombre ? 0xFFFFFFUL : ENCRE, *p & 127, 127);
 }
 
-static LONG mesurer(LONG police, const char *t) { return chasse(police, t, longueur(t)); }
+static __stdargs LONG mesurer(LONG police, const char *t) { return chasse(police, t, longueur(t)); }
 
-static void etiquette(UiHorizonWindow *w, LONG police, const char *t, LONG x, LONG cy, LONG limite, ULONG c)
+static __stdargs void etiquette(UiHorizonWindow *w, LONG police, const char *t, LONG x, LONG cy, LONG limite, ULONG c)
 {
     int n = longueur(t), l = chasse(police, t, n);
     (void)w;
@@ -180,7 +180,7 @@ static void etiquette(UiHorizonWindow *w, LONG police, const char *t, LONG x, LO
 #define RETRAIT 12                                       /* du bord du champ à son texte */
 
 /* Le champ, son texte et, s'il a le clavier, son curseur ou ce qui y est choisi. e->offset : la première lettre montrée, avancée pour voir le curseur. */
-static void champ(UiHorizonWindow *w, Rect r, UiEdit *e, char *t, LONG n, LONG actif)
+static __stdargs void champ(UiHorizonWindow *w, Rect r, UiEdit *e, char *t, LONG n, LONG actif)
 {
     int x = r.x + RETRAIT, place = r.w - 2 * RETRAIT, cy = r.y + r.h / 2, debut = 0, b = actif ? 2 : 1, w0;
     (void)w;
@@ -207,7 +207,7 @@ static void champ(UiHorizonWindow *w, Rect r, UiEdit *e, char *t, LONG n, LONG a
 }
 
 /* x : depuis le début du texte. La lettre dont le bord est le plus près. */
-static void pointer(UiEdit *e, const char *t, LONG n, LONG x)
+static __stdargs void pointer(UiEdit *e, const char *t, LONG n, LONG x)
 {
     int k = e->offset > n ? 0 : e->offset, avant = 0, w = 0;
     const char *d = t + k;
@@ -220,7 +220,7 @@ static void pointer(UiEdit *e, const char *t, LONG n, LONG x)
     ui_place(e, k, (int)n, 0);
 }
 
-static void jauge(UiHorizonWindow *w, Rect r, ULONG fait, ULONG total, ULONG c)
+static __stdargs void jauge(UiHorizonWindow *w, Rect r, ULONG fait, ULONG total, ULONG c)
 {
     (void)w;
     remplir(r, 0x3A5873UL);
@@ -244,7 +244,7 @@ static void pointe(int cx, int cy, int sens, ULONG c)
 }
 
 /* Une barre, dans le modèle UiScroll : son rail, son bouton arrondi, ses deux flèches au bout. force : tout peindre, sans montrer ; sinon, ce qui change. */
-static void barre(UiHorizonWindow *w, UiScroll *s, LONG force)
+static __stdargs void barre(UiHorizonWindow *w, UiScroll *s, LONG force)
 {
     Rect r = s->box;
     int h = s->horizontal, n = ui_scroll_track(s), unite = ui_scroll_unit(s), max = ui_scroll_max(s), i;
@@ -300,6 +300,7 @@ const UiHorizonAPI *cadre_ouvrir(struct Window *f, UiHorizonWindow **poignee)
                 }
             coins[j][i] = (UBYTE)dedans;
         }
+    /* Le contrat de Rivage : ses fonctions prennent leurs paramètres sur la pile, les nôtres aussi (outils/contrat_pile.py). */
     api.magic = UI_HORIZON_MAGIC;
     api.abi = UI_HORIZON_ABI;
     api.bytes = sizeof(api);

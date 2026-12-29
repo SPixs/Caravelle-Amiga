@@ -18,6 +18,7 @@
 #include <string.h>
 #include "jpeg.h"
 #include "reserve.h"
+#include "couleur.h"
 
 #define COMPOSANTES 3
 #define LIMITES 1024                 /* limites_faire */
@@ -30,6 +31,9 @@ struct Huffman {
     unsigned char valeurs[256];
     int nb;                      /* symboles ; 0 : table absente */
 };
+/* Un code et les bits du coefficient qui le suit, quand tout tient en 9 bits, presque toujours : (coefficient << 8) | (zéros avant lui << 4) | bits pris. Un coefficient nul :
+   la fin du bloc. 0 : par struct Huffman. */
+struct Courts { short direct[512]; };
 
 /* S194 : les coefficients d'une composante, sauf la continue : une suite, bloc après bloc, dans l'ordre où tous les balayages les visitent. Pour chaque bloc, leur nombre, puis pour
    chacun sa place dans le fichier (1 à 63) et sa valeur, sur un octet, ou -128 puis deux octets. Un balayage lit cette suite et en écrit une autre, complétée. Les zéros, presque tous, n'y
@@ -54,6 +58,8 @@ struct Composante {
     struct Suite suite;
     signed char rang[64];        /* celui du k-ième coefficient (ordre du fichier) sert-il à cette échelle ? -1 sinon */
     int blocs_l, blocs_h, vrais_l, vrais_h;
+    unsigned ordre[64];          /* pour un écran à palette : ecran_facteurs */
+    int glisse;
 };
 
 struct Decodeur {
@@ -61,7 +67,7 @@ struct Decodeur {
     unsigned long acc;           /* bits à lire, alignés à gauche sur 32 bits */
     int nbits, marqueur;
     int largeur, hauteur, nc, hmax, vmax, reprise, vu_sof;
-    int echelle, cote, mcus_x, mcus_y, ns;
+    int ex, ey, ecran, mcus_x, mcus_y, ns;   /* l'échelle de chaque dimension ; pour un écran à palette ? */
     int progressif, ss, se, ah, al;  /* SOF2 ; le balayage en cours (bande ss..se, bits ah puis al) */
     long eobrun;                 /* blocs sans coefficient restant à sauter (progressif) */
     struct Composante c[COMPOSANTES];
@@ -69,12 +75,15 @@ struct Decodeur {
     unsigned short qt[4][64];    /* ordre naturel */
     int qt_lue[4];
     struct Huffman dc[4], ac[4];
+    struct Courts courts[4];     /* de ac */
     int r_cr[256], g_cb[256], g_cr[256], b_cb[256];
     unsigned char limite[LIMITES];
     unsigned char *rvb, *ligne[COMPOSANTES];
     unsigned long taille;        /* du fichier */
     struct MorceauSuite *libres;
     struct Reserve *reserve;     /* d'où viennent les morceaux ; NULL : de place à bout */
+    JpegLigne demande;           /* pour un écran à palette : faut-il s'arrêter ? NULL : jamais */
+    void *demande_ctx;
     unsigned char *place, *bout;
 };
 
@@ -89,8 +98,24 @@ static unsigned lire16(const unsigned char *p) { return ((unsigned)p[0] << 8) | 
 
 /* ---- lecture des bits ---- */
 
+/* Les octets d'un mot de 32 bits, le premier en haut ; à n'importe quelle adresse. */
+#ifdef __mc68020__
+#define QUATRE_OCTETS(p) (*(const unsigned __attribute__((may_alias)) *)(p))
+#else
+#define QUATRE_OCTETS(p) ((unsigned)(p)[0] << 24 | (unsigned)(p)[1] << 16 | (unsigned)(p)[2] << 8 | (p)[3])
+#endif
+#define UN_FF(v) ((v) & (((v) & 0x7F7F7F7FU) + 0x01010101U) & 0x80808080U)   /* l'un des quatre vaut-il 0xFF ? */
+
 static void remplir(struct Decodeur *d)
 {
+    if (d->fin - d->p >= 4 && !d->marqueur && d->nbits >= 0) {   /* le cas courant */
+        const unsigned v = QUATRE_OCTETS(d->p);
+        if (!UN_FF(v)) {
+            const int k = (32 - d->nbits) >> 3;
+            if (k > 0) d->acc |= (v & ~0U << (32 - 8 * k)) >> d->nbits, d->p += k, d->nbits += 8 * k;
+            return;
+        }
+    }
     while (d->nbits <= 24) {
         unsigned c = 0;
         if (!d->marqueur && d->p < d->fin) {
@@ -219,6 +244,22 @@ static int table_huffman(struct Huffman *h, const unsigned char *compte, const u
     return JPEG_OK;
 }
 
+static void courts_faire(struct Courts *c, const struct Huffman *h)
+{
+    unsigned i;
+    for (i = 0; i < 512; i++) {
+        const unsigned e = h->direct[i], l = e >> 8, s = e & 15, zeros = e >> 4 & 15;
+        int v = 0;
+        c->direct[i] = 0;
+        if (!e || l + s > 9 || (!s && zeros)) continue;
+        if (s) {
+            v = (int)(i >> (9 - l - s) & ((1U << s) - 1));
+            if (v < 1 << (s - 1)) v -= (1 << s) - 1;
+        }
+        c->direct[i] = (short)(v * 256 + (int)(zeros << 4 | (l + s)));
+    }
+}
+
 #define JPEG_FIN 1               /* (interne) la fin de l'image, après le dernier balayage d'un progressif */
 
 /* Lit les segments jusqu'au début des données du balayage suivant : depuis le début du fichier (debut), ou depuis la
@@ -279,6 +320,7 @@ static int entetes(struct Decodeur *d, int debut)
                 if (fs - s < 17 + nb) return JPEG_ABIME;
                 int r = table_huffman(classe ? &d->ac[numero] : &d->dc[numero], s + 1, s + 17);
                 if (r) return r;
+                if (classe) courts_faire(&d->courts[numero], &d->ac[numero]);
                 s += 17 + nb;
             }
         } else if (m == 0xDB) {                              /* tables de quantification */
@@ -286,7 +328,10 @@ static int entetes(struct Decodeur *d, int debut)
                 int k, precision = s[0] >> 4, numero = s[0] & 15;
                 if (numero > 3 || precision > 1 || fs - s < 1 + 64 * (precision + 1)) return JPEG_ABIME;
                 for (k = 0; k < 64; k++)
-                    d->qt[numero][zigzag[k]] = (unsigned short)(precision ? lire16(s + 1 + 2 * k) : s[1 + k]);
+                    {
+                    const unsigned v = precision ? lire16(s + 1 + 2 * k) : s[1 + k];
+                    d->qt[numero][zigzag[k]] = (unsigned short)(v > 32767 ? 32767 : v);   /* un facteur sur 16 bits ; borne_coef coupe bien avant */
+                }
                 d->qt_lue[numero] = 1;
                 s += 1 + 64 * (precision + 1);
             }
@@ -341,15 +386,17 @@ static int log2_petit(int x)
 static int geometrie(struct Decodeur *d, int echelle)
 {
     int i;
-    d->echelle = echelle;
-    d->cote = 8 / echelle;
+    d->ecran = echelle & 256;
+    d->ex = JPEG_ECHELLE_X(echelle);
+    d->ey = JPEG_ECHELLE_Y(echelle);
+    if (log2_petit(d->ex) < 0 || log2_petit(d->ey) < 0) return JPEG_NON_PRIS;
     if (d->nc == 1) d->c[0].h = d->c[0].v = d->hmax = d->vmax = 1;   /* un seul plan : un bloc par MCU */
     d->mcus_x = (d->largeur + 8 * d->hmax - 1) / (8 * d->hmax);
     d->mcus_y = (d->hauteur + 8 * d->vmax - 1) / (8 * d->vmax);
     for (i = 0; i < d->nc; i++) {
         struct Composante *c = &d->c[i];
         if (d->hmax % c->h || d->vmax % c->v) return JPEG_NON_PRIS;
-        int ex = d->cote * (d->hmax / c->h), ey = d->cote * (d->vmax / c->v);   /* échantillons voulus par bloc */
+        int ex = 8 / d->ex * (d->hmax / c->h), ey = 8 / d->ey * (d->vmax / c->v);   /* échantillons voulus par bloc */
         c->cx = ex > 8 ? 8 : ex;
         c->cy = ey > 8 ? 8 : ey;
         c->dx = log2_petit(ex / c->cx);
@@ -378,7 +425,7 @@ static unsigned long arrondi(unsigned long n) { return (n + 7) & ~7UL; }
 /* coefs : ce que les coefficients d'un progressif peuvent demander, au plus ou presque : 128 octets par bloc, ou 16 par octet du fichier, où chacun coûte au moins 2 bits. */
 static unsigned long besoin(const struct Decodeur *d, unsigned long *coefs)
 {
-    unsigned long n = arrondi(sizeof(struct Decodeur)), ow = (unsigned long)(d->largeur + d->echelle - 1) / d->echelle, blocs = 0, autres;
+    unsigned long n = arrondi(sizeof(struct Decodeur)), ow = (unsigned long)(d->largeur + d->ex - 1) / d->ex, blocs = 0, autres;
     int i;
     *coefs = 0;
     for (i = 0; i < d->nc; i++) {
@@ -391,7 +438,7 @@ static unsigned long besoin(const struct Decodeur *d, unsigned long *coefs)
     }
     autres = blocs + (blocs * 127 / 16 < d->taille ? blocs * 127 : d->taille * 16);
     if (d->progressif && blocs) *coefs += (autres / (SUITE_PLACE - SUITE_BLOC) + 2 * d->nc + 2) * arrondi(sizeof(struct MorceauSuite));
-    return n + arrondi(ow * 3);
+    return n + arrondi(ow * 4);                          /* une ligne, en RVB, ou en voies pour un écran à palette */
 }
 
 static void ouvrir(struct Decodeur *d, const unsigned char *octets, unsigned long n)
@@ -412,7 +459,6 @@ int jpeg_info(const unsigned char *octets, unsigned long n, int echelle, struct 
 {
     static struct Decodeur d;    /* jpeg_info n'est appelée que d'un processus à la fois (le chargeur) */
     int r;
-    if (echelle != 1 && echelle != 2 && echelle != 4 && echelle != 8) return JPEG_NON_PRIS;
     ouvrir(&d, octets, n);
     if ((r = entetes(&d, 1)) != JPEG_OK || (r = geometrie(&d, echelle)) != JPEG_OK) return r;
     info->largeur = d.largeur;
@@ -606,38 +652,60 @@ static void transformer(const struct Composante *c, const int *coef, unsigned ch
     else idct_rect(coef, out, c->largeur, c->cx, c->cy);
 }
 
-/* Un bloc qui n'a que sa composante continue, le cas de la moitié d'entre eux : d'une seule couleur, celle que donnerait la transformée. */
-static int uni(const struct Composante *c, int dc, unsigned char *out)
+/* Un bloc qui n'a que sa composante continue, le cas de la moitié d'entre eux : d'une seule couleur, celle que donnerait la transformée. coef n'a alors que
+   son premier nombre : les autres n'ont pas été écrits. */
+static void uni(const struct Composante *c, long dc, unsigned char *out)
 {
-    long v;
     unsigned q;
-    int y;
-    if (c->cx == 8 && c->cy == 8) {
-        q = borne((((long)dc + 4) >> 3) + 128) * 0x01010101U;
-        for (y = 0; y < 8; y++, out += c->largeur) memcpy(out, &q, 4), memcpy(out + 4, &q, 4);
-        return 1;
+    int x, y;
+    if ((c->cx == 8 && c->cy == 8) || c->cx * c->cy == 1) q = borne(((dc + 4) >> 3) + 128);
+    else q = borne(((fois((fois(dc, 2896L) + (1L << 12)) >> 13, 2896L) + (1L << 12)) >> 13) + 128);
+    if (c->cx < 4) {
+        for (y = 0; y < c->cy; y++, out += c->largeur) for (x = 0; x < c->cx; x++) out[x] = (unsigned char)q;
+        return;
     }
-    if (c->cx != 4 || c->cy != 4) return 0;
-    v = (fois((long)dc, 2896L) + (1L << 12)) >> 13;
-    q = borne(((fois(v, 2896L) + (1L << 12)) >> 13) + 128) * 0x01010101U;
-    for (y = 0; y < 4; y++, out += c->largeur) memcpy(out, &q, 4);
-    return 1;
+    q *= 0x01010101U;
+    for (y = 0; y < c->cy; y++, out += c->largeur) {
+        memcpy(out, &q, 4);
+        if (c->cx == 8) memcpy(out + 4, &q, 4);
+    }
+}
+
+/* La composante continue du bloc suivant, dans c->pred. */
+static int dc_suivant(struct Decodeur *d, struct Composante *c)
+{
+    const int s = symbole(d, &d->dc[c->td]);
+    if (s < 0 || s > 11) return JPEG_ABIME;
+    c->pred += recevoir(d, s);
+    if (c->pred > 4095 || c->pred < -4096) c->pred = c->pred > 0 ? 4095 : -4096;   /* données abîmées */
+    return JPEG_OK;
 }
 
 static int bloc(struct Decodeur *d, struct Composante *c, unsigned char *out)
 {
-    int coef[64], k, seul = 1;
+    int coef[64], k, s, r = dc_suivant(d, c), seul = 1;
     const unsigned short *q = d->qt[c->tq];
-    int s = symbole(d, &d->dc[c->td]);
-    if (s < 0 || s > 11) return JPEG_ABIME;
-    c->pred += recevoir(d, s);
-    if (c->pred > 4095 || c->pred < -4096) c->pred = c->pred > 0 ? 4095 : -4096;   /* données abîmées */
+    if (r != JPEG_OK) return r;
     coef[0] = borne_coef((long)c->pred * q[0]);
     {
         const struct Huffman *h = &d->ac[c->ta];
+        const short *const court = d->courts[c->ta].direct;
         BITS_OUVRIR(d);
         for (k = 1; k < 64;) {
             int rs, v, z;
+            BITS_AU_MOINS(d, 16);
+            v = court[acc >> 23];
+            if (v) {
+                BITS_PASSER(v & 15);
+                k += v >> 4 & 15;
+                v >>= 8;
+                if (!v) break;                           /* la fin du bloc */
+                if (k > 63) return JPEG_ABIME;
+                z = zigzag[k++];
+                if (seul) seul = 0, memset(coef + 1, 0, 63 * sizeof(*coef));
+                coef[z] = borne_coef((long)(short)v * (short)q[z]);
+                continue;
+            }
             SYMBOLE(d, h, rs);
             if (rs < 0) return JPEG_ABIME;
             s = rs & 15, rs >>= 4;
@@ -647,7 +715,7 @@ static int bloc(struct Decodeur *d, struct Composante *c, unsigned char *out)
                 z = zigzag[k++];
                 if (seul) seul = 0, memset(coef + 1, 0, 63 * sizeof(*coef));
                 RECEVOIR(d, s, v);
-                coef[z] = borne_coef((long)v * q[z]);
+                coef[z] = borne_coef((long)(short)v * (short)q[z]);
             } else {
                 if (rs != 15) break;
                 k += 16;
@@ -655,12 +723,14 @@ static int bloc(struct Decodeur *d, struct Composante *c, unsigned char *out)
         }
         BITS_FERMER(d);
     }
-    if (seul && uni(c, coef[0], out)) return JPEG_OK;
-    transformer(c, coef, out, d->limite);
+    if (seul) uni(c, coef[0], out);
+    else transformer(c, coef, out, d->limite);
     return JPEG_OK;
 }
 
 /* ---- progressif ---- */
+
+#include "jpeg_ecran.inc"
 
 static short coef_court(long v)
 {
@@ -873,6 +943,7 @@ static void suite_joindre(struct Suite *s, struct Suite *reste)   /* à la suite
 }
 
 /* Un balayage d'une bande de fréquences. Des données abîmées l'arrêtent : les blocs suivants gardent ce qu'ils avaient. */
+#define ARRETER(d) ((d)->demande && (d)->demande((d)->demande_ctx, -1, 0, 0))
 static int balayage_ac(struct Decodeur *d, struct Composante *c)
 {
     const struct Huffman *h = &d->ac[c->ta];
@@ -882,7 +953,9 @@ static int balayage_ac(struct Decodeur *d, struct Composante *c)
     if (c->cx * c->cy == 1) return JPEG_OK;              /* rien n'en servira : entetes ira au marqueur suivant */
     if (vieille.premier) vieille.p = vieille.premier->o;
     for (n = 0; n < tous && (r == JPEG_OK || vieille.premier); n++) {
-        const unsigned char *ancien = suite_lire(d, &vieille);
+        const unsigned char *ancien;
+        if (!(n & 255) && ARRETER(d)) return JPEG_ARRETE;
+        ancien = suite_lire(d, &vieille);
         unsigned char *o = suite_place(d, &neuve);
         struct Fusion f = {ancien + 1, o + 1, *ancien, 0};
         if (!o) {                                        /* plus de mémoire : les blocs qui restent gardent la finesse qu'ils ont */
@@ -928,6 +1001,7 @@ static int balayage(struct Decodeur *d)
         if (d->ss) return balayage_ac(d, c);
         for (by = 0; by < c->vrais_h; by++)
             for (bx = 0; bx < c->vrais_l; bx++) {
+                if (!bx && ARRETER(d)) return JPEG_ARRETE;
                 if (d->reprise && compte && compte % d->reprise == 0 && (r = reprendre(d)) != JPEG_OK) return r;
                 compte++;
                 if ((r = dc_progressif(d, c, c->continue_[by] + bx)) != JPEG_OK) return r;
@@ -937,6 +1011,7 @@ static int balayage(struct Decodeur *d)
     int mx, my;
     for (my = 0; my < d->mcus_y; my++)
         for (mx = 0; mx < d->mcus_x; mx++) {
+            if (!mx && ARRETER(d)) return JPEG_ARRETE;
             if (d->reprise && compte && compte % d->reprise == 0 && (r = reprendre(d)) != JPEG_OK) return r;
             compte++;
             for (i = 0; i < d->ns; i++) {
@@ -980,6 +1055,22 @@ static void initialiser_couleurs(struct Decodeur *d)
     }
 }
 
+/* La ligne d'une composante sous la ligne y de la rangée de MCU k (dy : 0 ou 1), et dans *loin, l'autre voisine de y quand il y en a deux pour une. */
+static const unsigned char *ligne_proche(const struct Composante *c, const unsigned char *cur, const unsigned char *prec, const unsigned char *suiv, int k, int y, const unsigned char **loin)
+{
+    const unsigned char *pres;
+    int lignes = c->v * c->cy, r = y >> 1;
+    if (!c->dy) return *loin = cur + (long)y * c->largeur;
+    if (c->utile_h - k * lignes < lignes) {              /* dernière rangée : le bas de l'image se répète */
+        lignes = c->utile_h - k * lignes;
+        suiv = 0;
+    }
+    pres = cur + (long)r * c->largeur;
+    if (!(y & 1)) *loin = r > 0 ? pres - c->largeur : prec ? prec : pres;
+    else *loin = r + 1 < lignes ? pres + c->largeur : suiv ? suiv : pres;
+    return pres;
+}
+
 /* Une ligne pleine largeur de la composante c, pour la ligne y de la rangée de MCU cur ; prec : la ligne juste au-
    dessus de la rangée (ou NULL), suiv : la rangée d'après (ou NULL). Interpolation de l'IJG (« fancy ») pour la
    couleur sous-échantillonnée de moitié ; sinon, chaque échantillon est répété. */
@@ -988,22 +1079,10 @@ static const unsigned char *ligne_pleine(const struct Decodeur *d, const struct 
                                          const unsigned char *suiv, int k, int y, int ow)
 {
     unsigned char *o = d->ligne[i];
-    int x, w = c->utile, lignes = c->v * c->cy;
-    if (c->utile_h - k * lignes < lignes) {              /* dernière rangée : le bas de l'image se répète */
-        lignes = c->utile_h - k * lignes;
-        suiv = 0;
-    }
+    int x, w = c->utile;
     if (!c->dx && !c->dy) return cur + (long)y * c->largeur;
     if (c->dx == 1 && c->dy <= 1 && w >= 2) {
-        const unsigned char *pres, *loin;
-        if (c->dy == 0) {
-            pres = loin = cur + (long)y * c->largeur;
-        } else {
-            int r = y >> 1;
-            pres = cur + (long)r * c->largeur;
-            if (!(y & 1)) loin = r > 0 ? pres - c->largeur : prec ? prec : pres;
-            else loin = r + 1 < lignes ? pres + c->largeur : suiv ? suiv : pres;
-        }
+        const unsigned char *loin, *const pres = ligne_proche(c, cur, prec, suiv, k, y, &loin);
         if (c->dy == 0) {                                /* h2v1 */
             int v = pres[0];
             o[0] = (unsigned char)v;
@@ -1039,10 +1118,12 @@ static const unsigned char *ligne_pleine(const struct Decodeur *d, const struct 
     return o;
 }
 
+#include "jpeg_voies.inc"
+
 /* Rend les lignes de la rangée de MCU k ; suiv : 1 si la rangée k + 1 est décodée. */
 static int rendre(struct Decodeur *d, int k, int suiv, int ow, int oh, JpegLigne ligne, void *ctx)
 {
-    int rangees = d->vmax * d->cote, y, x, i;
+    int rangees = d->vmax * (8 / d->ey), y, x, i;
     const unsigned char *cur[COMPOSANTES], *prec[COMPOSANTES], *apres[COMPOSANTES];
     for (i = 0; i < d->nc; i++) {
         cur[i] = d->c[i].tampon[k & 1];
@@ -1052,6 +1133,11 @@ static int rendre(struct Decodeur *d, int k, int suiv, int ow, int oh, JpegLigne
     for (y = 0; y < rangees; y++) {
         int sortie = k * rangees + y;
         if (sortie >= oh) break;
+        if (d->ecran) {
+            ligne_ecran(d, (unsigned *)(void *)d->rvb, cur, prec, apres, k, y, ow);
+            if (ligne(ctx, sortie, d->rvb, ow)) return JPEG_ARRETE;
+            continue;
+        }
         unsigned char *o = d->rvb;
         if (d->nc == 1) {
             const unsigned char *g = ligne_pleine(d, &d->c[0], 0, cur[0], prec[0], apres[0], k, y, ow);
@@ -1086,7 +1172,6 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
 {
     unsigned long coefs;
     int r, i, mx, my;
-    if (echelle != 1 && echelle != 2 && echelle != 4 && echelle != 8) return JPEG_NON_PRIS;
     if (!travail || taille < sizeof(struct Decodeur)) return JPEG_TRAVAIL;
     struct Decodeur *d = (struct Decodeur *)travail;
     ouvrir(d, octets, n);
@@ -1094,8 +1179,10 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
     if (besoin(d, &coefs) + (reserve ? 0 : coefs) > taille) return JPEG_TRAVAIL;
     d->libres = 0;
     d->reserve = reserve;
+    d->demande = d->ecran ? ligne : 0;
+    d->demande_ctx = ctx;
     d->bout = (unsigned char *)travail + taille;
-    int ow = (d->largeur + echelle - 1) / echelle, oh = (d->hauteur + echelle - 1) / echelle;
+    int ow = (d->largeur + d->ex - 1) / d->ex, oh = (d->hauteur + d->ey - 1) / d->ey;
     unsigned char *place = (unsigned char *)travail + arrondi(sizeof(struct Decodeur));
     for (i = 0; i < d->nc; i++) {
         struct Composante *c = &d->c[i];
@@ -1108,7 +1195,7 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
         c->pred = 0;
     }
     d->rvb = place;
-    place += arrondi((unsigned long)ow * 3);
+    place += arrondi((unsigned long)ow * 4);
     int etat = JPEG_OK;                                  /* progressif : JPEG_ABIME si ses données s'arrêtent */
     if (d->progressif) {
         for (i = 0; i < d->nc; i++) {
@@ -1130,9 +1217,14 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
         }
         d->place = place;
         etat = balayages(d);
+        if (etat == JPEG_ARRETE) return JPEG_ARRETE;
         for (i = 0; i < d->nc; i++) if (d->c[i].suite.premier) d->c[i].suite.p = d->c[i].suite.premier->o;
     }
     initialiser_couleurs(d);
+    if (d->ecran) {
+        ecran_couleurs(d);
+        for (i = 0; i < d->nc; i++) ecran_facteurs(&d->c[i], d->qt[d->c[i].tq]);
+    }
     int compte = 0;
     for (my = 0; my <= d->mcus_y; my++) {
         int b = my & 1;
@@ -1148,12 +1240,30 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
                 struct Composante *c = &d->c[i];
                 const unsigned short *q = d->qt[c->tq];
                 int bx, y, coef[64];
+                short petits[65];
                 memset(coef, 0, sizeof(coef));
+                memset(petits, 0, sizeof(petits));
                 for (y = my * c->v; y < (my + 1) * c->v; y++)
                     for (bx = 0; bx < c->blocs_l; bx++) {
                         const unsigned char *s = bx < c->vrais_l && y < c->vrais_h ? suite_lire(d, &c->suite) : vide, *v = s + 1;
                         unsigned char *o = c->tampon[b] + (long)(y - my * c->v) * c->cy * c->largeur + bx * c->cx, mis[64];
                         int n = 0, k;
+                        if (d->ecran) {
+                            unsigned vus = 0;
+                            for (k = *s; k > 0; k--, v += v[1] == 0x80 ? 4 : 2) {
+                                const unsigned e = c->ordre[v[0]];
+                                if ((e & 127) == 64) continue;
+                                petits[e & 127] = ECRAN_COEF(e, valeur_lue(v), c->glisse);
+                                vus |= e;
+                                mis[n++] = (unsigned char)(e & 127);
+                            }
+                            if (s != vide) c->suite.p = (unsigned char *)v;
+                            petits[0] = ECRAN_COEF(c->ordre[0], c->continue_[y][bx], c->glisse);
+                            if (n) ecran_transformer(c, petits, vus >> 8 & 255, o, d->limite);
+                            else ecran_uni(c, petits[0], o, d->limite);
+                            while (n) petits[mis[--n]] = 0;
+                            continue;
+                        }
                         for (k = *s; k > 0; k--, v += v[1] == 0x80 ? 4 : 2)
                             if (c->rang[v[0]] >= 0) {
                                 const int z = zigzag[v[0]];
@@ -1162,7 +1272,10 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
                             }
                         if (s != vide) c->suite.p = (unsigned char *)v;
                         coef[0] = borne_coef((long)c->continue_[y][bx] * q[0]);
-                        if (!n && uni(c, coef[0], o)) continue;
+                        if (!n) {
+                            uni(c, coef[0], o);
+                            continue;
+                        }
                         transformer(c, coef, o, d->limite);
                         while (n) coef[mis[--n]] = 0;
                     }
@@ -1177,7 +1290,7 @@ int jpeg_decoder_reserve(const unsigned char *octets, unsigned long n, int echel
                     for (by = 0; by < c->v; by++)
                         for (bx = 0; bx < c->h; bx++) {
                             unsigned char *o = c->tampon[b] + (long)by * c->cy * c->largeur + (mx * c->h + bx) * c->cx;
-                            if ((r = bloc(d, c, o)) != JPEG_OK) return r;
+                            if ((r = (d->ecran ? ecran_lire : bloc)(d, c, o)) != JPEG_OK) return r;
                         }
                 }
             }

@@ -335,15 +335,12 @@ static void peindre_champ(const struct Peintre *pt, const struct PoliceDessin *f
     unsigned i;
     w = mep_largeur_morceau(pt->g, m);
     if (c->largeur > 0) w = c->largeur;                  /* RF59 : sa boîte CSS, au milieu de la ligne */
-    int x0 = x_page(pt) + m->x, x1 = x0 + (int)w - 1, y0 = y + 1, y1 = y + pt->hligne - 2, r = 3;
+    int x0 = x_page(pt) + m->x, x1 = x0 + (int)w - 1, y0, y1, r = 3, hb = c->haut < h ? c->haut : h;
     if (w < 6) return;
-    if (c->haut) {
-        int hb = c->haut < h ? c->haut : h;
-        y0 = y + (h - hb) / 2;
-        y1 = y0 + hb - 1;
-        y += (h - pt->hligne) / 2;
-        r = 8;                                           /* un remplissage à gauche */
-    }
+    y0 = y + (h - hb) / 2;
+    y += (h - pt->hligne) / 2;                           /* au milieu de sa ligne */
+    if (c->haut) y1 = y0 + hb - 1, r = 8;                /* un remplissage à gauche */
+    else y0 = y + 1, y1 = y + pt->hligne - 2;
     /* RF46 : les couleurs de son CSS (avec celles de la page), son bord de la couleur de son texte */
     struct Rvb fond = pt->couleurs_page && c->fond ? couleur_page(pt, c->fond, pt->champ_fond) : pt->champ_fond;
     struct Rvb encre = pt->couleurs_page && c->fond && c->encre ? couleur_page(pt, c->encre, pt->encre) : pt->encre;
@@ -488,7 +485,7 @@ static void contenu_ligne(const struct Peintre *pt, const struct Page *p, const 
         b = t && pt->grandes[t - 1] ? pt->grandes[t - 1]->base : pt->base;   /* RF7 : la petite, plus haut */
         /* RF12 : avec le line-height de Chrome, le texte normal sur la ligne de base de sa police (celle de la vue
            est aussi celle du préformaté) */
-        if (pt->g->interligne_css && !t && !(m->style & STYLE_PRE) && pt->texte) b = pt->texte->base;
+        if (pt->g->interligne_css && !(t && pt->grandes[t - 1]) && !(m->style & STYLE_PRE) && pt->texte) b = pt->texte->base;
         if (b > base) base = b;
         b = (t || (pt->g->interligne_css && !(m->style & STYLE_PRE))) && pt->g->ligne_taille[t] > 0
                 ? pt->g->ligne_taille[t] : pt->g->hauteur_ligne;
@@ -566,27 +563,34 @@ static void contenu_ligne(const struct Peintre *pt, const struct Page *p, const 
 /* RF89 : un rectangle aux coins arrondis de rayon r (bits 0 à 4 ; bit 5 : les coins du haut carrés, bit 6 : ceux du bas) : la part de chaque pixel du coin, comptée sur 16 points. */
 static void rectangle_rond(const struct Peintre *pt, int x0, int y0, int x1, int y1, int r, struct Rvb c)
 {
-    int i, j, a, b, coins = r >> 5 & 3, max = (x1 - x0 + 1 < y1 - y0 + 1 ? x1 - x0 + 1 : y1 - y0 + 1) / 2;
+    const int hp = pt->g->hauteur_pixel == 2 ? 2 : 1, hc = (y1 - y0 + 1) * hp;   /* S200 : r en pixels du CSS, v en rangées */
+    int i, j, a, b, coins = r >> 5 & 3, max = (x1 - x0 + 1 < hc ? x1 - x0 + 1 : hc) / 2, v;
     r &= 31;
     if (r > max) r = max;
     if (coins == 3) r = 0;
+    v = (r + hp - 1) / hp;
     if (r > 0 && coins) {                                /* deux coins carrés : un autre rectangle par-dessus */
-        if (coins & 1) rectangle(pt, x0, y0, x1, y0 + r - 1, c);
-        else rectangle(pt, x0, y1 - r + 1, x1, y1, c);
+        if (coins & 1) rectangle(pt, x0, y0, x1, y0 + v - 1, c);
+        else rectangle(pt, x0, y1 - v + 1, x1, y1, c);
     }
     if (r <= 0) {
         rectangle(pt, x0, y0, x1, y1, c);
         return;
     }
-    rectangle(pt, x0, y0 + r, x1, y1 - r, c);
-    rectangle(pt, x0 + r, y0, x1 - r, y0 + r - 1, c);
-    rectangle(pt, x0 + r, y1 - r + 1, x1 - r, y1, c);
-    for (j = 0; j < r; j++)
+    rectangle(pt, x0, y0 + v, x1, y1 - v, c);
+    rectangle(pt, x0 + r, y0, x1 - r, y0 + v - 1, c);
+    rectangle(pt, x0 + r, y1 - v + 1, x1 - r, y1, c);
+    for (j = 0; j < v; j++)
         for (i = 0; i < r; i++) {
             int n = 0;
+            if (!pt->g->lisse) {                         /* S200 : sans dégradé, comme src/vue.c sur un écran de 256 couleurs : les pixels dont le centre est dedans */
+                const long dx = 2L * (r - i) - 1, dy = 2L * r - (2L * j + 1) * hp;
+                if (dx * dx + dy * dy > 4L * r * r) continue;
+                n = 16;
+            } else
             for (a = 1; a < 8; a += 2)
                 for (b = 1; b < 8; b += 2) {             /* en huitièmes de pixel, depuis le centre du coin */
-                    long dx = 8L * (r - i) - a, dy = 8L * (r - j) - b;
+                    long dx = 8L * (r - i) - a, dy = 8L * r - (8L * j + b) * hp;
                     n += dx * dx + dy * dy <= 64L * r * r;
                 }
             n = n * 255 / 16;
@@ -660,10 +664,23 @@ static void peindre_rangees(const struct Peintre *pt, const struct Page *p, int 
         long y0 = pt->haut + b->y - pt->defilement;
         long bh = b->h < 0 ? page_hauteur(p) - b->y : b->h;   /* un bloc encore ouvert : jusqu'au bas de la page */
         if (b->y < 0 || bh <= 0 || b->y >= a || b->y + bh <= de || b->l <= 0) continue;
-        rectangle_rond(&q, x0, (int)y0, x1, (int)(y0 + bh - 1), b->rayon, couleur_page(pt, page_fond_couleur(p, b->couleur), fond));
+        if (b->couleur) rectangle_rond(&q, x0, (int)y0, x1, (int)(y0 + bh - 1), b->rayon, couleur_page(pt, page_fond_couleur(p, b->couleur), fond));
         if (b->couleur >= PAGE_COULEURS) {
             int h0 = y0 > haut ? (int)y0 : haut, h1 = y0 + bh < bas ? (int)(y0 + bh) : bas;
             peindre_fond_image(&q, p, b->couleur, x0, x1, h0, h1 - h0);
+        }
+        if (b->cadre) {                                  /* S200 */
+            const struct Rvb c = couleur_page(pt, b->cadre, pt->encre);
+            long y;
+            for (y = y0 < haut ? haut - y0 : 0; y < bh && y0 + y < bas; y++) {
+                struct CadreRangee k;
+                mep_cadre_rangee(x1 - x0 + 1, (int)bh, pt->g->hauteur_pixel == 2 ? 2 : 1, b->rayon, b->trait, (int)y, &k);
+                if (k.d1 < k.g1) rectangle(&q, x0 + k.g0, (int)(y0 + y), x0 + k.d0, (int)(y0 + y), c);
+                else {
+                    rectangle(&q, x0 + k.g0, (int)(y0 + y), x0 + k.g1 - 1, (int)(y0 + y), c);
+                    rectangle(&q, x0 + k.d1 + 1, (int)(y0 + y), x0 + k.d0, (int)(y0 + y), c);
+                }
+            }
         }
     }
     i0 = page_ligne_a(p, de > DEBORD ? de - DEBORD : 0);

@@ -12,6 +12,7 @@
 
 #define VUE_ADRESSE_MAX 660        /* caractères de la barre d'adresse */
 #define VUE_ID_ADRESSE 1
+#define VUE_TRACES 96              /* lignes à l'écran dont on sait ce qui y est dessiné (S200) */
 #define VUE_ID_CHAMP 2             /* le gadget de saisie posé sur un champ de la page (S38) */
 #define VUE_ID_BARRE_V 3           /* les axes des barres de défilement, vertical et horizontal (S58, S69) */
 #define VUE_ID_BARRE_H 4
@@ -29,6 +30,7 @@ struct ImageVue {
     UBYTE a_rendre;                 /* une image abîmée : gardée hors du cache, rendue en quittant la page */
     UBYTE visible;                  /* RC7 : à l'écran (vue_images_visibles) */
     UBYTE manque;                   /* combien de fois la mémoire a manqué pour elle */
+    WORD pretes;                    /* S200 : en cours (IMAGE_EN_COURS), avec des pixels : ceux de ses premières rangées, déjà finies */
 };
 enum { IMAGE_RIEN, IMAGE_DEMANDEE, IMAGE_EN_COURS, IMAGE_PRETE, IMAGE_ECHEC };
 
@@ -76,19 +78,29 @@ struct Vue {
        lignes entières (peinte au fond de la page). */
     const UWORD *barres_stylos;
     WORD page_hauteur;
-    /* Le défilement sur le côté rapide (S59) : la bande à redessiner, en x de la page (bande_d > bande_g quand elle
-       est active), et le compte des morceaux dessinés (pour les essais). */
-    LONG bande_g, bande_d;
+    /* Le compte des morceaux dessinés, pour les essais. */
     ULONG dessines;
     LONG stylos_page[8];            /* stylos libres obtenus aux couleurs exactes de la page (S35), rendus avec elle */
     UBYTE stylos_page_rvb[8][3];
     int nb_stylos_page;
+    /* S200 : quatre stylos qui se suivent (proche à proche + 3), à nous seuls quand l'écran en a de libres (-1 sinon) : deux plans de bits les séparent. Le fond de la page et ses trois
+       couleurs les plus présentes, une fois la page lue (nb_proches) ; sans_couleur : ceux de l'écran qu'ils remplacent, pour ce à quoi la page n'en donne pas. */
+    LONG proche;
+    long proches_rvb[4];
+    int nb_proches, proches_choisis;
+    WORD sans_couleur[4];
     struct RastPort ligne_rp;       /* la bande d'une ligne que demande WritePixelArray8 */
     struct BitMap ligne_bm;
     int ligne_prete;
     UWORD ligne_largeur;            /* la largeur allouée pour ses plans */
     UBYTE *brouillon;               /* une tranche recopiée : WritePixelArray8 détruit le tableau qu'il lit */
     ULONG brouillon_taille;
+    /* S200 : sur un écran à plans de bits (a_plans), n'écrire que ceux qui changent. rangs : pour chaque rangée de la zone de la page, ce qu'elle a de différent de son fond
+       (stylo_fond) ; rangs_surs, 0 : on ne sait pas. plans, trace_g, trace_d : cela, pour ce qui se dessine. */
+    int a_plans, rangs_surs;
+    UBYTE plans, stylo_fond, profondeur;
+    LONG trace_g, trace_d;
+    struct RasterRang *rangs;
     ULONG styles;                   /* styles que la police peut produire (AskSoftStyle) */
     struct TextFont *texte_police;  /* la police du texte de la page : police, ou celle de l'écran */
     struct TextFont *pre_police;    /* celle du texte préformaté : la police de l'écran (S31) */
@@ -107,8 +119,8 @@ struct Vue {
     /* RF40 : grandes[4], le géant : geantes[0] et ses trois autres parties (une police Amiga tient en 64 Kio), sous
        Horizon seulement (le cœur les peint ensemble) ; sinon le titre (grandes[3]). geantes, à fermer. */
     struct TextFont *geantes[4];
-    /* RF62 : sous Horizon, le vrai gras (CaravelleD) du texte courant [0] et de la taille t [t] ; NULL sans
-       (et pour le géant, [5]) : le gras décalé de graphics.library. À fermer. */
+    /* RF62 : le vrai gras (CaravelleD ; S200 : CaravelleB, sur un écran à palette) du texte courant [0] et de la taille t [t] ; NULL sans :
+       le gras décalé de graphics.library (le texte courant d'un écran à palette, le géant d'Horizon). À fermer. */
     struct TextFont *gras[7];
     int couleurs_page;
     int rvb;                        /* la page peinte en RVB par le cœur, en vraies couleurs : sous Horizon, ou par rvb.h (S165) */
@@ -142,6 +154,8 @@ struct Vue {
 void vue_palette(struct Vue *v, struct Palette *p);
 void vue_palette_images(struct Vue *v, struct Palette *p);
 /* Les stylos de toutes les couleurs de la page, avant ceux des images (S35). */
+/* S200 : la page est lue : ses couleurs les plus présentes prennent les stylos voisins ; 1 s'il faut la redessiner. */
+int vue_couleurs_rapprocher(struct Vue *v, const struct Page *p);
 void vue_couleurs_reserver(struct Vue *v, const struct Page *p);
 /* La couleur du fond de la page, en RVB (sous les pixels transparents des images). */
 void vue_fond_rvb(const struct Vue *v, unsigned char *rvb);
@@ -192,6 +206,11 @@ void vue_dessiner_lignes(struct Vue *v, const struct Page *p, unsigned long de, 
 /* Redessine les tranches visibles de l'image numero (S21 : à son arrivée, sans redessiner toute la page) ; de
    toutes les images si numero vaut 0. */
 void vue_dessiner_image(struct Vue *v, const struct Page *p, unsigned numero);
+/* S200 : de l'image numero, dans une ligne de la page, les rangées de à a - 1 seules : ce qui s'ajoute à une image qui se prépare. */
+void vue_dessiner_rangees(struct Vue *v, const struct Page *p, unsigned numero, LONG de, LONG a);
+/* S200 : combien de plans de bits aura l'image numero une fois rangée comme l'écran les veut (image.h, struct ImagePlans), et la place de son premier pixel dans un mot long de
+   l'écran (numero 0 : une image dont la place n'est pas encore connue) ; 0 : un octet par pixel. */
+int vue_image_plans(const struct Vue *v, const struct Page *p, unsigned numero, UBYTE *decalage);
 /* S160, le moteur d'Horizon : vue_dessiner_image note seulement où ces images se voient ; vue_peindre_images les peint ensemble. */
 int vue_a_peindre(const struct Vue *v);
 /* Le haut de la vue à l'ordonnée y de la page, autant que sa hauteur le permet. */

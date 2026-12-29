@@ -91,6 +91,7 @@ void page_decrire(const struct Page *p, Ecrire e, void *ctx)
     ecrire_texte(e, ctx, "\n");
     if (g->interligne_css) ecrire_texte(e, ctx, "INTERLIGNE 1\n");   /* RF11 */
     if (g->lisse) ecrire_texte(e, ctx, "LISSE 1\n");      /* RF85 */
+    if (g->au_pixel) ecrire_texte(e, ctx, "PIXEL 1\n");   /* S200 */
     if (page_largeur(p) > g->largeur) {                  /* la page déborde de la vue (S56) */
         ecrire_texte(e, ctx, "LARGEUR ");
         ecrire_nombre(e, ctx, page_largeur(p));
@@ -277,6 +278,12 @@ void page_decrire(const struct Page *p, Ecrire e, void *ctx)
                 ecrire_texte(e, ctx, " ");
                 ecrire_nombre(e, ctx, v[k]);
             }
+            if (b->cadre) {                                /* S200 : et, s'il a une bordure, sa couleur et son épaisseur */
+                ecrire_texte(e, ctx, " ");
+                ecrire_nombre(e, ctx, b->cadre);
+                ecrire_texte(e, ctx, " ");
+                ecrire_nombre(e, ctx, b->trait);
+            }
             ecrire_texte(e, ctx, "\n");
         }
     }
@@ -323,6 +330,7 @@ int gabarit_lire(struct Gabarit *g, const char *t)
     g->lisse = 0;                                /* RF85 : ouvertes par l'appelant si gabarit_lisse */
     lisse_voulu = 0;
     g->interligne_css = 0;                       /* RF11 : absent (format d'avant), la hauteur des polices seule */
+    g->au_pixel = 0;                             /* S200 : absent, en lignes */
     while (*t) {
         long v, s;
         if (commence(t, "GABARIT ")) {
@@ -342,6 +350,8 @@ int gabarit_lire(struct Gabarit *g, const char *t)
             if (k >= 3 && k < 5) g->ligne_taille[4] = g->ligne_taille[2];   /* d'avant RF39 : le titre, très grand */
             if (k >= 3 && k < 6) g->ligne_taille[5] = g->ligne_taille[4];   /* d'avant RF40 : le géant, titre */
             if (k >= 3 && k < 7) g->ligne_taille[6] = g->ligne_taille[2];   /* d'avant RF61 : l'intertitre, très grand */
+        } else if (commence(t, "PIXEL ")) {                  /* S200 */
+            g->au_pixel = 1;
         } else if (commence(t, "LISSE ")) {                  /* RF85 : gabarit_lisse */
             lisse_voulu = 1;
         } else if (commence(t, "INTERLIGNE ")) {              /* RF11 */

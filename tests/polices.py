@@ -58,6 +58,39 @@ def main(dossier):
         # 3 %, critère AP4 de S153 ; manqué en 18 rangées (3,8 % : le dessin du « t », 7 pixels pour une place de 5,3)
         if abs(w - voulu) > (0.04 if h == 18 else 0.03) * voulu:
             fautes.append(f"{h} rangées : « Hobbyist » en gras fait {w} pixels, {voulu:.1f} chez Chrome")
+    # S200 : les titres des écrans à palette : le gras a la hauteur et la ligne de base du maigre, le haut est libre, et deux lettres ne se touchent jamais
+    for h in (14, 15, 16, 19, 20):
+        (ha, ba, maigre), (hb, bb, gras) = (police.lire(Path(dossier) / f"Caravelle{x}/{h}") for x in "AB")
+        if (ha, ba) != (hb, bb):
+            fautes.append(f"titres, {h} rangées : le gras a {hb} rangées et la base {bb}, le maigre {ha} et {ba}")
+        for nom, dessins in (("maigre", maigre), ("gras", gras)):
+            encre = [chr(police.PREMIER + i) for i, d in enumerate(dessins[:-1]) if police.PREMIER + i < 0xC0 and any(d[0][:h // 8])]
+            if encre:
+                fautes.append(f"titres, {h} rangées, {nom} : de l'encre dans le huitième du haut ({''.join(encre)})")
+            colles = [chr(police.PREMIER + i) for i, (r, w, a, c) in enumerate(dessins) if w and (a < 0 or c <= w)]
+            if colles:
+                fautes.append(f"titres, {h} rangées, {nom} : sans colonne de blanc après {''.join(colles)}")
+    # S201 : le gras du texte courant des mêmes écrans : la hauteur et la base du maigre, pas une lettre collée à la suivante, ses blancs ouverts, chacune sa forme,
+    # et pas plus de 8 % de largeur de plus (« & » et « % » : redessinés, le maigre les bouche)
+    (ha, ba, maigre), (hb, bb, gras) = (police.lire(Path(dossier) / f"Caravelle{x}/12") for x in "AB")
+    if (ha, ba) != (hb, bb):
+        fautes.append(f"texte courant : le gras a {hb} rangées et la base {bb}, le maigre {ha} et {ba}")
+    formes = {}
+    for i, ((rm, wm, am, cm), (rg, wg, ag, cg)) in enumerate(zip(maigre, gras)):
+        c = chr(police.PREMIER + i)
+        if wg and (ag < 0 or cg <= wg):
+            fautes.append(f"texte courant : en gras, sans colonne de blanc après {c}")
+        if wm and c not in "&%" and police.trous(rm, wm) != police.trous(rg, wg):
+            fautes.append(f"texte courant : en gras, {c} a {police.trous(rg, wg)} blancs fermés, {police.trous(rm, wm)} en maigre")
+        if wg and i < len(gras) - 1:
+            formes.setdefault((wg, tuple(rg)), []).append(i)
+    for v in formes.values():
+        if len({(maigre[i][1], tuple(maigre[i][0])) for i in v}) > 1:
+            fautes.append(f"texte courant : le même dessin en gras pour {' '.join(chr(police.PREMIER + i) for i in v)}")
+    phrase = "Portez ce vieux whisky au juge blond qui fume. The quick brown fox jumps over the lazy dog. ACCUEIL FORUMS TIMELINE 0123456789"
+    m, g = (sum(d[ord(c) - police.PREMIER][2] + d[ord(c) - police.PREMIER][3] for c in phrase) for d in (maigre, gras))
+    if not 1 <= g / m <= 1.08:
+        fautes.append(f"texte courant : le gras a {g / m:.3f} fois la largeur du maigre")
     for x in fautes:
         print("polices :", x)
     print("polices : " + ("ÉCHEC" if fautes else f"OK ({len(vus)} tailles)"))

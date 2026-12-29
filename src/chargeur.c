@@ -10,6 +10,7 @@
 #include "alea.h"
 #include "brotli.h"
 #include "chargeur.h"
+#include "plans.h"
 #include "depot_lecture.h"
 #include "disque.h"
 #include "image.h"
@@ -17,7 +18,7 @@
 #include "piege.h"
 #include "reserve.h"
 #include "inflate.h"
-#include "rivagehttp.h"
+#include "http_kit.h"
 
 /* Les champs envoyés avec chaque demande. Wikipédia refuse une demande sans User-Agent. */
 static const char champs[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
@@ -25,6 +26,11 @@ static const char champs[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (Amiga
                              "Accept-Language: fr, en;q=0.8\r\n";
 static const char champs_image[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                    "Accept: image/webp, image/jpeg, image/png, image/gif\r\n";   /* RC4 */
+
+/* S200 : pour un écran à palette, le WebP n'est pas demandé : un serveur qui sait choisir envoie alors un JPEG, qu'un 68020 décode quatre à dix fois plus vite, à la moitié ou au quart de sa taille s'il le faut.
+   Une image qui n'existe qu'en WebP arrive quand même. */
+static const char champs_image_palette[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
+                                           "Accept: image/jpeg, image/png, image/gif, */*;q=0.1\r\n";
 
 static const char champs_police[] = "User-Agent: Caravelle/" CARAVELLE_VERSION " (AmigaOS; Rivage)\r\n"
                                     "Accept: application/font-woff, font/woff, font/ttf, */*;q=0.5\r\n";   /* RF87 */
@@ -136,7 +142,35 @@ void image_rendre(UBYTE *pixels)
         for (k = 0; k < q->nb; k++) if (q->b[k]) FreeVec(q->b[k]);
         pixels = (UBYTE *)q;
     }
-    if (pixels) FreeVec(pixels);
+    if (pixels) FreeVec(IMAGE_EN_PLANS(pixels) ? (UBYTE *)IMAGE_PLANS(pixels) : pixels);
+}
+
+/* S200 : une rangée de l'image est finie (y < 0 : aucune) : mise en plans, annoncée. Non nul : elle n'intéresse plus personne. */
+#define RANGEES_ANNONCE 8
+struct Avance { struct Chargement *c; UBYTE *pixels; ULONG mots; int plans; };
+static int image_avance(void *ctx, int y)
+{
+    const struct Avance *a = (const struct Avance *)ctx;
+    struct Chargement *c = a->c;
+    if (y >= 0 && c->img_partiel) {
+        if (a->plans) plans_ranger_vers(a->pixels + (ULONG)y * a->mots * 4 * a->plans, a->pixels + (ULONG)y * a->mots * 32, (long)a->mots, 1, a->plans);
+        c->img_pretes = (WORD)(y + 1);
+        if (!((y + 1) % RANGEES_ANNONCE)) Signal((struct Task *)c->retour->mp_SigTask, 1UL << c->retour->mp_SigBit);
+    }
+    return c->annuler != 0;
+}
+
+UBYTE *image_tasser(UBYTE *pixels, LONG hauteur)
+{
+    struct ImagePlans *q, *petit;
+    ULONG octets;
+    if (!pixels || !IMAGE_EN_PLANS(pixels)) return pixels;
+    q = IMAGE_PLANS(pixels);
+    octets = sizeof(*q) + q->rangee * (ULONG)hauteur;
+    if (q->profondeur >= 8 || !(petit = AllocVec(octets, MEMF_ANY))) return pixels;
+    CopyMem(q, petit, octets);
+    FreeVec(q);
+    return (UBYTE *)petit + 2;
 }
 
 /* S194 : la place d'une image, en bandes de 12 Kio au plus, ou de 4 : même en miettes, la mémoire en a. */
@@ -169,6 +203,7 @@ ULONG image_octets(const UBYTE *pixels, int l, int h)
 {
     const struct ImageBandes *q = IMAGE_BANDES(pixels);
     int k, nb = 0;
+    if (IMAGE_EN_PLANS(pixels)) return IMAGE_PLANS(pixels)->rangee * h;
     if (!IMAGE_EN_BANDES(pixels)) return (ULONG)IMAGE_RANGEE_RVB(l) * h;
     for (k = 0; k < q->nb; k++) nb += q->b[k] != NULL;
     return (ULONG)nb * ((ULONG)l * (q->cle[0] == IMAGE_AVEC_OPACITE ? 4 : 3) << q->dec);
@@ -314,7 +349,7 @@ struct Gonfle {
     ULONG parti;                     /* de la fenêtre */
     LONG erreur;
     struct Inflate z;
-    UBYTE lu[4096], fenetre[GZIP_FENETRE];
+    UBYTE lu[4096], fenetre[GZIP_FENETRE + INFLATE_MARGE];
 };
 
 /* Le paquet i, dès que l'interface l'a rendu ; puis son départ, avec n octets. */
@@ -525,7 +560,7 @@ static LONG ouvrir(struct Library *lib, struct Chargement *c, struct RHSession *
 }
 
 /* RH_Post, de rivagehttp.library 2.6 (base en A6 ; A0 session, A1 chemin, A2 champs, A3 corps, D0 sa longueur) : les appels du kit ne l'ont pas encore. */
-long rh_poster(struct Library *lib, struct RHSession *session, const char *chemin, const char *champs, const void *corps, unsigned long n);
+__stdargs long rh_poster(struct Library *lib, struct RHSession *session, const char *chemin, const char *champs, const void *corps, unsigned long n);
 __asm__(".text\n.globl _rh_poster\n_rh_poster:\n movem.l %a2-%a3/%a6,-(%sp)\n move.l 16(%sp),%a6\n move.l 20(%sp),%a0\n move.l 24(%sp),%a1\n move.l 28(%sp),%a2\n"
         " move.l 32(%sp),%a3\n move.l 36(%sp),%d0\n jsr -72(%a6)\n movem.l (%sp)+,%a2-%a3/%a6\n rts\n");
 static LONG poster(struct Library *lib, struct RHSession *session, const struct Chargement *c)
@@ -645,18 +680,30 @@ static LONG demander(const struct Source *q, struct Chargement *c, struct MsgPor
             int erreur = 0;
             unsigned long t = image_travail(fichier, plein, c->img_largeur, c->img_hauteur, &erreur);
             void *travail = t ? AllocVec(t, MEMF_ANY) : NULL;
-            ULONG rangee = c->img_rvb ? IMAGE_RANGEE_RVB(c->img_largeur) : IMAGE_RANGEE(c->img_largeur);
+            const int plans = c->img_rvb ? 0 : c->img_plans;   /* S200 */
+            const ULONG mots = (ULONG)(c->img_decalage + c->img_largeur + 31) >> 5, tete = plans ? sizeof(struct ImagePlans) : 0;
+            ULONG rangee = c->img_rvb ? IMAGE_RANGEE_RVB(c->img_largeur) : plans ? mots * 32 : IMAGE_RANGEE(c->img_largeur);
             ULONG octets = rangee * c->img_hauteur;
-            UBYTE *pixels = t ? AllocVec(octets + IMAGE_CLE, MEMF_ANY | MEMF_CLEAR) : NULL;
+            UBYTE *pixels = t ? AllocVec(tete + octets + IMAGE_CLE, MEMF_ANY | MEMF_CLEAR) : NULL;
             if (pixels && c->img_rvb) image_cle(pixels + octets, image_transparente(fichier, plein), c->img_fond);   /* RF81 */
+            struct Avance avance = {c, pixels + tete, mots, plans};
+            if (pixels && plans) {
+                struct ImagePlans *q = (struct ImagePlans *)pixels;
+                q->decalage = c->img_decalage;
+                q->profondeur = (UWORD)plans;
+                q->rangee = mots * 4 * (ULONG)plans;
+            }
             if (!t) c->img_code = erreur;
             else if (!travail || !pixels) c->img_code = CHARGEUR_IMAGE_MEMOIRE;
-            else c->img_code = image_preparer(fichier, plein, c->img_largeur, c->img_hauteur,
-                                              c->img_rvb ? NULL : c->palette, travail, t, pixels,
-                                              (int)rangee, c->img_fond);
+            else {
+                if (!c->img_rvb) c->img_partiel = pixels + (plans ? 2 : 0);   /* IMAGE_EN_PLANS */
+                c->img_code = image_preparer_suivie(fichier, plein, c->img_largeur, c->img_hauteur,
+                                                    c->img_rvb ? NULL : c->palette, travail, t, pixels + (plans ? tete + c->img_decalage : 0),
+                                                    (int)rangee, c->img_fond, image_avance, &avance);
+            }
             if (travail) FreeVec(travail);
-            if (c->img_code == 0 || c->img_code == JPEG_ABIME) {   /* abîmée : ce qui a été décodé */
-                c->pixels = pixels;
+            if (c->img_code == 0 || c->img_code == JPEG_ABIME || c->img_pretes) {   /* abîmée : ce qui a été décodé ; annoncée : l'interface la regarde peut-être */
+                c->pixels = pixels + (plans ? 2 : 0);
                 pixels = NULL;
             }
             if (pixels) FreeVec(pixels);
@@ -722,7 +769,7 @@ static int depot_ici(struct Chargement *c)               /* S178 : la réponse d
 
 /* RH_Hold, de rivagehttp.library 2.7 : ce processus garde sa base de bsdsocket.library d'une connexion à l'autre, jusqu'à ce qu'il ferme rivagehttp. Chaque nouvelle base est du code : un 68020
    émulé par traduction oubliait à chaque connexion tout ce qu'il avait traduit. */
-long rh_tenir(struct Library *lib);
+__stdargs long rh_tenir(struct Library *lib);
 __asm__(".text\n.globl _rh_tenir\n_rh_tenir:\n move.l %a6,-(%sp)\n move.l 8(%sp),%a6\n jsr -78(%a6)\n move.l (%sp)+,%a6\n rts\n");
 static void entree(void)
 {
@@ -873,7 +920,7 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
        n'est lu qu'ici, dans la tâche de l'interface. */
     {
         const char *base = c->brut ? c->accepte == 1 ? champs_feuille : c->accepte == 2 ? champs_police : c->accepte == 3 ? champs_script : champs_image :
-                           !c->palette ? champs : c->icone.point ? champs_police : champs_image;
+                           !c->palette ? champs : c->icone.point ? champs_police : c->img_rvb ? champs_image : champs_image_palette;
         int n = 0;
         while (base[n]) {
             c->champs[n] = base[n];
@@ -915,6 +962,8 @@ BOOL chargeur_lancer(struct Chargement *c, struct MsgPort *retour, const struct 
         }
     }
     c->pixels = NULL;
+    c->img_partiel = NULL;
+    c->img_pretes = 0;
     c->fichier = NULL;
     c->fichier_n = 0;
     c->img_code = 0;

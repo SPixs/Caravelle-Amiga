@@ -41,15 +41,18 @@ Le gras (RF42) : tf_BoldSmear, l'étalement des dessins vers la droite par graph
 est d'une colonne jusqu'à 29 rangées, puis d'une de plus par tranche de 20 (52 rangées : 3 ; 131 : 7).
 
 --chasses SOURCE RAPPORT (RF52) : après les autres options, chaque caractère prend l'avance qu'il a dans SOURCE (la
-police de Chrome, Liberation Sans) à TAILLE × RAPPORT pixels (16/15 : le DejaVu 15 px d'Horizon pour le 16 px de
-Chrome), au moins la largeur de son dessin, le dessin au milieu de l'encre du même caractère dans SOURCE (RF56) ; le
-« I » garde alors le dessin de la police. --lettre X SOURCE (RF56) : le caractère X pris dans une autre police.
+police de Chrome, Liberation Sans) à TAILLE × RAPPORT pixels (LARGEUR × RAPPORT avec --largeur ; 16/15 : le DejaVu
+15 px d'Horizon pour le 16 px de Chrome), au moins la largeur de son dessin, le dessin au milieu de l'encre du même caractère dans SOURCE (RF56) ; le
+« I » garde alors le dessin de la police. --jour (S200) : et toujours une colonne de blanc après l'encre : les titres des
+écrans à palette. --lettre X SOURCE (RF56) : le caractère X pris dans une autre police.
 --serre (RF56) : la dernière rangée ôtée si seuls « _ » et « | » l'occupent. --comme FICHIER (RF62) : la hauteur et la
 ligne de base d'une taille déjà écrite.
 
 --plein (sonde S34) : chaque dessin étalé d'une colonne vers la droite : des fûts de 2 colonnes, de l'épaisseur d'une
 barre à l'écran (les fûts d'un pixel paraissaient trop fins). --rythme (S34) : une colonne de blanc devant les
 minuscules qui commencent par un fût (« rn » se lisait « m », « minimum » faisait une palissade).
+
+--gras (S201, après --rythme) : le gras du texte courant des écrans à palette, voir la fonction gras.
 
 Aucune police n'est gardée dans le dépôt : elles sont faites à la construction, depuis une police installée sur le PC.
 """
@@ -392,6 +395,95 @@ def plein(dessins):
     return resultat
 
 
+def trous(rangs, w):
+    """Le nombre de blancs fermés d'un dessin (« o » : 1, « B » : 2)."""
+    g = [[0] * (w + 2)] + [[0] + l + [0] for l in _grille(rangs, w)] + [[0] * (w + 2)]
+    n = 0
+    for y in range(len(g)):
+        for x in range(w + 2):
+            if g[y][x]:
+                continue
+            n += 1
+            g[y][x], a_voir = 1, [(y, x)]
+            while a_voir:
+                b, a = a_voir.pop()
+                for d, c in ((b + 1, a), (b - 1, a), (b, a + 1), (b, a - 1)):
+                    if 0 <= d < len(g) and 0 <= c < w + 2 and not g[d][c]:
+                        g[d][c] = 1
+                        a_voir.append((d, c))
+    return n - 1
+
+
+# --gras : les lettres que la règle bouche ou alourdit, dessinées ; en capitale depuis le haut des capitales, en minuscule depuis leur première rangée.
+GRAS = {
+    "M": ["###...###", "####.####", "#########", "###.#.###", "###...###", "###...###", "###...###"],
+    "N": ["###..###", "####.###", "####.###", "########", "###.####", "###.####", "###..###"],
+    "W": ["###...###", "###...###", "###...###", "###.#.###", "#########", "####.####", "###...###"],
+    "X": ["###..###", "###..###", ".######.", "..####..", ".######.", "###..###", "###..###"],
+    "K": ["###..###", "###.###.", "######..", "#####...", "######..", "###.###.", "###..###"],
+    "V": ["###..###", "###..###", "###..###", ".##..##.", ".######.", "..####..", "..####.."],
+    "Y": ["###..###", "###..###", ".######.", "..####..", "...###..", "...###..", "...###.."],
+    "&": ["..####...", ".##..##..", "..####...", ".###..##.", "###.####.", "###..###.", ".####.###"],
+    "%": ["###...##", "#.#..##.", "###.##..", "...##...", "..##.###", ".##..#.#", "##...###"],
+    "k": ["###....", "###....", "###....", "###.###", "######.", "#####..", "######.", "###.###"],
+    "w": ["###...###", "###.#.###", "###.#.###", ".#######.", "..##.##.."],
+    "x": ["###..###", ".######.", "..####..", ".######.", "###..###"],
+    "v": ["###..###", "###..###", ".##..##.", ".######.", "..####.."],
+}
+
+
+def gras(dessins, base, poids=1.12):
+    """--gras (S201) : le gras du texte courant des écrans à palette, à partir du maigre. Celui de l'Amiga étale chaque lettre sur la colonne de blanc qui la
+    sépare de la suivante ; un dessin d'une colonne de plus par lettre (S34) élargit le texte de 13 %. Ici un fût (deux colonnes) en prend une troisième
+    vers l'intérieur de la lettre, là où il reste au moins une colonne de blanc. Une lettre d'un seul fût, un signe, ou ce que cela n'épaissit pas assez (poids : son
+    encre sur celle du maigre), prend une colonne de plus, si aucun de ses blancs ne se ferme. GRAS : celles qu'il a fallu dessiner."""
+    import unicodedata
+    r = []
+    for i, (rangs, w, approche, chasse) in enumerate(dessins):
+        if i == 0 or w == 0:
+            r.append((rangs, w, approche, chasse))
+            continue
+        g = _grille(rangs, w)
+        morceaux = [[(k, j) for k in range(w) for j in range(k + 1, w + 1)
+                     if all(l[k:j]) and (k == 0 or not l[k - 1]) and (j == w or not l[j])] for l in g]
+        futs = [(y, k, j) for y, l in enumerate(morceaux) for k, j in l if j - k == 2 and
+                any(0 <= z < len(g) and any(a <= k and b >= j for a, b in morceaux[z]) for z in (y - 1, y + 1))]
+        encre, large = sum(map(sum, g)), ([(x << 1) | x for x in rangs], w + 1, approche, chasse + 1)
+        choix = None
+        if chr(i + PREMIER).isalnum() and (len({k for _, k, _ in futs}) > 1 or any(j < w - 1 for _, _, j in futs)):
+            for premiers in (False, True):               # tous les fûts, ou le premier seulement
+                n = [l[:] for l in g]
+                for y, k, j in futs:
+                    if premiers and k != min(f[1] for f in futs):
+                        continue
+                    if j < w and (j + 1 >= w or not g[y][j + 1]):
+                        n[y][j] = 1
+                d = [int("".join(map(str, l)), 2) for l in n]
+                if trous(d, w) == trous(rangs, w):
+                    if sum(map(sum, n)) >= poids * encre:
+                        choix = (d, w, approche, chasse)
+                    break
+        if choix is None:
+            choix = large if trous(*large[:2]) == trous(rangs, w) else (rangs, w, approche, chasse)
+        r.append(choix)
+    hauteur = len(dessins[0][0])
+    for i, (rangs, w, approche, chasse) in enumerate(dessins[:-1]):
+        c = chr(i + PREMIER)
+        lettre = unicodedata.normalize("NFD", c)
+        if lettre[0] not in GRAS or len(lettre) > 2:
+            continue
+        dessin = GRAS[lettre[0]]
+        haut, l = base - len(dessin) + 1, len(dessin[0])
+        neuf = [[0] * l for _ in range(haut)] + [[int(x == "#") for x in y] for y in dessin] + [[0] * l for _ in range(hauteur - base - 1)]
+        if len(lettre) == 2:                              # l'accent du maigre, étalé, au milieu
+            accent = _dessin([k for k in _grille([(x << 1) | x for x in rangs[:haut]], w + 1)] or [[0]])
+            for y, x in enumerate(accent[0]):
+                for k in range(accent[1]):
+                    neuf[y][(l - accent[1] + 1) // 2 + k] |= x >> (accent[1] - 1 - k) & 1
+        r[i] = _dessin(neuf, approche)
+    return r
+
+
 def _cotes(rangs, w, rangees):
     """Blanc moyen dans la boîte d'encre, à gauche et à droite, sur les rangées données (0 : fût sur toute la
     hauteur ; 0,4 : rond ; 1 et plus : ouvert). Une rangée sans encre compte 4."""
@@ -518,11 +610,11 @@ def comme(dessins, hauteur, base, modele):
     return resultat, h2, b2
 
 
-def lettre_de(dessins, code, source, taille, hauteur, base):
+def lettre_de(dessins, code, source, taille, hauteur, base, large=None):
     """--lettre X SOURCE (RF56) : le dessin d'un caractère pris dans une autre police de la même famille, posé sur la
     même ligne de base (le « J » de DejaVu Sans descend sous elle et n'a que la moitié de la largeur de celui de
     Chrome ; celui de DejaVu Sans Mono est posé et large)."""
-    autres, _, base2, _ = glyphes(source, taille)
+    autres, _, base2, _ = glyphes(source, taille, large)
     rangs, _, _, _ = autres[code - PREMIER]
     encre = 0
     for r in rangs:
@@ -548,10 +640,11 @@ def serrer(dessins, hauteur):
     return resultat, hauteur - 1
 
 
-def chasses_de(dessins, source, px):
+def chasses_de(dessins, source, px, jour=0):
     """--chasses SOURCE RAPPORT (RF52) : chaque caractère prend l'avance qu'il a dans SOURCE (Liberation Sans, la
     police de Chrome) à TAILLE × RAPPORT pixels, arrondie, et au moins la largeur de son dessin ; le dessin (RF56)
-    au milieu de l'encre du même caractère dans SOURCE. Les caractères que SOURCE n'a pas gardent la leur."""
+    au milieu de l'encre du même caractère dans SOURCE. Les caractères que SOURCE n'a pas gardent la leur. jour
+    (--jour, S200) : au moins une colonne de blanc après l'encre, deux lettres ne se touchent jamais."""
     a, encres = avances_ttf(source, px), encres_ttf(source, px)
     r = []
     for i, (rangs, w, approche, chasse) in enumerate(dessins):
@@ -559,18 +652,18 @@ def chasses_de(dessins, source, px):
         if c not in a:
             r.append((rangs, w, approche, chasse))
             continue
-        cible = max(w, 1, int(a[c] + 0.5))
+        cible = max(w + jour, 1, int(a[c] + 0.5))
         gauche = 0
         if w:
             milieu = sum(encres[c]) / 2 if c in encres else cible / 2
-            gauche = min(max(0, int(milieu - w / 2 + 0.5)), cible - w)
+            gauche = min(max(0, int(milieu - w / 2 + 0.5)), cible - w - jour)
         r.append((rangs, w, gauche, cible - gauche))
     return r
 
 
 def preparer(source, taille, largeur=None, options=()):
     """Les dessins, la hauteur, la ligne de base déclarée et l'avance du « n », avec les options dans l'ordre :
-    --lisible, --revue, --plein, --rythme."""
+    --lisible, --revue, --plein, --rythme, --gras."""
     dessins, hauteur, base, xsize = glyphes(source, taille, largeur)
     if "--lisible" in options:
         dessins = lisible(dessins, "--chasses" not in options)
@@ -580,17 +673,19 @@ def preparer(source, taille, largeur=None, options=()):
         dessins = plein(dessins)
     if "--rythme" in options:
         dessins = rythme(dessins, base)
+    if "--gras" in options:
+        dessins = gras(dessins, base)
     if "--serre" in options:
         dessins, hauteur = serrer(dessins, hauteur)
     if "--lettre" in options:                           # RF56 : un caractère d'une autre police de la famille
         k = options.index("--lettre")
-        dessins = lettre_de(dessins, ord(options[k + 1]), options[k + 2], taille, hauteur, base)
+        dessins = lettre_de(dessins, ord(options[k + 1]), options[k + 2], taille, hauteur, base, largeur)
     if "--comme" in options:                            # RF62 : la hauteur et la base de la taille maigre
         dessins, hauteur, base = comme(dessins, hauteur, base, options[options.index("--comme") + 1])
     if "--chasses" in options:                          # RF52 : les largeurs de Chrome
         k = options.index("--chasses")
         num, den = options[k + 2].split("/")
-        dessins = chasses_de(dessins, options[k + 1], taille * int(num) / int(den))
+        dessins = chasses_de(dessins, options[k + 1], (largeur or taille) * int(num) / int(den), "--jour" in options)
     if "--revue" in options:
         base += 1               # déclarée une rangée plus bas : le soulignement descend, le texte ne bouge pas (S32)
     return dessins, hauteur, base, xsize

@@ -54,6 +54,16 @@ static unsigned lire(struct Inflate *z, int n)
 /* Les bits nuls ajoutés après la fin ont-ils été pris ? (une entrée tronquée) */
 static int depasse(const struct Inflate *z) { return z->exces > z->nb_bits; }
 
+/* Seize bits dans l'ordre inverse : un code de Huffman commence par son bit de poids fort, et l'entrée se lit par les poids faibles. */
+#define E2(n) n, n + 2 * 64, n + 1 * 64, n + 3 * 64
+#define E4(n) E2(n), E2(n + 2 * 16), E2(n + 1 * 16), E2(n + 3 * 16)
+#define E6(n) E4(n), E4(n + 2 * 4), E4(n + 1 * 4), E4(n + 3 * 4)
+static const unsigned char envers[256] = {E6(0), E6(2), E6(1), E6(3)};
+#undef E2
+#undef E4
+#undef E6
+#define A_L_ENVERS(v) ((unsigned)envers[(v) & 255] << 8 | envers[(v) >> 8 & 255])
+
 /* Construit le code canonique de n symboles de longueurs données ; rend 0 si les longueurs sont incohérentes. */
 static int construire(struct InflateHuffman *h, const unsigned char *longueurs, int n)
 {
@@ -81,40 +91,34 @@ static int construire(struct InflateHuffman *h, const unsigned char *longueurs, 
         len = longueurs[i];
         if (!len) continue;
         h->symboles[place[len]++] = (unsigned short)i;
-        unsigned c = suivant_code[len]++, r = 0, k;
+        unsigned c = suivant_code[len]++, k;
         if (len > 9) continue;
-        for (k = 0; k < (unsigned)len; k++) r |= ((c >> k) & 1) << (len - 1 - k);   /* lu à l'envers */
-        for (k = r; k < 512; k += 1u << len) h->rapide[k] = (unsigned short)((i << 4) | len);
+        for (k = A_L_ENVERS(c) >> (16 - len); k < 512; k += 1u << len) h->rapide[k] = (unsigned short)((i << 4) | len);
     }
     return 1;
 }
 
-/* Un code de plus de 9 bits, bit par bit. */
-static int lent(struct Inflate *z, const struct InflateHuffman *h)
+/* Un code de plus de 9 bits, dont v tient les 15 prochains au moins, contre les codes de chaque longueur : comme dans rapide ; 0 si ce n'en est pas un. */
+static unsigned code_long(const struct InflateHuffman *h, unsigned v)
 {
-    unsigned code = 0;
     int len;
-    for (len = 1; len < 16; len++) {
-        code |= (unsigned)(z->bits & 1);
-        z->bits >>= 1;
-        z->nb_bits--;
-        if (code >= h->premier[len] && code - h->premier[len] < h->nombre[len])
-            return h->symboles[h->debut[len] + code - h->premier[len]];
-        code <<= 1;
+    v = A_L_ENVERS(v);
+    for (len = 10; len < 16; len++) {
+        const unsigned rang = (v >> (16 - len)) - h->premier[len];
+        if (rang < h->nombre[len]) return (unsigned)h->symboles[h->debut[len] + rang] << 4 | (unsigned)len;
     }
-    return -1;
+    return 0;
 }
 
-static inline int decoder(struct Inflate *z, const struct InflateHuffman *h)
+static int decoder(struct Inflate *z, const struct InflateHuffman *h)
 {
+    unsigned e;
     if (z->nb_bits < 16) remplir(z);
-    unsigned e = h->rapide[z->bits & 511];
-    if (e) {
-        z->bits >>= e & 15;
-        z->nb_bits -= (int)(e & 15);
-        return (int)(e >> 4);
-    }
-    return lent(z, h);
+    e = h->rapide[z->bits & 511];
+    if (!e && !(e = code_long(h, (unsigned)z->bits))) return -1;
+    z->bits >>= e & 15;
+    z->nb_bits -= (int)(e & 15);
+    return (int)(e >> 4);
 }
 
 /* La fenêtre pleine part au receveur. */
@@ -196,110 +200,7 @@ static void fixe(struct Inflate *z)
     construire(&z->dist, longueurs, 30);
 }
 
-/* Les symboles d'un bloc compressé, jusqu'au code de fin. L'état courant (bits, fenêtre, position) est tenu dans
-   des variables locales : chaque octet écrit dans la fenêtre, un unsigned char, obligerait sinon le compilateur
-   à relire la structure (sonde S22). */
-#define RANGER() (z->bits = bits, z->nb_bits = nb, z->pos = pos)
-#define CHARGER() (bits = z->bits, nb = z->nb_bits, exces = z->exces)
-static int symboles(struct Inflate *z)
-{
-    unsigned char *fen = z->fenetre;
-    const unsigned long masque = z->masque, taille = masque + 1;
-    const unsigned short *rapide_lit = z->lit.rapide, *rapide_dist = z->dist.rapide;
-    unsigned long bits, pos = z->pos;
-    int nb, exces, s;
-    unsigned e;
-    CHARGER();
-    for (;;) {
-        if (nb < 16) {
-            RANGER();
-            remplir(z);
-            CHARGER();
-        }
-        e = rapide_lit[bits & 511];
-        if (e) {
-            bits >>= e & 15;
-            nb -= (int)(e & 15);
-            s = (int)(e >> 4);
-        } else {
-            RANGER();
-            s = lent(z, &z->lit);
-            CHARGER();
-        }
-        if (exces && exces > nb) goto abime;
-        if (s < 256) {
-            if (s < 0) goto abime;
-            fen[pos] = (unsigned char)s;
-            pos = (pos + 1) & masque;
-            if (!pos && vider(z)) goto arret;
-            continue;
-        }
-        if (s == 256) {
-            RANGER();
-            return INFLATE_OK;
-        }
-        s -= 257;
-        if (s >= 29) goto abime;
-        unsigned long n = base_longueur[s];
-        int x = extra_longueur[s];
-        if (nb < 16 + x) {                                /* la longueur, puis la distance (15 bits au plus) */
-            RANGER();
-            remplir(z);
-            CHARGER();
-        }
-        if (x) {
-            n += bits & ((1UL << x) - 1);
-            bits >>= x;
-            nb -= x;
-        }
-        e = rapide_dist[bits & 511];
-        int d;
-        if (e) {
-            bits >>= e & 15;
-            nb -= (int)(e & 15);
-            d = (int)(e >> 4);
-        } else {
-            RANGER();
-            d = lent(z, &z->dist);
-            CHARGER();
-        }
-        if (d < 0 || d >= 30) goto abime;
-        x = extra_distance[d];
-        if (nb < x) {
-            RANGER();
-            remplir(z);
-            CHARGER();
-        }
-        unsigned long distance = base_distance[d] + (bits & ((1UL << x) - 1));
-        bits >>= x;
-        nb -= x;
-        if ((exces && exces > nb) || distance > z->deja + pos || distance > taille) goto abime;
-        unsigned long de = (pos - distance) & masque;
-        if (de + n <= taille && pos + n < taille) {       /* sans tour de fenêtre : une copie simple */
-            unsigned char *a = fen + pos;
-            const unsigned char *b = fen + de;
-            pos += n;
-            while (n--) *a++ = *b++;
-        } else {
-            while (n--) {
-                fen[pos] = fen[de];
-                pos = (pos + 1) & masque;
-                de = (de + 1) & masque;
-                if (!pos && vider(z)) goto arret;
-            }
-        }
-    }
-abime:
-    RANGER();
-    return INFLATE_ABIME;
-arret:
-    RANGER();
-    return INFLATE_ARRETE;
-}
-#undef RANGER
-#undef CHARGER
-
-/* --- vers la mémoire : la sortie est sa propre fenêtre --- */
+/* --- les symboles d'un bloc compressé --- */
 
 /* Quatre octets, le premier en bas ; à n'importe quelle adresse. */
 static inline unsigned quatre(const unsigned char *p)
@@ -319,100 +220,165 @@ typedef unsigned __attribute__((may_alias)) Long;
 #define COPIER4(a, b) do { unsigned char q_[4]; q_[0] = (b)[0], q_[1] = (b)[1], q_[2] = (b)[2], q_[3] = (b)[3]; (a)[0] = q_[0], (a)[1] = q_[1], (a)[2] = q_[2], (a)[3] = q_[3]; } while (0)
 #endif
 
-/* 25 bits d'avance au moins. Ceux du dernier octet entamé y sont aussi, au-dessus de nb : les remettre plus tard ne les change pas. */
+/* Où vont les octets, de debut à limite : tous (la sortie est sa propre fenêtre) ; tant qu'il y a la place pour un symbole de plus ; ou en rond, dans la fenêtre, qui part au receveur à chaque tour. */
+enum { EN_MEMOIRE, EN_SUITE, EN_ROND };
+#define PLUS_LONG 258                /* ce qu'un symbole donne au plus */
+#define ENTREE_AU_CALME 12           /* un symbole et ses avances n'en lisent pas plus */
+
+/* n octets, distance plus haut, à la suite de o ; 0 si elle remonte trop loin. En rond, ils peuvent être de l'autre côté du bord. */
+static inline __attribute__((always_inline)) unsigned char *copier(const struct Inflate *z, unsigned char *o, unsigned char *debut, const unsigned char *limite, unsigned long n, unsigned long distance, const int mode)
+{
+    const unsigned char *b = o - distance;
+    if (distance > (unsigned long)(o - debut)) {
+        unsigned long m;
+        if (mode != EN_ROND || !z->deja || distance > (unsigned long)(limite - debut)) return 0;
+        b = o + ((unsigned long)(limite - debut) - distance);
+        m = (unsigned long)(limite - b);
+        if (m < n) {
+            n -= m;
+            while (m--) *o++ = *b++;
+            b = debut;
+        }
+    }
+    if (distance < 4) {                                  /* un motif très court : le doubler d'abord, pour copier par quatre */
+        const unsigned char *q = b;
+        int k = distance == 1 ? 3 : (int)distance;
+        do *o++ = *q++; while (--n && --k);
+    }
+    for (; n >= 4; n -= 4, o += 4, b += 4) COPIER4(o, b);
+    while (n--) *o++ = *b++;
+    return o;
+}
+
+/* Un symbole, lentement : la fin de l'entrée ou de la place est proche. INFLATE_OK : la fin du bloc ; INFLATE_SUITE : il y en a d'autres. */
+static int un_symbole(struct Inflate *z, unsigned char **place, unsigned char *debut, const unsigned char *limite, int mode)
+{
+    unsigned char *o = *place;
+    unsigned long n, distance;
+    int s = decoder(z, &z->lit);
+    if (s < 0 || depasse(z)) return INFLATE_ABIME;
+    if (s == 256) return INFLATE_OK;
+    if (s < 256) {
+        if (o >= limite) return INFLATE_ABIME;
+        *o = (unsigned char)s;
+        *place = o + 1;
+        return INFLATE_SUITE;
+    }
+    if ((s -= 257) >= 29) return INFLATE_ABIME;
+    n = base_longueur[s] + lire(z, extra_longueur[s]);
+    s = decoder(z, &z->dist);
+    if (s < 0 || s >= 30) return INFLATE_ABIME;
+    distance = base_distance[s] + lire(z, extra_distance[s]);
+    if (depasse(z) || (mode != EN_ROND && n > (unsigned long)(limite - o))) return INFLATE_ABIME;
+    o = copier(z, o, debut, limite, n, distance, mode);
+    if (!o) return INFLATE_ABIME;
+    *place = o;
+    return INFLATE_SUITE;
+}
+
+/* L'état courant (bits, entrée) est tenu dans des variables locales : chaque octet écrit, un unsigned char, obligerait sinon le compilateur à relire la structure (sonde S22). */
 #define AVANCER()                                                   \
     do {                                                            \
-        if (fin - p >= 4) {                                         \
-            const int k_ = (32 - nb) >> 3;                          \
-            bits |= quatre(p) << nb;                                \
-            p += k_;                                                \
-            nb += 8 * k_;                                           \
-        } else {                                                    \
-            RENDRE();                                               \
-            remplir(z);                                             \
-            PRENDRE();                                              \
-        }                                                           \
-    } while (0)
-#define RENDRE() (z->bits = bits & (nb < 32 ? (1U << nb) - 1 : ~0U), z->nb_bits = nb, z->p = p)
-#define PRENDRE() (bits = (unsigned)z->bits, nb = z->nb_bits, p = z->p, fin = z->fin)
-/* arret : au plus tard où commencer un symbole, il en sort 258 octets au plus ; NULL : tout doit tenir jusqu'à limite */
-static inline __attribute__((always_inline)) int symboles_vers(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite, const unsigned char *arret)
+        const int k_ = (32 - nb) >> 3;                              \
+        bits |= quatre(p) << nb;                                    \
+        p += k_;                                                    \
+        nb += 8 * k_;                                               \
+    } while (0)                      /* 25 bits d'avance au moins. Ceux du dernier octet entamé y sont aussi, au-dessus de nb : les remettre plus tard ne les change pas. */
+#define OTER(n) (bits >>= (n), nb -= (int)(n))
+static inline __attribute__((always_inline)) int symboles_vers(struct Inflate *z, unsigned char **place, unsigned char *debut, unsigned char *limite, const int mode)
 {
-    const unsigned short *rapide_lit = z->lit.rapide, *rapide_dist = z->dist.rapide;
-    const unsigned char *p, *fin;
+    const unsigned short *const rapide_lit = z->lit.rapide, *const rapide_dist = z->dist.rapide;
     unsigned char *o = *place;
-    unsigned bits, e;
-    int nb, s, x;
-    PRENDRE();
     for (;;) {
-        unsigned long n, distance;
-        const unsigned char *b;
-        if (arret && o > arret) {
-            RENDRE();
+        int r = INFLATE_SUITE;
+        if (mode == EN_ROND) {
+            if (o >= limite) {                           /* un tour : ce qui dépasse le bord revient au début */
+                unsigned char *a = debut, *b = limite;
+                z->pos = (unsigned long)(limite - debut);
+                if (vider(z)) return INFLATE_ARRETE;
+                while (b < o) *a++ = *b++;
+                o = a;
+            }
+            z->pos = (unsigned long)(o - debut);
+        } else if (mode == EN_SUITE && limite - o < PLUS_LONG) {
             *place = o;
             return INFLATE_SUITE;
         }
-        if (nb < 20) AVANCER();
-        e = rapide_lit[bits & 511];
-        if (e) {
-            bits >>= e & 15, nb -= (int)(e & 15);
-            s = (int)(e >> 4);
+        if (z->fin - z->p < ENTREE_AU_CALME || (mode == EN_MEMOIRE && limite - o < PLUS_LONG)) {
+            r = un_symbole(z, &o, debut, limite, mode);
         } else {
-            RENDRE();
-            s = lent(z, &z->lit);
-            PRENDRE();
+            unsigned bits = (unsigned)z->bits;
+            int nb = z->nb_bits;
+            const unsigned char *p = z->p, *const calme = z->fin - ENTREE_AU_CALME;
+            unsigned char *const arret = mode == EN_ROND ? limite - 1 : limite - PLUS_LONG;   /* au plus tard où commencer un symbole */
+            do {
+                unsigned long n, distance;
+                unsigned e;
+                int s, x;
+                if (nb < 20) AVANCER();
+                e = rapide_lit[bits & 511];
+                if (!e && !(e = code_long(&z->lit, bits))) {
+                    r = INFLATE_ABIME;
+                    break;
+                }
+                OTER(e & 15);
+                s = (int)(e >> 4);
+                if (s < 256) {
+                    *o++ = (unsigned char)s;
+                    continue;
+                }
+                if (s == 256) {
+                    r = INFLATE_OK;
+                    break;
+                }
+                r = INFLATE_ABIME;                       /* sauf si tout va bien */
+                if ((s -= 257) >= 29) break;
+                n = base_longueur[s];
+                if ((x = extra_longueur[s]) != 0) {
+                    n += bits & ((1U << x) - 1);
+                    OTER(x);
+                }
+                if (nb < 15) AVANCER();
+                e = rapide_dist[bits & 511];
+                if (!e && !(e = code_long(&z->dist, bits))) break;
+                OTER(e & 15);
+                if ((s = (int)(e >> 4)) >= 30) break;
+                distance = base_distance[s];
+                if ((x = extra_distance[s]) != 0) {
+                    if (nb < x) AVANCER();
+                    distance += bits & ((1U << x) - 1);
+                    OTER(x);
+                }
+                {
+                    unsigned char *const suite = copier(z, o, debut, limite, n, distance, mode);
+                    if (!suite) break;
+                    o = suite;
+                }
+                r = INFLATE_SUITE;
+            } while (o <= arret && p <= calme);
+            z->bits = bits & (nb < 32 ? (1U << nb) - 1 : ~0U), z->nb_bits = nb, z->p = p;
         }
-        if (s < 256) {
-            if (s < 0 || (!arret && o >= limite)) break;
-            *o++ = (unsigned char)s;
-            continue;
-        }
-        if (s == 256) {
-            RENDRE();
+        if (r != INFLATE_SUITE) {
+            if (mode == EN_ROND) z->pos = (unsigned long)(o - debut);
             *place = o;
-            return depasse(z) ? INFLATE_ABIME : INFLATE_OK;
+            return r;
         }
-        s -= 257;
-        if (s >= 29) break;
-        n = base_longueur[s];
-        if ((x = extra_longueur[s]) != 0) {
-            n += bits & ((1U << x) - 1);
-            bits >>= x, nb -= x;
-        }
-        if (nb < 15) AVANCER();
-        e = rapide_dist[bits & 511];
-        if (e) {
-            bits >>= e & 15, nb -= (int)(e & 15);
-            s = (int)(e >> 4);
-        } else {
-            RENDRE();
-            s = lent(z, &z->dist);
-            PRENDRE();
-        }
-        if (s < 0 || s >= 30) break;
-        distance = base_distance[s];
-        if ((x = extra_distance[s]) != 0) {
-            if (nb < x) AVANCER();
-            distance += bits & ((1U << x) - 1);
-            bits >>= x, nb -= x;
-        }
-        if (distance > (unsigned long)(o - debut) || (!arret && n > (unsigned long)(limite - o))) break;
-        b = o - distance;
-        if (distance >= 4) for (; n >= 4; n -= 4, o += 4, b += 4) COPIER4(o, b);
-        while (n--) *o++ = *b++;
     }
-    return INFLATE_ABIME;
 }
 #undef AVANCER
-#undef RENDRE
-#undef PRENDRE
-static int symboles_memoire(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite)
+#undef OTER
+static int symboles(struct Inflate *z)
 {
-    return symboles_vers(z, place, debut, limite, 0);
+    unsigned char *o = z->fenetre + z->pos;
+    return symboles_vers(z, &o, z->fenetre, z->fenetre + z->masque + 1, EN_ROND);
 }
-static int symboles_suite(struct Inflate *z, unsigned char **place, const unsigned char *debut, unsigned char *limite)
+static int symboles_memoire(struct Inflate *z, unsigned char **place, unsigned char *debut, unsigned char *limite)
 {
-    return symboles_vers(z, place, debut, limite, limite - 258);
+    return symboles_vers(z, place, debut, limite, EN_MEMOIRE);
+}
+static int symboles_suite(struct Inflate *z, unsigned char **place, unsigned char *debut, unsigned char *limite)
+{
+    return symboles_vers(z, place, debut, limite, EN_SUITE);
 }
 
 static int stocke_memoire(struct Inflate *z, unsigned char **place, unsigned char *limite)
@@ -517,7 +483,7 @@ int gzip_suite(struct Inflate *z, unsigned char **place, const unsigned char *de
             }
             if (depasse(z)) r = INFLATE_ABIME;
         } else if (z->etape == BLOC_COMPRIME) {
-            r = symboles_suite(z, place, debut, limite);
+            r = symboles_suite(z, place, (unsigned char *)debut, limite);
             if (depasse(z)) r = INFLATE_ABIME;           /* la fin manque : des zéros à sa place, sans fin */
             else if (r == INFLATE_OK) z->etape = ENTRE_BLOCS;
         } else {

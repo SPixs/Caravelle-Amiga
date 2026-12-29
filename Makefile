@@ -6,7 +6,7 @@ PROG := $(OUT)/Caravelle
 PYTHON ?= python3
 CC_HOTE ?= cc
 CC_AMIGA ?= m68k-amigaos-gcc
-.PHONY: aide test test-scripts test-doubles test-tas test-fenetre porter rendu scripts https test-https amiga paquet clean
+.PHONY: aide test test-scripts test-doubles test-tas test-fenetre test-plans porter rendu scripts https test-https amiga paquet clean
 aide:
 	@echo "make test     les essais du cœur, sur le PC"
 	@echo "make test-scripts  des pages à scripts, exécutées et comparées à ce que montre Chrome"
@@ -68,6 +68,11 @@ test-tas:
 	mkdir -p $(OUT)/hote
 	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(OUT)/hote/tas tests/tas.c
 	$(OUT)/hote/tas
+# Les images rangées en plans de bits pour l'écran AGA (src/plans.c) : des pixels au hasard, rangés puis relus
+test-plans:
+	mkdir -p $(OUT)/hote
+	$(CC_HOTE) $(OPTIONS_HOTE) -Iinclude -fsanitize=address,undefined -o $(OUT)/hote/plans tests/plans.c src/plans.c
+	$(OUT)/hote/plans
 # L'analyseur de QuickJS lit un script par une petite fenêtre (JS_EvalSource) : le même code que d'un trait, sur des scripts tirés au hasard
 test-fenetre: $(patsubst %,$(OUT)/hote/js/qjs-%.o,$(QUICKJS))
 	$(CC_HOTE) -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -isystem js/quickjs -o $(OUT)/hote/fenetre tests/fenetre.c $^ -lm -lpthread
@@ -90,15 +95,21 @@ test-https: $(BEARSSL)/build/libbearssl.a
 	$(CC_HOTE) -O2 -g -Wall -Wextra -fsanitize=address,undefined -Ihttps -I"$(BEARSSL)/inc" -o $(OUT)/hote/test_gcmfast https/test_gcmfast.c https/gcmfast.c $<
 	$(OUT)/hote/test_gcmfast
 
-# --- Pour l'Amiga : 68020 sans coprocesseur, AmigaOS 3.0 ---
-CFLAGS := -m68020 -mnobitfield -noixemul -std=gnu99 -Os -Wall -Wno-pointer-sign -finput-charset=UTF-8 -fexec-charset=ISO-8859-1 $(PLUS)
+# --- Pour l'Amiga : 68020 sans coprocesseur, AmigaOS 3.0. -mregparm : les paramètres en registres ; ce qu'un assembleur ou le système lit sur la pile se déclare __stdargs ---
+CFLAGS := -m68020 -mnobitfield -mregparm -noixemul -std=gnu99 -Os -Wall -Wno-pointer-sign -finput-charset=UTF-8 -fexec-charset=ISO-8859-1 $(PLUS)
 CFLAGS_COEUR := $(subst -Os,-O2,$(CFLAGS))
-INCLUDES := -Iinclude -Iinclude/rivage -Icore -I$(OUT)/include -Ikit
+# Le contrat de la fenêtre de Rivage Horizon, dont les fonctions sont dans un autre programme : le même en-tête, elles sur la pile (voir -mregparm).
+CONTRAT := $(OUT)/include/rivage_ui_horizon.h
+INCLUDES := -I$(OUT)/include -Iinclude -Iinclude/rivage -Icore -Ikit
 OBJETS := $(patsubst src/%.c,$(OUT)/%.o,$(wildcard src/*.c)) $(patsubst core/%.c,$(OUT)/core/%.o,$(COEUR))
 TEXTES := $(OUT)/include/textes.h
 $(TEXTES): textes.json
 	mkdir -p $(OUT)/include
 	"$(PYTHON)" kit/catalogue.py textes.json --entete $@ --catalogues $(OUT)/Catalogs
+$(CONTRAT): include/rivage/rivage_ui_horizon.h outils/contrat_pile.py
+	mkdir -p $(OUT)/include
+	"$(PYTHON)" outils/contrat_pile.py $< > $@
+
 $(OUT)/include/alize.h: outils/alize.py
 	mkdir -p $(OUT)/include
 	"$(PYTHON)" $< $@
@@ -108,7 +119,7 @@ $(OUT)/include/icones_cadre.h: outils/icones_cadre.py
 
 $(OUT)/cadre.o: $(OUT)/include/icones_cadre.h
 $(OUT)/vue.o: $(OUT)/include/alize.h
-$(OUT)/%.o: src/%.c Makefile $(TEXTES)
+$(OUT)/%.o: src/%.c Makefile $(TEXTES) $(CONTRAT)
 	mkdir -p $(OUT)
 	$(CC_AMIGA) $(CFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 $(OUT)/core/%.o: core/%.c Makefile
@@ -132,7 +143,7 @@ $(OUT)/js/%.o: js/%.c Makefile $(TEXTES)
 	$(CC_AMIGA) $(CFLAGS_COEUR) -DHOTE_TAS $(INCLUDES) -Ijs -I$(OUT)/js -isystem js/quickjs -MMD -MP -c $< -o $@
 $(OUT)/js/qjs-%.o: js/quickjs/%.c Makefile
 	mkdir -p $(OUT)/js
-	$(CC_AMIGA) -m68020 -mnobitfield -noixemul -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -fomit-frame-pointer -D_GNU_SOURCE \
+	$(CC_AMIGA) -m68020 -mnobitfield -mregparm -noixemul -std=gnu11 -O2 -fwrapv -fno-strict-aliasing -fomit-frame-pointer -D_GNU_SOURCE \
 	    -DCONFIG_VERSION='"$(VERSION_QUICKJS)"' -w -fpermissive -Wno-incompatible-pointer-types -c $< -o $@
 $(SCRIPTS): $(OBJETS_JS) $(OUT)/js/coeur.a
 	$(CC_AMIGA) $(CFLAGS) -s -o $@ $^ "$(MATHS)" -lm
@@ -146,7 +157,7 @@ paquet: $(PROG) $(SCRIPTS) polices
 	cp js/quickjs/LICENSE $(PAQUET)/QuickJS.licence
 	cp -r $(OUT)/Catalogs $(PAQUET)/
 	cp -r $(POLICES)/* $(PAQUET)/Fonts/
-	for p in A C D G; do cp "$(LICENCE_A)" $(PAQUET)/Fonts/Caravelle$$p.licence; done
+	for p in A B C D G; do cp "$(LICENCE_A)" $(PAQUET)/Fonts/Caravelle$$p.licence; done
 	"$(PYTHON)" kit/icone.py --tool --image assets/icone.png --selection assets/icone-selection.png --stack 16384 -o $(PAQUET)/Caravelle.info
 
 clean:

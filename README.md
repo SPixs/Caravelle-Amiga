@@ -35,8 +35,9 @@ Caravelle a deux façons de mettre une page en forme :
 1. **Le moteur en arbre** sert sur les écrans d'une carte graphique (Picasso96 ou CyberGraphX) en 16 bits ou plus : PiStorm, THEA1200, carte RTG. Il suit Chrome, au pixel
    près sur la plupart des pages. Il lui faut environ 7 Mio de mémoire Fast libre en 1280 × 720, et un processeur rapide. Avec 16 Mio libres, il exécute aussi les scripts ;
    64 Mio en tout suffisent à presque tous les sites essayés, et avec 128 les plus lourds vont plus vite.
-2. **Le moteur en flux** sert partout ailleurs : écrans AGA ou ECS, 256 couleurs ou moins, peu de mémoire. Il affiche la page pendant qu'elle arrive, et il simplifie : trois
-   tailles de texte, des marges arrondies à la ligne.
+2. **Le moteur en flux** sert partout ailleurs : écrans AGA ou ECS, 256 couleurs ou moins, peu de mémoire. Il affiche la page pendant qu'elle arrive, et il simplifie : quatre
+   tailles de texte au plus, ni ombres ni positions absolues. Il est fait pour un 68020 à 28 MHz.
+   Sur un vrai A1200 (carte Blizzard 1220/4, 28 MHz, 4 Mio), lire l'article « Amiga » de Wikipédia depuis le disque demande 10 secondes, et la page d'accueil d'AmigaFrance 3.
 
 Le premier, sur un Workbench de 1024 × 720 à carte graphique :
 
@@ -54,7 +55,7 @@ Il faut un 68020 ou mieux, AmigaOS 3.0, 4 Mio de mémoire Fast, une pile TCP/IP 
 2. Copiez le tiroir `Caravelle` où vous voulez, avec tout son contenu, au besoin par-dessus une version plus ancienne : signets et réglages restent.
 3. Ouvrez-le et cliquez deux fois sur l'icône. Rien n'est à copier dans `LIBS:` : `rivagehttp.library`, qui parle au réseau, est dans le tiroir.
 
-La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle a été mis au point dans un émulateur : **vos retours sur de vraies machines comptent beaucoup.**
+La suite est dans le [guide](docs/fr/Caravelle.md). Caravelle est mis au point dans un émulateur et essayé sur un A1200 à 28 MHz : **vos retours sur d'autres vraies machines comptent beaucoup.**
 
 ## L'essayer sur un PC, sans Amiga
 

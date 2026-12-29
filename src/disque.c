@@ -5,7 +5,7 @@
 #include <proto/exec.h>
 #include "chargeur.h"
 #include "disque.h"
-#include "rivagehttp.h"
+#include "http_kit.h"
 
 #define NOM 512
 #define ENTREES 4000                                     /* un tiroir plus rempli est montré jusque-là */

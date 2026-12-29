@@ -29,10 +29,16 @@ struct JpegInfo {
 
 /* Une ligne décodée : y de 0 à la hauteur réduite - 1, rvb sur largeur pixels ; rend non zéro pour arrêter. */
 typedef int (*JpegLigne)(void *ctx, int y, const unsigned char *rvb, int largeur);
+/* Pour qui préfère les lignes d'une image à palette telles quelles (PNG, GIF ; S200) : un indice par pixel, et ses 256 couleurs, 0xRRVVBB00, les mêmes à chaque ligne, déjà fondues avec le fond. */
+typedef int (*LigneIndices)(void *ctx, int y, const unsigned char *indices, const unsigned *couleurs, int largeur);
 
+/* L'échelle demandée : 1, 2, 4 ou 8. Ou JPEG_ECRAN(x, y), pour un écran à palette (S200) : une par dimension, et une transformée deux à trois fois plus rapide, à une unité ou deux près. */
+#define JPEG_ECRAN(x, y) (256 | (x) | (y) << 4)   /* ligne reçoit des voies (trame.h) ; et avec y = -1, sans pixels, tant qu'un progressif n'en a pas à rendre : faut-il s'arrêter ? */
+#define JPEG_ECHELLE_X(e) ((e) & 256 ? (e) & 15 : (e))
+#define JPEG_ECHELLE_Y(e) ((e) & 256 ? (e) >> 4 & 15 : (e))
 /* Lit les en-têtes jusqu'au début des données : taille, composantes, travail pour cette échelle (1, 2, 4 ou 8). */
 int jpeg_info(const unsigned char *octets, unsigned long n, int echelle, struct JpegInfo *info);
-/* Décode à l'échelle demandée ; la largeur rendue est (largeur + echelle - 1) / echelle, de même pour la hauteur. */
+/* Décode à l'échelle demandée ; la largeur rendue est (largeur + x - 1) / x, pour une échelle x ; de même pour la hauteur. */
 int jpeg_decoder(const unsigned char *octets, unsigned long n, int echelle, void *travail, unsigned long taille,
                  JpegLigne ligne, void *ctx);
 /* De même, les coefficients pris rangée par rangée dans une réserve : une mémoire en miettes suffit. travail : le reste. */

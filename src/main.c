@@ -43,7 +43,7 @@
 #include "ressources.h"
 #include "scripts.h"
 #include "scripts_page.h"
-#include "rivagehttp.h"
+#include "http_kit.h"
 #include "url.h"
 #include "machine.h"
 #include "mesure.h"
@@ -177,6 +177,7 @@ struct Navigateur {
     /* Les images de la page (S21) : une à la fois, quand la page est arrivée. */
     struct Chargement *image_ch;
     unsigned image_en_cours;        /* numéro de l'image en cours de chargement, 0 sans */
+    LONG image_instant;             /* S200 : quand ses dernières rangées ont été montrées, en cinquantièmes de seconde depuis minuit */
     struct Palette *palette;        /* la palette des images, préparée à la première image */
     struct ImageVue *images;
     unsigned nb_images;
@@ -192,6 +193,10 @@ struct Navigateur {
     LONG tailles_bas;
     int tailles_reste, apprises, muette;
     int touche_images;              /* la touche I, pour cette page (elle survit à une relecture) */
+    /* S200 : les grandes images à l'écran viennent seules, celles d'ailleurs quand on y va ; images_vues, le défilement où elles ont été cherchées, plus un (0 : pas encore).
+       images_sur_touche (ENV:CaravelleImages à 0) : seulement par la touche I. */
+    LONG images_vues;
+    int images_sur_touche;
     /* RC7 : les valeurs des champs pendant une relecture (max + 1 octets chacune), et le champ en saisie + 1. */
     char *valeurs;
     ULONG valeurs_taille;
@@ -443,11 +448,11 @@ static void images_liberer(struct Navigateur *n, int garder)
                 else n->en_cours = 0;
             }
         }
-        if (n->image_ch->pixels) FreeVec(n->image_ch->pixels);
+        image_rendre(n->image_ch->pixels);
         n->image_ch->pixels = NULL;
     }
     for (i = 0; i < n->nb_images; i++)                    /* les autres pixels sont au cache */
-        if (n->images[i].a_rendre && n->images[i].pixels) FreeVec(n->images[i].pixels);
+        if (n->images[i].a_rendre) image_rendre(n->images[i].pixels);
     if (n->images) FreeVec(n->images);
     n->images = NULL;
     n->nb_images = 0;
@@ -570,6 +575,7 @@ static void couleurs(struct Navigateur *n, int page)
 {
     vue_couleurs(&n->vue, page, page ? n->palette : NULL);
     couleurs_au_besoin(n);
+    vue_couleurs_reserver(&n->vue, n->page);             /* les stylos libres aux mêmes couleurs, d'où qu'on la regarde (S200) */
 }
 
 /* Avant de dessiner ce qui vient d'arriver (S27) : la palette au besoin ; et si le fond de la page vient d'être
@@ -601,6 +607,7 @@ static int chargeur_image_pret(struct Navigateur *n, const struct Url *u)
     }
     n->image_ch->palette = n->palette;
     n->image_ch->img_rvb = (UBYTE)(n->vue.rvb != 0);   /* Horizon : couleurs vraies, sans trame (S81) */
+    n->image_ch->img_plans = n->image_ch->img_decalage = 0;
     if (!n->a_url || !url_referent(&n->url, u, n->image_ch->referent, sizeof(n->image_ch->referent)))
         n->image_ch->referent[0] = 0;                    /* RC2 : le Referer, comme les navigateurs */
     vue_fond_image(&n->vue, n->page, 0, n->image_ch->img_fond);
@@ -679,8 +686,8 @@ static int meme_site(struct Navigateur *n, const char *src)
     return !c->hote[i] && (!h[i] || h[i] == '/' || h[i] == '?' || h[i] == '#');
 }
 
-/* Lance la première image demandée, si rien d'autre n'est en cours : d'abord une du même site que la précédente,
-   dont la connexion est peut-être gardée (RC2), sinon la première dans l'ordre de la page. */
+/* Lance la première image demandée, si rien d'autre n'est en cours : d'abord celles qui sont à l'écran (S200) ; parmi elles, une du même site que la précédente, dont la
+   connexion est peut-être gardée (RC2), sinon la première dans l'ordre de la page. */
 static void image_suivante(struct Navigateur *n)
 {
     unsigned i;
@@ -690,15 +697,16 @@ static void image_suivante(struct Navigateur *n)
         return;
     }
     for (;;) {
-        unsigned k, fonds = 0;
+        unsigned k, fonds = 0, vues = 0;
         i = n->nb_images;
         for (k = 0; k < n->nb_images && n->page->nb_fonds && !fonds; k++) {
             const struct ImagePage *ik = page_image(n->page, k + 1);
             fonds = n->images[k].etat == IMAGE_DEMANDEE && ik && !ik->lignes;
         }
+        for (k = 0; k < n->nb_images && n->images_vues && !vues; k++) vues = n->images[k].etat == IMAGE_DEMANDEE && n->images[k].visible;
         for (k = 0; k < n->nb_images; k++) {
             const struct ImagePage *ik;
-            if (n->images[k].etat != IMAGE_DEMANDEE) continue;
+            if (n->images[k].etat != IMAGE_DEMANDEE || (vues && !fonds && !n->images[k].visible)) continue;
             if (i == n->nb_images) i = k;
             if ((ik = page_image(n->page, k + 1)) && !ik->lignes) {   /* RF81 : les images de fond d'abord */
                 i = k;
@@ -726,6 +734,7 @@ static void image_suivante(struct Navigateur *n)
         n->image_ch->img_largeur = im->largeur;
         n->image_ch->img_hauteur = im->hauteur;
         vue_fond_image(&n->vue, n->page, i + 1, n->image_ch->img_fond);   /* RF57 */
+        n->image_ch->img_plans = (UBYTE)(im->lignes ? vue_image_plans(&n->vue, n->page, i + 1, &n->image_ch->img_decalage) : 0);   /* S200 ; celles des fonds se répètent */
         if (!chargeur_lancer(n->image_ch, n->port, &u)) {
             n->images[i].etat = IMAGE_ECHEC;
             continue;
@@ -870,6 +879,55 @@ static void noter_cache(struct Navigateur *n, unsigned numero)
     noter(n, ligne);
 }
 
+/* S200 : les images décodées de la page dépassent leur budget : les grandes qui ne sont plus à l'écran, les plus loin d'abord, seront redemandées si on y revient. */
+static void images_reduire(struct Navigateur *n)
+{
+    int hp = n->gabarit.hauteur_pixel == 2 ? 2 : 1;
+    if (n->page->moteur || n->toutes_images || n->touche_images || !n->images_vues) return;
+    vue_images_visibles(&n->vue, n->page);
+    while (n->cache.total > n->cache.budget) {
+        const UBYTE *px = NULL;
+        LONG loin = 0, ici = 0;
+        unsigned i;
+        for (i = 0; i < n->nb_images; i++) if (n->images[i].visible) ici = (LONG)i;   /* elles sont dans l'ordre de la page */
+        for (i = 0; i < n->nb_images; i++) {
+            const struct ImagePage *im = page_image(n->page, i + 1);
+            LONG d = (LONG)i - ici;
+            if (n->images[i].etat != IMAGE_PRETE || n->images[i].visible || n->images[i].a_rendre || !im || im->hauteur * hp < PETITE) continue;
+            if (d < 0) d = -d;
+            if (!px || d > loin) px = n->images[i].pixels, loin = d;
+        }
+        if (!px) return;
+        for (i = 0; i < n->nb_images; i++)               /* la même, ailleurs à l'écran : elle reste */
+            if (n->images[i].pixels == px && n->images[i].visible) return;
+        cache_retirer(&n->cache, px);
+        for (i = 0; i < n->nb_images; i++)
+            if (n->images[i].pixels == px) n->images[i].pixels = NULL, n->images[i].etat = IMAGE_RIEN;
+    }
+}
+
+/* S200 : l'image qui se prépare a des rangées de plus : les montrer, trois à cinq fois par seconde. */
+static void image_avancer(struct Navigateur *n)
+{
+    const struct Chargement *c = n->image_ch;
+    const unsigned i = n->image_en_cours;
+    const struct ImagePage *im;
+    struct ImageVue *iv;
+    struct DateStamp ici;
+    LONG t;
+    WORD avant, pretes;
+    if (!i || i > n->nb_images || n->tailles_en_cours || !c->img_partiel || (pretes = c->img_pretes) <= (iv = &n->images[i - 1])->pretes) return;
+    if (iv->etat != IMAGE_EN_COURS || !(im = page_image(n->page, i)) || !im->lignes || im->largeur != c->img_largeur || im->hauteur != c->img_hauteur) return;
+    DateStamp(&ici);
+    t = ici.ds_Minute * 60 * TICKS_PER_SECOND + ici.ds_Tick;
+    if (iv->pretes && t >= n->image_instant && t - n->image_instant < TICKS_PER_SECOND / 5) return;
+    n->image_instant = t;
+    avant = iv->pretes;
+    iv->pixels = c->img_partiel;
+    iv->pretes = pretes;
+    vue_dessiner_rangees(&n->vue, n->page, i, avant, pretes);
+}
+
 /* Une image est revenue du chargeur. */
 static void taille_fin(struct Navigateur *n);
 
@@ -885,14 +943,16 @@ static void image_fin(struct Navigateur *n)
     if (i && i <= n->nb_images) {
         struct ImageVue *iv = &n->images[i - 1];
         const struct ImagePage *im = page_image(n->page, i);
-        UBYTE *px = n->image_ch->pixels;
+        UBYTE *px = im ? image_tasser(n->image_ch->pixels, n->image_ch->img_hauteur) : n->image_ch->pixels;
+        const LONG montrees = iv->pretes;                /* S200 : celles-là sont déjà à l'écran */
         char cle[CLE_IMAGE];
         iv->pixels = NULL;
+        iv->pretes = 0;
         iv->etat = IMAGE_ECHEC;
         if (px && im && n->image_ch->img_code == 0 && cle_image(n, im, cle, sizeof(cle))) {   /* au cache */
             const struct CacheImage *e = cache_trouver(&n->cache, cle, im->largeur, im->hauteur);
             if (e && !sur_ce_fond(n, i, e->pixels)) cle_sur_fond(n, i, cle, sizeof(cle));
-            e = cache_ajouter(&n->cache, cle, im->largeur, im->hauteur, px, octets_image(n, im->largeur, im->hauteur));
+            e = cache_ajouter(&n->cache, cle, im->largeur, im->hauteur, px, IMAGE_EN_PLANS(px) ? image_octets(px, im->largeur, im->hauteur) : octets_image(n, im->largeur, im->hauteur));
             if (e) {
                 iv->pixels = e->pixels;
                 iv->etat = IMAGE_PRETE;
@@ -902,10 +962,12 @@ static void image_fin(struct Navigateur *n)
             iv->etat = IMAGE_PRETE;
             iv->a_rendre = 1;
         }
-        vue_dessiner_image(&n->vue, n->page, i);
+        if (montrees && iv->etat == IMAGE_PRETE) vue_dessiner_rangees(&n->vue, n->page, i, montrees, im->hauteur);
+        else vue_dessiner_image(&n->vue, n->page, i);
         repetitions(n, i);
+        images_reduire(n);
     } else if (n->image_ch->pixels) {
-        FreeVec(n->image_ch->pixels);
+        image_rendre(n->image_ch->pixels);
     }
     n->image_ch->pixels = NULL;
     image_suivante(n);
@@ -922,6 +984,23 @@ static void images_demander(struct Navigateur *n, int toutes)
         const struct ImagePage *im = page_image(n->page, i + 1);
         if (n->images[i].etat != IMAGE_RIEN || !im || (n->tailles_reste && !n->images[i].visible)) continue;
         if (toutes || im->hauteur * hp < PETITE) n->images[i].etat = IMAGE_DEMANDEE;
+    }
+    image_suivante(n);
+}
+
+/* S200 : les grandes images qui sont à l'écran, sans la touche I ; celles qu'un défilement en a sorties avant leur tour ne sont plus demandées. */
+static void images_voir(struct Navigateur *n)
+{
+    unsigned i;
+    int hp = n->gabarit.hauteur_pixel == 2 ? 2 : 1;
+    if (n->page->moteur || !n->images || n->toutes_images || n->touche_images || n->images_sur_touche) return;
+    n->images_vues = n->vue.defilement + 1;
+    vue_images_visibles(&n->vue, n->page);
+    for (i = 0; i < n->nb_images; i++) {
+        const struct ImagePage *im = page_image(n->page, i + 1);
+        if (!im) continue;
+        if (n->images[i].visible && n->images[i].etat == IMAGE_RIEN) n->images[i].etat = IMAGE_DEMANDEE;
+        else if (!n->images[i].visible && n->images[i].etat == IMAGE_DEMANDEE && im->hauteur * hp >= PETITE) n->images[i].etat = IMAGE_RIEN;
     }
     image_suivante(n);
 }
@@ -1181,6 +1260,7 @@ static void nouvelle_page(struct Navigateur *n)
     n->nb_tailles = 0;
     n->tailles_en_cours = n->tailles_reste = n->apprises = 0;
     n->touche_images = 0;
+    n->images_vues = 0;
     n->relue = 0;
     n->menus = n->menus_voulus = 0;                      /* RF83 */
     n->nb_mesures = 0;
@@ -2386,6 +2466,10 @@ static void images_page(struct Navigateur *n)
             images_demander(n, 1);
             return;
         }
+        if (!n->images_sur_touche) {
+            images_voir(n);
+            return;
+        }
         n->etat_sans_touche = longueur(n->etat);
         ajouter(n->etat, sizeof(n->etat), " - ");
         ajouter(n->etat, sizeof(n->etat), TEXTE(IMAGES_TOUCHE));
@@ -2712,6 +2796,7 @@ static void taille_demander(struct Navigateur *n)
         n->image_ch->img_petite = PETITE;
         n->image_ch->img_fonds = (UBYTE)(n->vue.rvb && n->page->nb_fonds_images);   /* RF81 */
         n->image_ch->img_hp = (WORD)hp;
+        n->image_ch->img_plans = (UBYTE)vue_image_plans(&n->vue, n->page, 0, &n->image_ch->img_decalage);   /* S200 */
         if (!chargeur_lancer(n->image_ch, n->port, &u)) {
             t->largeur = -1;
             continue;
@@ -2787,11 +2872,19 @@ static void taille_fin(struct Navigateur *n)
             if (url_resoudre(&n->url, n->tailles[k].src, &u) == URL_OK && url_ecrire(&u, cle, sizeof(cle)) > 0)
                 cache_ajouter(&n->cache, cle, c->img_largeur, c->img_hauteur, px,
                               octets_image(n, c->img_largeur, c->img_hauteur));   /* il prend px */
-            else FreeVec(px);
+            else image_rendre(px);
             px = NULL;
         }
     }
-    if (px) FreeVec(px);
+    if (px) image_rendre(px);
+    if (!n->tailles_reste)                               /* S200 : une image qu'un défilement a amenée à l'écran passe avant les tailles des autres */
+        for (k = 0; k < n->nb_images; k++)
+            if (n->images[k].etat == IMAGE_DEMANDEE && n->images[k].visible) {
+                n->tailles_en_cours = 0;
+                n->tailles_reste = 1;                    /* image_suivante y revient */
+                image_suivante(n);
+                return;
+            }
     taille_demander(n);
 }
 
@@ -3116,7 +3209,7 @@ static void fin_chargement(struct Navigateur *n)
     n->journal_pret = n->journal.premier && !journal_perdu(&n->journal) && !page_tronquee(n->page);
     if (n->journal_pret) source_liberer(n);          /* le journal suffit : la copie des octets est rendue */
     couleurs_suivre(n);
-    if (page_au_pixel(n->page)) vue_dessiner(&n->vue, n->page);   /* RF90 : ses fonds ont maintenant leur hauteur */
+    if (n->vue.rvb || vue_couleurs_rapprocher(&n->vue, n->page)) vue_dessiner(&n->vue, n->page);  /* RF90 : ses fonds ont maintenant leur hauteur ; S200 : ses couleurs, leurs stylos */
     else vue_dessiner_lignes(&n->vue, n->page, n->examinees, page_nb_lignes(n->page));
     n->examinees = page_nb_lignes(n->page);
     }
@@ -4807,6 +4900,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
         }
         if (s & signal_port) {
             recevoir(n);
+            image_avancer(n);
             panneau_dessiner(&n->vue);                   /* la page a pu être peinte dessous */
         }
         if ((s & signal_port) && relecture_en_cours(n)) relecture_avancer(n);   /* la relecture en flux (S49) */
@@ -4817,6 +4911,7 @@ static void boucle(struct Navigateur *n, LONG secondes)
         }
         struct IntuiMessage *m;
         int suite;
+        LONG defile = 0;                                 /* S200 : une flèche tenue : ses répétitions déjà arrivées, d'un seul pas */
         while ((m = vue_message(&n->vue, &suite))) {
             if (suite != VUE_MESSAGE_PASSE) {             /* déjà traité par Rivage UI (Horizon, G5) */
                 vue_rendre(&n->vue, m);
@@ -4838,6 +4933,10 @@ static void boucle(struct Navigateur *n, LONG secondes)
             ULONG trace[4] = {m->Seconds, m->Micros, ((ULONG)(UWORD)x << 16) | (UWORD)y, classe ^ ((ULONG)code << 16)};
             alea_melanger(trace, sizeof(trace));
             vue_rendre(&n->vue, m);
+            if (defile && classe != IDCMP_INTUITICKS && classe != IDCMP_MOUSEMOVE && !(classe == IDCMP_RAWKEY && (code == 0x4C || code == 0x4D || code >= 0x80))) {
+                vue_defiler(&n->vue, n->page, defile);
+                defile = 0;
+            }
             if (panneau_ouvert()) {                      /* il passe avant la page */
                 int r = panneau_message(&n->vue, classe, code, x, y);
                 if (classe == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && n->sortie) {
@@ -4977,8 +5076,8 @@ static void boucle(struct Navigateur *n, LONG secondes)
                 break;
             case IDCMP_RAWKEY: {
                 LONG pas = (qualif & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT)) ? page_entiere : n->vue.hligne;
-                if (code == 0x4C) vue_defiler(&n->vue, n->page, -pas);          /* flèche haut */
-                else if (code == 0x4D) vue_defiler(&n->vue, n->page, pas);      /* flèche bas */
+                if (code == 0x4C) defile -= pas;                                /* flèche haut */
+                else if (code == 0x4D) defile += pas;                           /* flèche bas */
                 else if (code == 0x59) menu_ouvrir(n);                          /* F10 */
                 /* Comme Chrome (S57) : Alt + flèche gauche ou droite, page précédente ou suivante ; sans Alt, la vue
                    défile sur le côté dans une page plus large qu'elle. */
@@ -5057,11 +5156,12 @@ static void boucle(struct Navigateur *n, LONG secondes)
                     break;
                 }
                 if (GadToolsBase) GT_BeginRefresh(f); else BeginRefresh(f);
-                n->vue.rafraichissement = 1;          /* pas de région de découpe ici (S48) */
-                vue_cadre(&n->vue);
+                n->vue.rafraichissement = 1;          /* pas de région de découpe ici (S48) : ce qui dépasse de la page est recouvert ensuite */
                 vue_dessiner(&n->vue, n->page);
                 n->vue.rafraichissement = 0;
+                vue_cadre(&n->vue);
                 vue_etat(&n->vue, n->etat);
+                vue_barres(&n->vue, n->page);
                 if (GadToolsBase) GT_EndRefresh(f, TRUE); else EndRefresh(f, TRUE);
                 break;
             case IDCMP_INTUITICKS:
@@ -5071,6 +5171,8 @@ static void boucle(struct Navigateur *n, LONG secondes)
                 break;
             }
         }
+        if (defile && !quitter) vue_defiler(&n->vue, n->page, defile);
+        if (!quitter && n->images_vues && n->images && n->images_vues != n->vue.defilement + 1 && !n->en_cours && !relecture_en_cours(n)) images_voir(n);
         /* Horizon (G5) : la surface renouvelée après la vidange ; un rangement ou une nouvelle taille la déplace. Une
            notification du bureau peut aussi réveiller la tâche sans message. */
         if (!quitter && fenetre_changee(n)) tout_redessiner(n);
@@ -5102,11 +5204,10 @@ static int meme_nom(const char *a, const char *b)
     return !*a && !*b;
 }
 
-/* Les tailles « grand » et « très grand » de la police par défaut, livrées avec elle (S43). */
-static const char *const grandes_defaut[6] = {"CaravelleA/15", "CaravelleA/20", NULL, NULL, NULL, NULL};   /* petite : la
-                                                                                                        normale ;
-                                                                                                        titre : la
-                                                                                                        très grande */
+/* Les tailles de la police par défaut, livrées avec elle (S43) : grand, très grand, petit (la normale), titre, géant, intertitre. S200 : aux proportions de Chrome sur un écran
+   non entrelacé, aux points deux fois plus hauts que larges ; aux points carrés, le titre et les autres sont la très grande. */
+static const char *const grandes_basses[6] = {"CaravelleA/14", "CaravelleA/16", NULL, "CaravelleA/19", "CaravelleA/19", "CaravelleA/19"};
+static const char *const grandes_carrees[6] = {"CaravelleA/15", "CaravelleA/20", NULL, NULL, NULL, NULL};
 
 /* Sur un écran en couleurs vraies (Rivage Horizon, G3) : CaravelleC, DejaVu Sans à pixels
    carrés, en 18 rangées (RF56 : DejaVu Sans Condensed 16 px) ; les titres dans les mêmes proportions que CaravelleA. RF39 : le titre
@@ -5190,6 +5291,13 @@ int main(void)
         n->sortie = sortie;
         if (sortie) ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;   /* un essai n'attend personne : pas de « Volume plein » */
         n->toutes_images = toutes_images != 0;
+        {                                                /* S200 : ENV:CaravelleImages à 0 : les grandes, seulement par la touche I ; à 2 : toutes, tout de suite */
+            char quoi[4] = "";
+            GetVar((CONST_STRPTR)"CaravelleImages", (STRPTR)quoi, sizeof(quoi), 0);
+            n->images_sur_touche = quoi[0] == '0';
+            if (quoi[0] == '2') n->toutes_images = 1;
+        }
+        if (n->image_ch && !n->vue.rvb) n->image_ch->priorite = -1;   /* S200 : décoder une image ne ralentit ni le défilement ni la page */
         n->fichier_ancres = ancres ? ancres : "PROGDIR:Caravelle.ancres";
         cache_ouvrir(&n->cache, BUDGET_IMAGES, cache_allouer, cache_liberer, NULL);
         journal_ouvrir(&n->journal, allouer, liberer, NULL, SOURCE_MAX);
@@ -5207,7 +5315,7 @@ int main(void)
         minuterie_ouvrir(n);
         alea_instant();
     }
-    const char *const *grandes = police && meme_nom(police, "CaravelleA/12") ? grandes_defaut : NULL;
+    const char *const *grandes = !police || !meme_nom(police, "CaravelleA/12") ? NULL : e.facteur == 1 ? grandes_basses : grandes_carrees;
     if (n && !police_donnee && vue_couleurs_vraies(e.ecran)) {               /* G3 */
         police = "CaravelleC/18";                        /* RF52 : sur tous les écrans */
         grandes = grandes_c18;

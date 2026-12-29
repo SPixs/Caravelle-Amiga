@@ -850,7 +850,7 @@ int tt_woff(const unsigned char *d, unsigned long n, unsigned char *sortie, unsi
             struct Inflate *z = (struct Inflate *)travail;
             struct Depliage s;
             unsigned long f = lc > 2 ? inflate_fenetre(d + o) : 0;
-            if (!f || f + sizeof(struct Inflate) > TT_WOFF_TRAVAIL) return 0;
+            if (!f || f + INFLATE_MARGE + sizeof(struct Inflate) > TT_WOFF_TRAVAIL) return 0;
             s.d = sortie + pos;
             s.n = 0;
             s.max = l;

@@ -100,13 +100,40 @@ unsigned long page_empreinte(const char *src);
 /* La taille à pleine échelle d'une image d'après son adresse telle qu'écrite (S47) ; 1 si elle est connue. */
 typedef int (*TailleImage)(void *ctx, const char *src, int *largeur, int *hauteur);
 
+/* S200 : ce qui est à zéro quand un élément s'ouvre : ensemble, pour l'être d'un coup.
+   bande, mep_boite : RF90, le rectangle de son fond (NULL sans), et la mise en page de sa boîte à hauteur CSS (ou de son fond).
+   repere_mep : RF20, où son dernier enfant en ligne commence (repere_x, repere_ligne).
+   haut_boite : la hauteur CSS de sa boîte, remplissages compris (0 sans) ; ecart_flex : gap d'une rangée flex ; cale : la hauteur d'un bloc en ligne, remplissages compris ;
+   largeur_css : width en pixels.
+   trait_h : RF87, la hauteur du trait de son ::before ; fixe : RF92, un bloc fixé au haut de la fenêtre, 1 accroché à gauche, 2 à droite ; ouvert : un bloc en « display: inline »,
+   ses blocs passent à la ligne ; croit : une rangée flex, 1 : un enfant y prend la place libre, 2 : ce qui le suit va au bord droit.
+   images : RF92, ses images (ce ne sont pas des enfants pour RF15) ; texte_apres : RF90, du texte seul a suivi ses enfants (une rangée flex) ; sous_flottant : clear l'a descendu
+   sous des flottants ; image_posee : son image de fond est posée comme une image (RF35) ; boite_large : un inline-block à width, trait dit où il commence.
+   fond : sa couleur de fond (bgcolor), S26 ; bord_bas : RF15, sa bordure du bas (CSS), RF43 : son épaisseur (1 à 7 pixels), plus 8 fois sa couleur de la page (0 : celle des
+   traits) ; separe : RF51, bordure du bas fine, la hauteur de la ligne de son filet (padding-bottom, bordure, padding-top) ; remb_bas : RF55, son padding-bottom, hors des colonnes.
+   cadre : RF60, un cadre, épaisseur plus 8 fois sa couleur ; enfants : RF15, ses éléments enfants ouverts jusqu'ici (255 au plus) ; titre_premier : le premier est un titre ;
+   justifie : RF20, une rangée flex space-between (2) ou flex-end (3) ; RF48 : 5, RF31 ; RF30 : 4 pour un flottant à droite sans largeur (repere_* : où il commence) ;
+   flotte_g : RF58, un flottant à gauche rendu en ligne ; insecable : dans une case, ses blancs ne coupent pas (white-space: nowrap) ; voulue_dite : il a changé
+   Page.voulue (voulue_avant) ; sans_guillemets : un <q> dont le CSS donne les guillemets. */
+#define ELEMENT_ZEROS \
+    struct BandeFond *bande; \
+    struct MiseEnPage *mep_boite, *repere_mep; \
+    short haut_boite, ecart_flex, cale, largeur_css; \
+    unsigned char trait_h, fixe, ouvert, croit, images, texte_apres, sous_flottant, image_posee, boite_large, fond, bord_bas, separe, remb_bas, cadre, enfants, titre_premier, \
+        justifie, flotte_g, insecable, voulue_dite, sans_guillemets;
+struct ElementZeros { ELEMENT_ZEROS };
+
 struct ElementOuvert {
     unsigned char balise;
+    unsigned char court;         /* S200 : ouvert par le chemin court (page.c) : 1 ; 2, il a changé les lettres */
     unsigned char casse_avant;   /* RF29 : text-transform avant lui (dans l'octet libre avant effets) */
     unsigned long effets;        /* ce qu'il faut défaire en le refermant */
+    union {
+        struct { ELEMENT_ZEROS };
+        struct ElementZeros zeros;
+    };
     short marge_avant;
     short droite_avant;          /* le bord droit de la zone avant lui (RF4) */
-    unsigned char flotte_g;      /* RF58 : un flottant à gauche rendu en ligne */
     short fond_d;                /* RF57 : et son bord droit */
     short fond_x;                /* RF5 : le bord gauche de sa bande de fond (celui de sa boîte, sinon la marge d'avant) */
     unsigned char famille_avant; /* RF85 : la famille et l'interlettrage avant lui (Page.famille, Page.espacement) */
@@ -115,47 +142,31 @@ struct ElementOuvert {
     long interligne_avant;       /* RF11 : le line-height avant lui (Page.interligne) */
     short ligne_bloc_avant;
     short espace_apres;          /* RF5 : lignes vides après lui (margin-bottom), -1 : celles de sa balise ; RF90 : des pixels */
-    struct BandeFond *bande;     /* RF90 : le rectangle de son fond, et sa mise en page ; NULL sans */
-    struct MiseEnPage *mep_boite;   /* celle de sa boîte à hauteur CSS (ou de son fond) */
     unsigned long ligne_boite;   /* ses premières lignes, et le fond d'avant elles, pour les descendre au milieu */
     struct BandeFond *bande_boite;
     unsigned char boite_milieu;
     unsigned long posees;        /* RF90 : les lignes de sa mise en page à son ouverture */
     long y_boite;                /* l'ordonnée de sa boîte, et sa hauteur CSS, remplissages compris (0 sans) */
-    short haut_boite, ecart_flex;   /* gap d'une rangée flex */
     unsigned char marge_cases;   /* RF90 : cellpadding d'un tableau */
-    unsigned char boite_large;   /* RF90 : un inline-block à width : trait dit où il commence */
-    unsigned char image_posee;   /* RF90 : son image de fond est posée comme une image (RF35) */
-    unsigned char sous_flottant; /* RF90 : clear l'a descendu sous des flottants */
-    unsigned char texte_apres;   /* RF90 : du texte seul a suivi ses enfants (une rangée flex) */
     unsigned char texte_centre;  /* RF87 : text-align: center sur lui, pour une icône */
-    unsigned char images;        /* RF92 : ses images (ce ne sont pas des enfants pour RF15) */
-    unsigned char fixe;          /* RF92 : un bloc fixé au haut de la fenêtre : 1 accroché à gauche, 2 à droite */
-    short fixe_haut, cale;       /* cale : la hauteur d'un bloc en ligne, remplissages compris, 0 sans */
-    unsigned char trait_h, trait_couleur;    /* RF87 : le trait de son ::before (0 : aucun) : où l'élément commence, sa place */
-    short trait_x, trait_l, trait_dy, largeur_css;   /* largeur_css : width en pixels, 0 sans */
+    signed char coupe_avant;     /* S200 : un bloc à hauteur maximale : celui qui l'était avant lui dans la pile (Page.coupe) ; son bas, dans la mise en page coupe_mep */
+    long coupe_y;
+    struct MiseEnPage *coupe_mep;
+    short large_case;            /* S200 : la largeur demandée d'une case d'un tableau en colonnes, 0 sans */
+    short fixe_haut;
+    unsigned char trait_couleur; /* RF87 : le trait de son ::before (trait_h) : où l'élément commence, sa place */
+    short trait_x, trait_l, trait_dy;
     struct Marque trait;
     unsigned short lien_avant;
     unsigned short compteur;     /* <ol> : numéro du prochain <li> ; 0 pour <ul> */
     unsigned char couleur_avant; /* la couleur du texte avant lui (S26) */
-    unsigned char fond;          /* sa couleur de fond (bgcolor), 0 sans (S26) */
-    unsigned char bord_bas;      /* RF15 : sa bordure du bas se voit (CSS) : 0 sinon ; RF43 : son épaisseur (1 à 7
-                                    pixels ; 1 : fine, le trait d'avant), plus 8 fois sa couleur de la page (0 : celle
-                                    des traits) */
-    unsigned char remb_bas;      /* RF55 : son padding-bottom en pixels, hors des colonnes */
-    unsigned char separe;        /* RF51 : bordure du bas fine, la hauteur de la ligne de son filet (padding-bottom,
-                                    bordure, padding-top), 0 sinon */
-    unsigned char cadre, cadre_h;   /* RF60 : un cadre : épaisseur plus 8 fois sa couleur (0 sans), hauteur */
+    long voulue_avant;           /* S200 : Page.voulue avant lui (voulue_dite) */
+    unsigned char cadre_h;       /* RF60 : la hauteur de son cadre */
     short cadre_l;               /* RF60 : sa largeur */
     unsigned long cadre_ligne;   /* RF60 : la ligne de la mise en page où il commence */
-    unsigned char enfants;       /* RF15 : ses éléments enfants ouverts jusqu'ici (255 au plus) */
-    unsigned char titre_premier; /* RF15 : son premier élément enfant est un titre (h1 à h6) */
     unsigned char niveau_col;    /* RF17 : le niveau de rangée de sa colonne (F_COLONNE) */
-    unsigned char justifie;      /* RF20 : une rangée flex space-between (2) ou flex-end (3) ; RF48 : 5, RF31 ; RF30 : 4 pour un flottant
-                                    à droite sans largeur (repere_* : où il commence) */
     short repere_x;              /* RF20 : où son dernier enfant en ligne commence (mep_repere), dans repere_mep */
     unsigned long repere_ligne;
-    struct MiseEnPage *repere_mep;
     /* RF16 : un tableau, son numéro et ses rangées ; une rangée (tr), son rang dans son tableau, le numéro de celui-ci,
        si sa case de contenu est venue, et les largeurs des cases à largeur qui l'ont suivie (colonnes à droite).
        RF23 : pour un tableau, contenu_vu dit qu'un tableau intérieur l'a déroulé, droites[0] le plus de rangées de ses
@@ -168,6 +179,7 @@ struct ElementOuvert {
     unsigned char taille_avant;  /* la taille du texte avant lui (S44) */
     unsigned char alignement_avant;   /* l'alignement des lignes avant lui (S52) */
     unsigned char alignement_html_avant;   /* RF5 : celui du HTML avant lui */
+    unsigned char aligne_css_avant;
     signed char gras_avant, italique_avant, souligne_avant, pre_avant;   /* les styles de texte avant lui (RC5) */
     signed char sans_marque_avant;
     unsigned long produits_avant;   /* RF83 : Page.produits à son ouverture (un bouton de menu) */
@@ -178,7 +190,7 @@ struct ElementOuvert {
    colonnes, ses zones nommées (CSS_ZONES*) et la colonne du prochain enfant placé d'office. */
 #define PAGE_GRILLES 4
 struct GrilleCss {
-    short niveau, marge, largeur, ecart, suivante, nb;
+    short niveau, marge, largeur, ecart, suivante, nb, egales;   /* egales : S200, autant de pistes égales, 0 sans (pistes n'en dit rien) */
     unsigned short pistes[4];
     unsigned long zones[4];
     /* RF80 : contenu : des pistes à la taille de leur contenu, à côté de pistes en fr (1) ou seules et centrées (2) ; elles
@@ -239,11 +251,13 @@ struct Page {
     int case_flottante;          /* RF13 : l'indice de la rangée de tableau (tr) dont les colonnes sont devenues un
                                     flottant de la page, que sa fin dégage ; -1 sans */
     int dans_ligne;              /* RF4 : blocs en ligne ouverts (F_EN_LIGNE) : leur contenu reste en ligne */
+    long voulue;                 /* S200 : la couleur que le CSS veut pour le texte courant, écartée parce qu'elle ne se lisait pas sur le fond d'alors ; -1 sans */
     int police;                  /* RF5 : la taille de police courante, en dixièmes de pixel (160 : 16 pixels) */
     unsigned char famille;       /* RF85 : LISSE_SANS, LISSE_SERIF ou LISSE_MONO */
     int espacement;              /* RF85 : letter-spacing, en 64es de pixel */
     int standard;                /* RF90 : la page n'est pas dans le mode « quirks » de Chrome */
     int ligne_bloc;              /* RF90 : le line-height du bloc courant, en pixels : une ligne n'est pas plus basse ; 0 sans */
+    short il;                    /* S200 : l'interligne du texte courant, -1 quand il faut le refaire (page.c, interligne_px) */
     long interligne;             /* RF11 : le line-height courant : CSS_IL_NORMAL, CSS_IL_FACTEUR (hérité comme
                                     facteur) ou des dixièmes de pixel */
     int centre_blocs;            /* RF5 : <center> ou align=center ouverts : ils centrent aussi les blocs (text-align non) */
@@ -279,6 +293,7 @@ struct Page {
        nav : l'indice dans la pile du menu ouvert dont le premier lien est attendu, -1 sans ; navs : l'empreinte du premier
        lien de ceux déjà montrés. */
     int menus, boutons_menu, nav, nb_navs;
+    int coupe;                   /* S200 : l'élément ouvert à hauteur maximale le plus proche (sa place dans la pile), -1 sans */
     unsigned long produits, navs[PAGE_NAVS];
     int tete_px;
     unsigned long tete_lignes;
@@ -288,13 +303,14 @@ struct Page {
     /* La colonne à gauche (S28) : rien, la première case d'une rangée déroulée mise de côté, ses lignes en attente
        de la case suivante, ou la colonne posée (la case suivante est à sa droite) ; la rangée et la case en jeu
        (indices dans la pile). */
-    int colonne, colonne_tr, colonne_td;
+    int colonne, colonne_tr, colonne_td, colonne_fond;
     /* Les formulaires et les champs (S38) ; formulaire : celui qui est ouvert, -1 sans. */
     struct Formulaire formulaires[PAGE_FORMULAIRES];
     int nb_formulaires, formulaire;
     int taille;                  /* la taille du texte en cours : 0 normal, 1 grand, 2 très grand (S44) */
     int alignement;              /* des lignes en cours : ALIGNE_* de html.h (S52) */
     int alignement_html;         /* RF5 : celui qui vient du HTML (<center>, align) : seul il place un tableau (S53) */
+    int aligne_css;              /* S200 : alignement vient de text-align : un tableau en hérite, pas de l'autre (comme Chrome) */
     int valign_rangee;           /* le valign de la rangée ouverte : VALIGNE_* (S54) */
     unsigned nb_tableaux;        /* les <table> ouverts, pour numéroter leurs mesures (S56) */
     int largeur_page;            /* la largeur de la page élargie, connue d'une lecture précédente ; 0 sans (S56) */

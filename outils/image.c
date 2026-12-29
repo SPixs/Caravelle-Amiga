@@ -35,7 +35,10 @@ static int ligne(void *ctx, int y, const unsigned char *rvb, int largeur)
     (void)y;
     struct Sortie *s = (struct Sortie *)ctx;
     if (s->trame) {
-        trame_ligne(s->trame, rvb, s->stylos);
+        static unsigned voies[16384];
+        int x;
+        for (x = 0; x < largeur; x++) voies[x] = VOIES(rvb[3 * x], rvb[3 * x + 1], rvb[3 * x + 2]);
+        trame_ligne(s->trame, voies, s->stylos);
         return fwrite(s->stylos, 1, (size_t)largeur, s->f) != (size_t)largeur;
     }
     return fwrite(rvb, 3, (size_t)largeur, s->f) != (size_t)largeur;
@@ -196,9 +199,9 @@ int main(int argc, char **argv)
     if (!s.f || !travail) return 2;
     int ow = (info.largeur + echelle - 1) / echelle, oh = (info.hauteur + echelle - 1) / echelle;
     struct Trame t;
-    short *erreurs = 0;
+    unsigned *erreurs = 0;
     if (trame) {
-        erreurs = malloc(sizeof(short) * 2 * (size_t)(ow + 2) * 3);
+        erreurs = malloc(sizeof(*erreurs) * (size_t)ow);
         s.stylos = malloc((size_t)ow);
         trame_ouvrir(&t, &palette, ow, erreurs);
         s.trame = &t;

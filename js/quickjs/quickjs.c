@@ -19796,10 +19796,11 @@ typedef enum {
 /* Without a coprocessor, the assembly of ../doubles.c takes two numbers where they are, the last two of the stack, and puts
    the result in place of the first. 0: an unusual case, nothing is done. */
 #if defined(__mc68020__) && defined(JS_NAN_BOXING)
-int js_direct_add(JSValue *sp);
-int js_direct_sub(JSValue *sp);
-int js_direct_mul(JSValue *sp);
-int js_direct_shr(JSValue *sp);
+/* they read their argument on the stack, whatever -mregparm says */
+__stdargs int js_direct_add(JSValue *sp);
+__stdargs int js_direct_sub(JSValue *sp);
+__stdargs int js_direct_mul(JSValue *sp);
+__stdargs int js_direct_shr(JSValue *sp);
 #else
 #define js_direct_shr(sp) 0
 #define js_direct_add(sp) 0

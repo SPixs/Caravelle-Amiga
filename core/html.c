@@ -4,6 +4,7 @@
  * les attributs utiles à l'affichage sont gardés (href, alt) et ceux qui choisissent le jeu de caractères
  * (charset, content, http-equiv de <meta>). */
 #include "html.h"
+#include "bits.h"
 #include "lisse.h"
 #include "symboles.h"
 
@@ -35,33 +36,40 @@ static int comparer(const char *a, int n, const char *b)
     return b[n] ? -1 : 0;
 }
 
-/* Les noms sont triés : la tranche de chaque première lettre, et la longueur de chaque nom, calculées une fois ;
-   la recherche ne compare que les noms de même première lettre et de même longueur (S62). */
-static unsigned char tranche[27], longueurs[B_NOMBRE], tranches_pretes;
+/* S200 : les noms connus sont rangés par une clé de leur première lettre, de celle du milieu et de la dernière : presque toujours, un seul reste à comparer. */
+#define CLE_BALISE(a, n) (((unsigned char)(a)[0] * 4U + (unsigned char)(a)[(n) >> 1] * 2U + (unsigned char)(a)[(n) - 1] * 9U) & 127)
+#define CLE_ATTRIBUT(a, n) (((unsigned char)(a)[0] * 4U + (unsigned char)(a)[(n) >> 1] * 8U + (unsigned char)(a)[(n) - 1] + (unsigned)(n) * 16U) & 127)
+
+static int longueur_nom(const char *nom)
+{
+    int n = 0;
+    while (nom[n]) n++;
+    return n;
+}
+
+static inline int memes_lettres(const char *a, const char *b, int n)
+{
+    while (n--) if (*a++ != *b++) return 0;
+    return 1;
+}
 
 enum Balise balise_nommee(const char *nom, int n)
 {
-    int k, f;
-    if (!tranches_pretes) {
-        for (k = 1; k < B_NOMBRE; k++) {
-            int c = noms_balises[k][0] - 'a', m = 0;
-            while (noms_balises[k][m]) m++;
+    static unsigned char tete[128], suite[B_NOMBRE], longueurs[B_NOMBRE], pret;
+    int k;
+    if (!pret) {
+        for (k = B_ICONE - 1; k > 0; k--) {              /* ce qui suit n'est pas un nom de page */
+            const int m = longueur_nom(noms_balises[k]);
+            unsigned char *q = &tete[CLE_BALISE(noms_balises[k], m)];
             longueurs[k] = (unsigned char)m;
-            if (c >= 0 && c < 26 && !tranche[c]) tranche[c] = (unsigned char)k;
+            suite[k] = *q;
+            *q = (unsigned char)k;
         }
-        tranche[26] = B_NOMBRE;
-        for (k = 25; k >= 0; k--) if (!tranche[k]) tranche[k] = tranche[k + 1];
-        tranches_pretes = 1;
+        pret = 1;
     }
-    if (n <= 0 || nom[0] < 'a' || nom[0] > 'z') return B_AUTRE;
-    f = nom[0] - 'a';
-    for (k = tranche[f]; k < tranche[f + 1]; k++) {
-        const char *b = noms_balises[k];
-        int i;
-        if (longueurs[k] != n) continue;
-        for (i = 1; i < n && nom[i] == b[i]; i++) {}
-        if (i == n) return (enum Balise)k;
-    }
+    if (n > 0)
+        for (k = tete[CLE_BALISE(nom, n)]; k; k = suite[k])
+            if (longueurs[k] == n && memes_lettres(nom, noms_balises[k], n)) return (enum Balise)k;
     return B_AUTRE;
 }
 
@@ -121,8 +129,7 @@ void jeton_par_defaut(struct Jeton *j)
 void jeton_remettre(struct Jeton *t, unsigned long m)
 {
     int f;
-    for (f = 0; m; f++, m >>= 1) {
-        if (!(m & 1)) continue;
+    CHAQUE_BIT(f, m) {
         switch (f) {
         case JC_AUTO: t->auto_fermante = 0; break;
         case JC_TEXTE: t->texte = 0; t->longueur = 0; break;
@@ -202,8 +209,7 @@ unsigned long jeton_champs_hors_defaut(const struct Jeton *t)
 static void champs_remettre(struct LecteurHtml *l, unsigned long m)
 {
     int f;
-    for (f = 0; m; f++, m >>= 1) {
-        if (!(m & 1)) continue;
+    CHAQUE_BIT(f, m) {
         switch (f) {
         case JC_HREF: l->a_href = 0; break;
         case JC_HREF_TRONQUE: l->href_tronque = 0; break;
@@ -262,13 +268,15 @@ void html_ouvrir(struct LecteurHtml *l, RecepteurJeton recepteur, void *ctx)
     l->inconnu = l->inconnu_valeur = 0;
     l->css = &l->css_propre;
     css_ouvrir(l->css, 0, 0);
+    l->rang_attr = -2;
+    l->rangs_noms = -1;
     l->css_relu = 0;
     l->rel_feuille = l->arret = 0;
     l->feuille[0] = 0;
     l->n_pile_css = l->pile_css_trop = 0;
     l->html_police_vue = 0;
     l->racine = 160;
-    l->fratrie[0].nb = 0;
+    l->fratrie[0].nb = l->fratrie[0].sortes = 0;
     l->fratrie[0].a = 0;
     l->fratrie[0].resume = 0;
     l->nb_attrs_css = 0;
@@ -284,12 +292,14 @@ void html_css(struct LecteurHtml *l, struct Reserve *reserve, int largeur)
 {
     l->css = &l->css_propre;
     css_ouvrir(l->css, reserve, largeur);
+    l->rangs_noms = -1;
 }
 
 void html_css_externe(struct LecteurHtml *l, struct Css *c, int relu)
 {
     l->css = c;
     l->css_relu = relu;
+    l->rangs_noms = -1;
 }
 
 const char *html_feuille(const struct LecteurHtml *l)
@@ -310,7 +320,7 @@ static void vider_texte(struct LecteurHtml *l)
 {
     struct Jeton *j = &l->jeton;                         /* gardé à ses valeurs par défaut (S66) */
     if (!l->n_texte) return;
-    if (l->n_pile_css && l->pile_css[l->n_pile_css - 1].ferme) {   /* hors <summary> d'un <details> fermé (RC5) */
+    if (l->n_pile_css && (l->pile_css[l->n_pile_css - 1].ferme || l->pile_css[l->n_pile_css - 1].tait)) {   /* hors <summary> d'un <details> fermé (RC5) ; caché (S200) */
         l->n_texte = 0;
         return;
     }
@@ -389,6 +399,8 @@ static void ajouter_valeur(struct LecteurHtml *l, unsigned long c)
     for (i = 0; i < n; i++) l->valeur[l->n_valeur++] = o[i];
 }
 
+static inline void copier_lettres(char *dest, const char *source, int n) { while (n-- > 0) *dest++ = *source++; }
+
 static void copier(char *dest, int max, int *n_dest, const char *source, int n)
 {
     if (n > max - 1) n = max - 1;
@@ -409,6 +421,7 @@ static void debut_balise(struct LecteurHtml *l, int fermante)
     l->n_charset = l->n_content = l->n_http_equiv = 0;
     l->id_balise = B_AUTRE;
     l->id_attr = -1;
+    l->rang_attr = -2;
     l->id_css = 0;                                       /* RC5 */
     l->nb_attrs_css = 0;                                 /* RF1 */
     l->nb_classes_css = 0;
@@ -447,59 +460,66 @@ enum {
     A_BACKGROUND, A_ARIA, A_TITLE, A_ROLE, A_NB        /* RF81, RF83, RF84 */
 };
 
-static int attribut_lu(struct LecteurHtml *l)
+static int __attribute__((noinline)) attribut_cherche(struct LecteurHtml *l)
 {
-    const char *a = l->attr;
-    if (l->id_attr >= 0) return l->id_attr;
-    switch (l->n_attr) {
-    case 2: l->id_attr = !comparer(a, 2, "id") ? A_ID : A_AUTRE; break;
-    case 3:
-        l->id_attr = !comparer(a, 3, "alt") ? A_ALT : !comparer(a, 3, "src") ? A_SRC : !comparer(a, 3, "rel") ? A_REL
-                     : A_AUTRE;
-        break;
-    case 4:
-        l->id_attr = !comparer(a, 4, "href") ? A_HREF : !comparer(a, 4, "type") ? A_TYPE : !comparer(a, 4, "name") ? A_NAME
-                     : !comparer(a, 4, "size") ? A_SIZE : !comparer(a, 4, "lang") ? A_LANG : !comparer(a, 4, "open") ? A_OPEN
-                     : !comparer(a, 4, "text") ? A_TEXT : !comparer(a, 4, "link") ? A_LINK : !comparer(a, 4, "role") ? A_ROLE
-                     : A_AUTRE;
-        break;
-    case 5:
-        l->id_attr = !comparer(a, 5, "value") ? A_VALUE : !comparer(a, 5, "align") ? A_ALIGN : !comparer(a, 5, "width") ? A_WIDTH
-                     : !comparer(a, 5, "style") ? A_STYLE : !comparer(a, 5, "color") ? A_COLOR
-                     : !comparer(a, 5, "class") ? A_CLASS : !comparer(a, 5, "media") ? A_MEDIA : !comparer(a, 5, "title") ? A_TITLE
-                     : A_AUTRE;
-        break;
-    case 6:
-        l->id_attr = !comparer(a, 6, "action") ? A_ACTION : !comparer(a, 6, "method") ? A_METHOD
-                     : !comparer(a, 6, "valign") ? A_VALIGN : !comparer(a, 6, "nowrap") ? A_NOWRAP
-                     : !comparer(a, 6, "hidden") ? A_HIDDEN : !comparer(a, 6, "height") ? A_HEIGHT : A_AUTRE;
-        break;
-    case 7:
-        l->id_attr = !comparer(a, 7, "charset") ? A_CHARSET : !comparer(a, 7, "content") ? A_CONTENT
-                     : !comparer(a, 7, "colspan") ? A_COLSPAN : !comparer(a, 7, "bgcolor") ? A_BGCOLOR : A_AUTRE;
-        break;
-    case 8: l->id_attr = !comparer(a, 8, "hreflang") ? A_HREFLANG : A_AUTRE; break;
-    case 9:
-        l->espace_cases = 1;                                                             /* RF91 */
-        l->id_attr = !comparer(a, 9, "maxlength") ? A_MAXLENGTH : !comparer(a, 9, "topmargin") ? A_CASES : A_AUTRE;
-        break;
-    case 10:
-        l->espace_cases = 0;
-        l->id_attr = !comparer(a, 10, "http-equiv") ? A_HTTP_EQUIV : !comparer(a, 10, "leftmargin") ? A_CASES : !comparer(a, 10, "background") ? A_BACKGROUND
-                     : !comparer(a, 10, "aria-label") ? A_ARIA : A_AUTRE;
-        break;
-    case 11:
-        l->espace_cases = !comparer(a, 11, "cellspacing");                             /* RF90 */
-        l->id_attr = !comparer(a, 11, "placeholder") ? A_PLACEHOLDER
-                     : l->espace_cases || !comparer(a, 11, "cellpadding") || !comparer(a, 11, "marginwidth") ? A_CASES : A_AUTRE;
-        break;   /* RF46 */
-    case 12:
-        l->espace_cases = 1;
-        l->id_attr = !comparer(a, 12, "marginheight") ? A_CASES : A_AUTRE;
-        break;
-    default: l->id_attr = A_AUTRE; break;
+    static const struct { const char *nom; unsigned char id, espace; } connus[] = {   /* espace : cellspacing et marginheight, plutôt que cellpadding et marginwidth (RF90) ; rowspan, plutôt que colspan (S200) */
+        {"", A_AUTRE, 0}, {"id", A_ID, 0}, {"alt", A_ALT, 0}, {"src", A_SRC, 0}, {"rel", A_REL, 0}, {"href", A_HREF, 0}, {"type", A_TYPE, 0}, {"name", A_NAME, 0},
+        {"size", A_SIZE, 0}, {"lang", A_LANG, 0}, {"open", A_OPEN, 0}, {"text", A_TEXT, 0}, {"link", A_LINK, 0}, {"role", A_ROLE, 0}, {"value", A_VALUE, 0},
+        {"align", A_ALIGN, 0}, {"width", A_WIDTH, 0}, {"style", A_STYLE, 0}, {"color", A_COLOR, 0}, {"class", A_CLASS, 0}, {"media", A_MEDIA, 0}, {"title", A_TITLE, 0},
+        {"action", A_ACTION, 0}, {"method", A_METHOD, 0}, {"valign", A_VALIGN, 0}, {"nowrap", A_NOWRAP, 0}, {"hidden", A_HIDDEN, 0}, {"height", A_HEIGHT, 0},
+        {"charset", A_CHARSET, 0}, {"content", A_CONTENT, 0}, {"colspan", A_COLSPAN, 0}, {"rowspan", A_COLSPAN, 1}, {"bgcolor", A_BGCOLOR, 0}, {"hreflang", A_HREFLANG, 0},
+        {"maxlength", A_MAXLENGTH, 0}, {"topmargin", A_CASES, 1}, {"http-equiv", A_HTTP_EQUIV, 0}, {"leftmargin", A_CASES, 0}, {"background", A_BACKGROUND, 0},
+        {"aria-label", A_ARIA, 0}, {"placeholder", A_PLACEHOLDER, 0}, {"cellspacing", A_CASES, 1}, {"cellpadding", A_CASES, 0}, {"marginwidth", A_CASES, 0},
+        {"marginheight", A_CASES, 1}
+    };
+    enum { NB = sizeof(connus) / sizeof(connus[0]) };
+    static unsigned char tete[128], suite[NB], longueurs[NB], pret;
+    const char *const a = l->attr;
+    const int n = l->n_attr;
+    int k;
+    if (!pret) {
+        for (k = NB - 1; k > 0; k--) {
+            const int m = longueur_nom(connus[k].nom);
+            unsigned char *q = &tete[CLE_ATTRIBUT(connus[k].nom, m)];
+            longueurs[k] = (unsigned char)m;
+            suite[k] = *q;
+            *q = (unsigned char)k;
+        }
+        pret = 1;
     }
+    l->id_attr = A_AUTRE;
+    if (n > 0)
+        for (k = tete[CLE_ATTRIBUT(a, n)]; k; k = suite[k])
+            if (longueurs[k] == n && memes_lettres(a, connus[k].nom, n)) {
+                l->espace_cases = connus[k].espace;
+                l->id_attr = connus[k].id;
+                break;
+            }
     return l->id_attr;
+}
+
+static inline int attribut_lu(struct LecteurHtml *l) { return l->id_attr >= 0 ? l->id_attr : attribut_cherche(l); }
+
+typedef char attrs_connus_assez[A_NB <= HTML_ATTRS_CONNUS ? 1 : -1];
+
+/* S200 : le rang de l'attribut en cours parmi ceux que les règles regardent, -1 sinon : cherché une fois par attribut ; pour un nom connu, une fois tout court. */
+static int rang_lu(struct LecteurHtml *l)
+{
+    if (l->rang_attr == -2) {
+        const int a = attribut_lu(l), connu = a != A_AUTRE && a != A_CASES;   /* A_CASES : cellpadding, cellspacing… */
+        if (l->rangs_noms != l->css->nb_noms_attrs) {
+            int i;
+            for (i = 0; i < A_NB; i++) l->rangs_connus[i] = -2;
+            l->rangs_noms = l->css->nb_noms_attrs;
+        }
+        if (!connu || l->rangs_connus[a] == -2) {
+            l->rang_attr = css_rang_attribut(l->css, css_empreinte(l->attr, l->n_attr));
+            if (connu) l->rangs_connus[a] = (signed char)l->rang_attr;
+        } else {
+            l->rang_attr = l->rangs_connus[a];
+        }
+    }
+    return l->rang_attr;
 }
 
 /* Les seuls attributs dont la valeur est gardée (fin_attribut) ; les autres sont sautés sans être recopiés. */
@@ -508,8 +528,7 @@ static int attribut_utile(struct LecteurHtml *l)
     int b = l->id_balise;
     l->valeur_max = attribut_lu(l) == A_CLASS ? HTML_CLASSES_MAX : HTML_VALEUR_MAX;   /* RF75 */
     if (b == B_HTML && !l->fermante) return 1;           /* RF64 : ceux de la racine, pour ses variables */
-    if (l->css->nb_noms_attrs && css_attribut_regarde(l->css, css_empreinte(l->attr, l->n_attr)))
-        return 1;                                        /* un sélecteur [attr] le regarde (RF1) */
+    if (l->css->nb_noms_attrs && rang_lu(l) >= 0) return 1;                       /* un sélecteur [attr] le regarde (RF1) */
     switch (attribut_lu(l)) {
     case A_TYPE: return b == B_INPUT || b == B_BUTTON;
     case A_MAXLENGTH: case A_PLACEHOLDER: return b == B_INPUT;                          /* S38, RF46 */
@@ -640,137 +659,152 @@ static const unsigned long champs_attribut[A_NB] = {
    « hamburger », « nav icon ») : « menu » ou « nav », et de quoi l'ouvrir. */
 static int dit_menu(const char *v, int n)
 {
-    static const char *const quoi[] = {"menu", "nav"}, *const ouvre[] = {"toggle", "button", "btn", "icon", "open", "trigger"};
-    int i, q, menu = 0, ouvrir = 0;
-    for (i = 0; i < n; i++) {
-        for (q = 0; q < 2; q++) menu |= commence_par(v + i, n - i, quoi[q]);
-        for (q = 0; q < 6; q++) ouvrir |= commence_par(v + i, n - i, ouvre[q]);
-        if (commence_par(v + i, n - i, "hamburger")) return 1;
+    int i, menu = 0;
+    for (i = 0; i < n && !menu; i++) {                   /* presque aucun nom ne le dit : trois lettres à chercher (S200) */
+        const char c = v[i] | 32;
+        if (c == 'm') menu = commence_par(v + i, n - i, "menu");
+        else if (c == 'n') menu = commence_par(v + i, n - i, "nav");
+        else if (c == 'h' && commence_par(v + i, n - i, "hamburger")) return 1;
     }
-    return menu && ouvrir;
+    for (i = 0; i < n && menu; i++) {
+        const char *q = v + i;
+        const int r = n - i;
+        switch (*q | 32) {
+        case 't': if (commence_par(q, r, "toggle") || commence_par(q, r, "trigger")) return 1; break;
+        case 'b': if (commence_par(q, r, "button") || commence_par(q, r, "btn")) return 1; break;
+        case 'i': if (commence_par(q, r, "icon")) return 1; break;
+        case 'o': if (commence_par(q, r, "open")) return 1; break;
+        case 'h': if (commence_par(q, r, "hamburger")) return 1; break;
+        }
+    }
+    return 0;
 }
 
-static void fin_attribut(struct LecteurHtml *l)
+/* L'attribut est lu ; sa valeur, longue de nl, est en lue : le tampon du lecteur, ou la page même (S200). */
+static void attribut_fini(struct LecteurHtml *l, const char *lue, const int nl)
 {
     int n = l->n_attr, b = l->id_balise, a = attribut_lu(l);   /* une fois par attribut (S62) */
     l->poses |= champs_attribut[a];
     if (b == B_HTML && !l->fermante && n > 0 && l->css->nb_racine_attrs < CSS_RACINE_ATTRS) {   /* RF64 */
         struct Css *c = l->css;
         c->racine_attr_nom[c->nb_racine_attrs] = css_empreinte(l->attr, n);
-        copier(c->racine_attr_valeur[c->nb_racine_attrs++], CSS_VALEUR_ELEMENT, 0, l->valeur, l->n_valeur);
+        copier(c->racine_attr_valeur[c->nb_racine_attrs++], CSS_VALEUR_ELEMENT, 0, lue, nl);
     }
-    if (l->css->nb_noms_attrs && l->nb_attrs_css < CSS_ATTRS && n > 0) {   /* gardé pour les sélecteurs (RF1) */
-        unsigned long nom = css_empreinte(l->attr, n);
-        if (css_attribut_regarde(l->css, nom)) {
-            l->attr_nom_css[l->nb_attrs_css] = nom;
-            copier(l->attr_valeur_css[l->nb_attrs_css], CSS_VALEUR_ELEMENT, 0, l->valeur, l->n_valeur);
-            l->nb_attrs_css++;
-        }
+    if (l->css->nb_noms_attrs && l->nb_attrs_css < CSS_ATTRS && n > 0 && rang_lu(l) >= 0) {   /* gardé pour les sélecteurs (RF1), après ceux des éléments ouverts */
+        const int k = l->nb_attrs_css++, d = k ? l->attrs_css_fin : l->n_pile_css ? l->pile_css[l->n_pile_css - 1].attrs_fin : 0;
+        int nv = 0;
+        l->attr_rang_css[k] = (unsigned char)l->rang_attr;
+        if (HTML_ATTRS_TEXTE - d >= CSS_VALEUR_ELEMENT) copier(l->attrs_texte + d, CSS_VALEUR_ELEMENT, &nv, lue, nl);
+        l->attr_valeur_css[k] = HTML_ATTRS_TEXTE - d >= CSS_VALEUR_ELEMENT ? l->attrs_texte + d : "";
+        l->attr_n_css[k] = (unsigned char)nv;
+        l->attrs_css_fin = d + nv + 1;
+        if (l->attrs_css_fin > HTML_ATTRS_TEXTE) l->attrs_css_fin = HTML_ATTRS_TEXTE;
     }
-    if ((a == A_CLASS || a == A_ID || a == A_ARIA) && (b == B_BUTTON || b == B_A || b == B_LABEL || b == B_DIV || b == B_SPAN))
-        l->menu |= dit_menu(l->valeur, l->n_valeur);     /* RF83 */
+    if (!l->menu && (a == A_CLASS || a == A_ID || a == A_ARIA) && (b == B_BUTTON || b == B_A || b == B_LABEL || b == B_DIV || b == B_SPAN))
+        l->menu = dit_menu(lue, nl);      /* RF83 */
     switch (a) {
     case A_BACKGROUND:                                   /* RF81 : <body background>, <table background> */
-        copier(l->src, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
-        l->a_src = l->fond_html = !l->valeur_tronquee && l->n_valeur;
+        copier(l->src, HTML_VALEUR_MAX, 0, lue, nl);
+        l->a_src = l->fond_html = !l->valeur_tronquee && nl;
         break;
     case A_ARIA: case A_TITLE:                           /* RF84 : le nom accessible d'un lien, aria-label d'abord */
-        if (b == B_A && l->n_valeur && (a == A_ARIA || !l->a_indication)) {
-            copier(l->indication_champ, sizeof(l->indication_champ), 0, l->valeur, l->n_valeur);
+        if (b == B_A && nl && (a == A_ARIA || !l->a_indication)) {
+            copier(l->indication_champ, sizeof(l->indication_champ), 0, lue, nl);
             l->a_indication = 1;
         }
         break;
     case A_ROLE:
-        if (valeur_est(l->valeur, l->n_valeur, "navigation")) l->navigation = 1;   /* RF83 */
+        if (valeur_est(lue, nl, "navigation")) l->navigation = 1;   /* RF83 */
         break;
     case A_TYPE:
-        if (b == B_INPUT || b == B_BUTTON) l->type_champ = type_lu(l->valeur, l->n_valeur);   /* les champs (S38) */
+        if (b == B_INPUT || b == B_BUTTON) l->type_champ = type_lu(lue, nl);   /* les champs (S38) */
         break;
     case A_NAME:
         if (b == B_INPUT || b == B_SELECT || b == B_BUTTON) {   /* RF47 : et un menu déroulant */
-            copier(l->nom_champ, sizeof(l->nom_champ), 0, l->valeur, l->n_valeur);
+            copier(l->nom_champ, sizeof(l->nom_champ), 0, lue, nl);
             l->a_nom = 1;
         }
         break;
     case A_PLACEHOLDER:                                  /* RF46 */
         if (b == B_INPUT) {
-            copier(l->indication_champ, sizeof(l->indication_champ), 0, l->valeur, l->n_valeur);
+            copier(l->indication_champ, sizeof(l->indication_champ), 0, lue, nl);
             l->a_indication = 1;
         }
         break;
     case A_SIZE:
         if (b == B_INPUT) {
-            l->taille = nombre_lu(l->valeur, l->n_valeur);
+            l->taille = nombre_lu(lue, nl);
         } else if (b == B_FONT) {                        /* <font size> (S44) */
             int i = 0, signe = 0, x;
-            while (i < l->n_valeur && l->valeur[i] == ' ') i++;
-            if (i < l->n_valeur && (l->valeur[i] == '+' || l->valeur[i] == '-')) signe = l->valeur[i++] == '+' ? 1 : -1;
-            x = nombre_lu(l->valeur + i, l->n_valeur - i);
+            while (i < nl && lue[i] == ' ') i++;
+            if (i < nl && (lue[i] == '+' || lue[i] == '-')) signe = lue[i++] == '+' ? 1 : -1;
+            x = nombre_lu(lue + i, nl - i);
             if (signe) x = 3 + signe * x;
-            l->taille_police = i < l->n_valeur ? (x < 1 ? 1 : x > 7 ? 7 : x) : 0;
+            l->taille_police = i < nl ? (x < 1 ? 1 : x > 7 ? 7 : x) : 0;
         }
         break;
     case A_VALUE:
         if (b == B_INPUT || b == B_OPTION || b == B_BUTTON) {   /* RF47 : et une option */
-            copier(l->valeur_champ, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
+            copier(l->valeur_champ, HTML_VALEUR_MAX, 0, lue, nl);
             l->a_valeur = 1;
         }
         break;
     case A_MAXLENGTH:
-        if (b == B_INPUT) l->longueur_max = nombre_lu(l->valeur, l->n_valeur);
+        if (b == B_INPUT) l->longueur_max = nombre_lu(lue, nl);
         break;
     case A_ACTION:
         if (b == B_FORM) {
-            copier(l->action, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
+            copier(l->action, HTML_VALEUR_MAX, 0, lue, nl);
             l->a_action = 1;
         }
         break;
     case A_METHOD:
-        if (b == B_FORM) l->post = valeur_est(l->valeur, l->n_valeur, "post");
+        if (b == B_FORM) l->post = valeur_est(lue, nl, "post");
         break;
     case A_HREF:
-        copier(l->href, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
+        copier(l->href, HTML_VALEUR_MAX, 0, lue, nl);
         l->a_href = 1;
         l->href_tronque = l->valeur_tronquee;
         break;
     case A_ALT:
-        copier(l->alt, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
+        copier(l->alt, HTML_VALEUR_MAX, 0, lue, nl);
         l->a_alt = 1;
         break;
     case A_CHARSET:
-        copier(l->charset, sizeof(l->charset), &l->n_charset, l->valeur, l->n_valeur);
+        copier(l->charset, sizeof(l->charset), &l->n_charset, lue, nl);
         break;
     case A_CONTENT:
-        copier(l->content, sizeof(l->content), &l->n_content, l->valeur, l->n_valeur);
+        copier(l->content, sizeof(l->content), &l->n_content, lue, nl);
         break;
     case A_HTTP_EQUIV:
-        copier(l->http_equiv, sizeof(l->http_equiv), &l->n_http_equiv, l->valeur, l->n_valeur);
+        copier(l->http_equiv, sizeof(l->http_equiv), &l->n_http_equiv, lue, nl);
         break;
     case A_CASES: {                                      /* RF90 : cellpadding et cellspacing d'un tableau, plus un, dans colspan */
         int i = 0, v = 0, espace = l->espace_cases;
-        while (i < l->n_valeur && l->valeur[i] >= '0' && l->valeur[i] <= '9' && v < 100) v = v * 10 + (l->valeur[i++] - '0');
+        while (i < nl && lue[i] >= '0' && lue[i] <= '9' && v < 100) v = v * 10 + (lue[i++] - '0');
         if (i) l->colspan = (l->colspan & ~(espace ? 0xFF0000 : 0xFF00)) | (v + 1 > 255 ? 255 : v + 1) << (espace ? 16 : 8);
         break;
     }
     case A_COLSPAN: {
         int i = 0, v = 0;
-        while (i < l->n_valeur && l->valeur[i] == ' ') i++;
-        while (i < l->n_valeur && l->valeur[i] >= '0' && l->valeur[i] <= '9' && v < 1000) v = v * 10 + (l->valeur[i++] - '0');
-        l->colspan = v < 1 ? 1 : v > 255 ? 255 : v;
+        while (i < nl && lue[i] == ' ') i++;
+        while (i < nl && lue[i] >= '0' && lue[i] <= '9' && v < 1000) v = v * 10 + (lue[i++] - '0');
+        if (l->espace_cases) l->colspan = (l->colspan & 0xFF) | (v > 255 ? 255 : v) << 8;   /* S200 : rowspan */
+        else l->colspan = (l->colspan & ~0xFF) | (v < 1 ? 1 : v > 255 ? 255 : v);
         break;
     }
     case A_VALIGN:
         if (b == B_TD || b == B_TH || b == B_TR)
-            l->valign = valeur_est(l->valeur, l->n_valeur, "top") || valeur_est(l->valeur, l->n_valeur, "baseline")
-                        ? VALIGNE_HAUT : valeur_est(l->valeur, l->n_valeur, "middle") ||
-                        valeur_est(l->valeur, l->n_valeur, "center") ? VALIGNE_MILIEU
-                        : valeur_est(l->valeur, l->n_valeur, "bottom") ? VALIGNE_BAS : VALIGNE_ABSENT;   /* S54 */
+            l->valign = valeur_est(lue, nl, "top") || valeur_est(lue, nl, "baseline")
+                        ? VALIGNE_HAUT : valeur_est(lue, nl, "middle") ||
+                        valeur_est(lue, nl, "center") ? VALIGNE_MILIEU
+                        : valeur_est(lue, nl, "bottom") ? VALIGNE_BAS : VALIGNE_ABSENT;   /* S54 */
         break;
     case A_ALIGN:
         if (aligne_balise(l))
-            l->alignement = valeur_est(l->valeur, l->n_valeur, "center") || valeur_est(l->valeur, l->n_valeur, "middle")
-                            ? ALIGNE_CENTRE : valeur_est(l->valeur, l->n_valeur, "right") ? ALIGNE_DROITE
-                            : valeur_est(l->valeur, l->n_valeur, "left") ? ALIGNE_GAUCHE : ALIGNE_ABSENT;   /* S41 */
+            l->alignement = valeur_est(lue, nl, "center") || valeur_est(lue, nl, "middle")
+                            ? ALIGNE_CENTRE : valeur_est(lue, nl, "right") ? ALIGNE_DROITE
+                            : valeur_est(lue, nl, "left") ? ALIGNE_GAUCHE : ALIGNE_ABSENT;   /* S41 */
         break;
     case A_NOWRAP:                                       /* <td nowrap> (S39) */
         l->sans_coupure = 1;
@@ -779,77 +813,77 @@ static void fin_attribut(struct LecteurHtml *l)
         l->masque = 1;
         break;
     case A_SRC:
-        copier(l->src, HTML_VALEUR_MAX, 0, l->valeur, l->n_valeur);
+        copier(l->src, HTML_VALEUR_MAX, 0, lue, nl);
         l->a_src = !l->valeur_tronquee;
         break;
     case A_WIDTH: case A_HEIGHT: {
         int i = 0, v = 0, chiffres;
-        while (i < l->n_valeur && l->valeur[i] == ' ') i++;
+        while (i < nl && lue[i] == ' ') i++;
         chiffres = i;
-        while (i < l->n_valeur && l->valeur[i] >= '0' && l->valeur[i] <= '9' && v < 100000) v = v * 10 + (l->valeur[i++] - '0');
-        if (n == 5 && i < l->n_valeur && l->valeur[i] == '%' && v > 0) {   /* <table width="100%"> (S56) */
+        while (i < nl && lue[i] >= '0' && lue[i] <= '9' && v < 100000) v = v * 10 + (lue[i++] - '0');
+        if (n == 5 && i < nl && lue[i] == '%' && v > 0) {   /* <table width="100%"> (S56) */
             l->largeur_pc = v;
             v = 0;
-        } else if (i < l->n_valeur && l->valeur[i] != ' ' && l->valeur[i] != 'p') v = 0;   /* inutilisable */
+        } else if (i < nl && lue[i] != ' ' && lue[i] != 'p') v = 0;   /* inutilisable */
         else if (!v && i > chiffres) v = -1;             /* « 0 » écrit : rien à poser, pas une taille absente (S47) */
         if (n == 5) l->largeur = v; else l->hauteur = v;
         break;
     }
     case A_LANG:
-        copier_langue(l->langue, l->valeur, l->n_valeur);
+        copier_langue(l->langue, lue, nl);
         l->a_langue = 1;
         break;
     case A_HREFLANG:
-        copier_langue(l->hreflang, l->valeur, l->n_valeur);
+        copier_langue(l->hreflang, lue, nl);
         l->a_hreflang = 1;
         break;
     case A_STYLE:                                        /* lu avec les règles, à la fin de la balise (RC5) */
-        copier(l->style_attr, sizeof(l->style_attr), 0, l->valeur, l->n_valeur);
-        l->n_style_attr = l->n_valeur < (int)sizeof(l->style_attr) - 1 ? l->n_valeur : (int)sizeof(l->style_attr) - 1;
+        copier(l->style_attr, sizeof(l->style_attr), 0, lue, nl);
+        l->n_style_attr = nl < (int)sizeof(l->style_attr) - 1 ? nl : (int)sizeof(l->style_attr) - 1;
         break;
     case A_ID: {
-        int i = 0, k = l->n_valeur;
-        while (i < k && blanc_attr(l->valeur[i])) i++;
-        while (k > i && blanc_attr(l->valeur[k - 1])) k--;
-        l->id_css = k > i ? css_empreinte(l->valeur + i, k - i) : 0;
+        int i = 0, k = nl;
+        while (i < k && blanc_attr(lue[i])) i++;
+        while (k > i && blanc_attr(lue[k - 1])) k--;
+        l->id_css = k > i ? css_empreinte(lue + i, k - i) : 0;
         if (l->id_balise == B_HTML && !l->fermante) l->css->racine_id = l->id_css;   /* RF11 */
         break;
     }
     case A_CLASS: {
         int i = 0;
         l->nb_classes_css = 0;
-        while (i < l->n_valeur && l->nb_classes_css < CSS_CLASSES_ELEMENT) {
+        while (i < nl && l->nb_classes_css < CSS_CLASSES_ELEMENT) {
             int d;
-            while (i < l->n_valeur && blanc_attr(l->valeur[i])) i++;
+            while (i < nl && blanc_attr(lue[i])) i++;
             d = i;
-            while (i < l->n_valeur && !blanc_attr(l->valeur[i])) i++;
-            if (i > d) l->classes_css[l->nb_classes_css++] = css_empreinte(l->valeur + d, i - d);
+            while (i < nl && !blanc_attr(lue[i])) i++;
+            if (i > d) l->classes_css[l->nb_classes_css++] = css_empreinte(lue + d, i - d);
         }
         if (l->id_balise == B_HTML && !l->fermante) {     /* RF11 : toutes celles de <html>, pour ses variables */
             struct Css *c = l->css;
             c->nb_racine_classes = 0;
-            for (i = 0; i < l->n_valeur && c->nb_racine_classes < CSS_RACINE_CLASSES;) {
+            for (i = 0; i < nl && c->nb_racine_classes < CSS_RACINE_CLASSES;) {
                 int d;
-                while (i < l->n_valeur && blanc_attr(l->valeur[i])) i++;
+                while (i < nl && blanc_attr(lue[i])) i++;
                 d = i;
-                while (i < l->n_valeur && !blanc_attr(l->valeur[i])) i++;
-                if (i > d) c->racine_classes[c->nb_racine_classes++] = css_empreinte(l->valeur + d, i - d);
+                while (i < nl && !blanc_attr(lue[i])) i++;
+                if (i > d) c->racine_classes[c->nb_racine_classes++] = css_empreinte(lue + d, i - d);
             }
         }
         break;
     }
     case A_MEDIA:
-        l->media_style = css_media(l->valeur, l->n_valeur, l->css->largeur);
+        l->media_style = css_media(lue, nl, l->css->largeur);
         break;
     case A_REL: {                                        /* <link rel="stylesheet">, pas « alternate » (RF1) */
         int i = 0, feuille = 0, autre = 0;
-        while (i < l->n_valeur) {
+        while (i < nl) {
             int d;
-            while (i < l->n_valeur && blanc_attr(l->valeur[i])) i++;
+            while (i < nl && blanc_attr(lue[i])) i++;
             d = i;
-            while (i < l->n_valeur && !blanc_attr(l->valeur[i])) i++;
-            if (i - d == 10 && valeur_est(l->valeur + d, 10, "stylesheet")) feuille = 1;
-            if (i - d == 9 && valeur_est(l->valeur + d, 9, "alternate")) autre = 1;
+            while (i < nl && !blanc_attr(lue[i])) i++;
+            if (i - d == 10 && valeur_est(lue + d, 10, "stylesheet")) feuille = 1;
+            if (i - d == 9 && valeur_est(lue + d, 9, "alternate")) autre = 1;
         }
         l->rel_feuille = feuille && !autre;
         break;
@@ -858,13 +892,13 @@ static void fin_attribut(struct LecteurHtml *l)
         l->details_ouvert = 1;
         break;
     case A_BGCOLOR:
-        l->fond = couleur_lue(l->valeur, l->n_valeur);
+        l->fond = couleur_lue(lue, nl);
         break;
     case A_COLOR: case A_TEXT:
-        l->couleur = couleur_lue(l->valeur, l->n_valeur);
+        l->couleur = couleur_lue(lue, nl);
         break;
     case A_LINK:
-        l->couleur_lien = couleur_lue(l->valeur, l->n_valeur);
+        l->couleur_lien = couleur_lue(lue, nl);
         break;
     default:
         break;
@@ -874,7 +908,10 @@ static void fin_attribut(struct LecteurHtml *l)
     l->valeur_tronquee = 0;
     l->inconnu_valeur = 0;
     l->id_attr = -1;
+    l->rang_attr = -2;
 }
+
+static void fin_attribut(struct LecteurHtml *l) { attribut_fini(l, l->valeur, l->n_valeur); }
 
 static void choisir_codage(struct LecteurHtml *l)
 {
@@ -925,38 +962,33 @@ static unsigned long cle_css(const struct LecteurHtml *l, int b)
 
 /* Les fins de balise implicites de HTML, pour la pile des sélecteurs (RC5) : un bloc referme le <p> ouvert, un <li>
    le <li> d'avant, etc., sans passer un arrêt (un tableau, une liste…). */
-static void css_implicite(struct LecteurHtml *l, int b)
+static inline __attribute__((always_inline)) void css_implicite(struct LecteurHtml *l, int b)
 {
-    static const unsigned char arrets_p[] = {B_TABLE, B_TD, B_TH, B_CAPTION, B_BUTTON, B_OBJECT, B_TEMPLATE, B_HTML, 0};
-    static const unsigned char arrets_li[] = {B_UL, B_OL, B_TABLE, B_TD, B_TH, B_HTML, 0};
-    static const unsigned char arrets_dd[] = {B_DL, B_TABLE, B_HTML, 0};
-    static const unsigned char arrets_td[] = {B_TR, B_TABLE, B_HTML, 0};
-    static const unsigned char arrets_tr[] = {B_TABLE, B_HTML, 0};
-    static const unsigned char arrets_option[] = {B_SELECT, B_HTML, 0};
-    const unsigned char *arrets;
-    int i, c1, c2;
+    enum { P = 1, LI = 2, DD = 4, TD = 8, TR = 16, OPTION = 32 };
+    static const unsigned char arrets[B_NOMBRE] = {      /* pour chaque genre de bloc, ce que la recherche ne passe pas */
+        [B_HTML] = P | LI | DD | TD | TR | OPTION, [B_TABLE] = P | LI | DD | TD | TR, [B_TD] = P | LI, [B_TH] = P | LI, [B_CAPTION] = P, [B_BUTTON] = P,
+        [B_OBJECT] = P, [B_TEMPLATE] = P, [B_UL] = LI, [B_OL] = LI, [B_DL] = DD, [B_TR] = TD, [B_SELECT] = OPTION};
+    int i, c1, c2, genre;
     switch (b) {
     case B_P: case B_DIV: case B_UL: case B_OL: case B_TABLE: case B_H1: case B_H2: case B_H3: case B_H4: case B_H5:
     case B_H6: case B_PRE: case B_BLOCKQUOTE: case B_FORM: case B_HR: case B_SECTION: case B_ARTICLE: case B_NAV:
     case B_HEADER: case B_FOOTER: case B_ASIDE: case B_MAIN: case B_DL: case B_ADDRESS: case B_FIELDSET:
     case B_FIGURE: case B_DETAILS: case B_CENTER:
-        c1 = c2 = B_P, arrets = arrets_p; break;
-    case B_LI: c1 = c2 = B_LI, arrets = arrets_li; break;
-    case B_DT: case B_DD: c1 = B_DT, c2 = B_DD, arrets = arrets_dd; break;
-    case B_TD: case B_TH: c1 = B_TD, c2 = B_TH, arrets = arrets_td; break;
-    case B_TR: c1 = c2 = B_TR, arrets = arrets_tr; break;
-    case B_OPTION: c1 = c2 = B_OPTION, arrets = arrets_option; break;
+        c1 = c2 = B_P, genre = P; break;
+    case B_LI: c1 = c2 = B_LI, genre = LI; break;
+    case B_DT: case B_DD: c1 = B_DT, c2 = B_DD, genre = DD; break;
+    case B_TD: case B_TH: c1 = B_TD, c2 = B_TH, genre = TD; break;
+    case B_TR: c1 = c2 = B_TR, genre = TR; break;
+    case B_OPTION: c1 = c2 = B_OPTION, genre = OPTION; break;
     default: return;
     }
     for (i = l->n_pile_css - 1; i >= 0; i--) {
-        unsigned long e = l->pile_css[i].balise;
-        int k;
+        const unsigned long e = l->pile_css[i].balise;
         if (e == (unsigned long)c1 || e == (unsigned long)c2) {
             l->n_pile_css = i;
             return;
         }
-        for (k = 0; arrets[k]; k++)
-            if (e == arrets[k]) return;
+        if (e < B_NOMBRE && (arrets[e] & genre)) return;
     }
 }
 
@@ -990,7 +1022,9 @@ static unsigned long css_jeton(struct Jeton *j, const struct CssStyle *s)
     if (POSE(CSS_RETRAIT) && s->valeur[CSS_RETRAIT] <= -500 && !(POSE(CSS_DISPLAY) && !s->valeur[CSS_DISPLAY]) &&
         !(POSE(CSS_VISIBILITE) && s->valeur[CSS_VISIBILITE]))
         t |= 1L << 16;                                   /* RF50 */
+    if (css_sous_sa_boite(s) && !(POSE(CSS_DISPLAY) && !s->valeur[CSS_DISPLAY]) && !(POSE(CSS_VISIBILITE) && s->valeur[CSS_VISIBILITE])) t |= 1L << 16;
     if (POSE(CSS_BLANCS) && s->valeur[CSS_BLANCS] == CSS_BL_NOWRAP) t |= 1L << 17;   /* RF69 */
+    if (POSE(CSS_CROIT) && s->valeur[CSS_CROIT] & 1) t |= 1L << 28;   /* S200 */
     if (POSE(CSS_DISPLAY) && ((s->valeur[CSS_DISPLAY] == CSS_D_GRILLE && POSE(CSS_ENFANTS_J) && s->valeur[CSS_ENFANTS_J]) ||
                               (s->valeur[CSS_DISPLAY] == CSS_D_FLEX && POSE(CSS_SENS) && s->valeur[CSS_SENS] &&
                                POSE(CSS_ENFANTS_A) && s->valeur[CSS_ENFANTS_A])))
@@ -1012,25 +1046,51 @@ static unsigned long css_jeton(struct Jeton *j, const struct CssStyle *s)
         j->css_fond = s->valeur[CSS_FOND];
         m |= BIT(JC_CSS_FOND);
     }
+    if (POSE(CSS_DEGRADE) && s->valeur[CSS_DEGRADE] != -1 && (!POSE(CSS_FOND_TAILLE) || css_fond_plein(s->valeur[CSS_FOND_TAILLE]))) {   /* S200 : d'une seule couleur, la moyenne, sur celle du fond s'il laisse voir dessous */
+        j->css_fond = css_dessus(s->valeur[CSS_DEGRADE], POSE(CSS_FOND) && s->valeur[CSS_FOND] >= 0 ? s->valeur[CSS_FOND] : -1);
+        m |= BIT(JC_CSS_FOND);
+    }
     {                                                    /* RF4 : la boîte */
-        static const unsigned char props[JB_NB] = {CSS_MARGE_G, CSS_MARGE_D, CSS_REMB_G, CSS_REMB_D, CSS_LARGEUR,
-                                                   CSS_LARGEUR_MAX, CSS_BORD_COMPRIS, CSS_PISTES1, CSS_PISTES2,
-                                                   CSS_ECART, CSS_ZONES1, CSS_ZONES2, CSS_ZONES3, CSS_ZONES4,
-                                                   CSS_PLACE, CSS_SENS, CSS_TAILLE_POLICE, CSS_MARGE_H,
-                                                   CSS_MARGE_B, CSS_ALIGNE, CSS_INTERLIGNE,
-                                                   CSS_JUSTIFIE, CSS_BORD_BAS,
-                                                   CSS_HAUTEUR, CSS_REMB_H,
-                                                   CSS_REMB_B, CSS_CADRE, CSS_ORDRE, CSS_LARGEUR_MIN};   /* RF11, RF14, RF15, RF25, RF51, RF60 */
-        int k;
+        static const unsigned char place[CSS_NB] = {     /* la case de chacune */
+            [CSS_MARGE_G] = JB_MARGE_G, [CSS_MARGE_D] = JB_MARGE_D, [CSS_REMB_G] = JB_REMB_G, [CSS_REMB_D] = JB_REMB_D, [CSS_LARGEUR] = JB_LARGEUR,
+            [CSS_LARGEUR_MAX] = JB_LARGEUR_MAX, [CSS_BORD_COMPRIS] = JB_BORD_COMPRIS, [CSS_PISTES1] = JB_PISTES1, [CSS_PISTES2] = JB_PISTES2,
+            [CSS_ECART] = JB_ECART, [CSS_ZONES1] = JB_ZONES1, [CSS_ZONES2] = JB_ZONES2, [CSS_ZONES3] = JB_ZONES3, [CSS_ZONES4] = JB_ZONES4,
+            [CSS_PLACE] = JB_PLACE, [CSS_SENS] = JB_SENS, [CSS_TAILLE_POLICE] = JB_TAILLE_POLICE, [CSS_MARGE_H] = JB_MARGE_H,
+            [CSS_MARGE_B] = JB_MARGE_B, [CSS_ALIGNE] = JB_ALIGNE, [CSS_INTERLIGNE] = JB_INTERLIGNE, [CSS_JUSTIFIE] = JB_JUSTIFIE,
+            [CSS_BORD_BAS] = JB_BORD_BAS, [CSS_HAUTEUR] = JB_HAUTEUR, [CSS_REMB_H] = JB_REMB_H, [CSS_REMB_B] = JB_REMB_B, [CSS_CADRE] = JB_CADRE,
+            [CSS_ORDRE] = JB_ORDRE, [CSS_LARGEUR_MIN] = JB_LARGEUR_MIN};   /* RF11, RF14, RF15, RF25, RF51, RF60 ; JB_FOND_* : image_du_fond (RF81) */
+        static const CssMasque boite = CSS_BIT(CSS_MARGE_G) | CSS_BIT(CSS_MARGE_D) | CSS_BIT(CSS_REMB_G) | CSS_BIT(CSS_REMB_D) | CSS_BIT(CSS_LARGEUR) |
+            CSS_BIT(CSS_LARGEUR_MAX) | CSS_BIT(CSS_BORD_COMPRIS) | CSS_BIT(CSS_PISTES1) | CSS_BIT(CSS_PISTES2) | CSS_BIT(CSS_ECART) | CSS_BIT(CSS_ZONES1) |
+            CSS_BIT(CSS_ZONES2) | CSS_BIT(CSS_ZONES3) | CSS_BIT(CSS_ZONES4) | CSS_BIT(CSS_PLACE) | CSS_BIT(CSS_SENS) | CSS_BIT(CSS_TAILLE_POLICE) |
+            CSS_BIT(CSS_MARGE_H) | CSS_BIT(CSS_MARGE_B) | CSS_BIT(CSS_ALIGNE) | CSS_BIT(CSS_INTERLIGNE) | CSS_BIT(CSS_JUSTIFIE) | CSS_BIT(CSS_BORD_BAS) |
+            CSS_BIT(CSS_HAUTEUR) | CSS_BIT(CSS_REMB_H) | CSS_BIT(CSS_REMB_B) | CSS_BIT(CSS_CADRE) | CSS_BIT(CSS_ORDRE) | CSS_BIT(CSS_LARGEUR_MIN);
+        int p;
         if (POSE(CSS_DISPLAY) && s->valeur[CSS_DISPLAY]) j->css_display = (int)s->valeur[CSS_DISPLAY];
         if (POSE(CSS_FLOTTE)) j->css_flotte = (int)s->valeur[CSS_FLOTTE];
-        static CssMasque boite;                          /* celles de props, ensemble */
-        if (!boite) for (k = 0; k < JB_FOND_POSITION; k++) boite |= CSS_BIT(props[k]);
-        for (k = 0; k < JB_FOND_POSITION && (s->pose & boite); k++)   /* les deux dernières : RF81, image_du_fond */
-            if (POSE(props[k])) {
-                j->css_boite[k] = s->valeur[props[k]];
-                j->css_boite_pose |= 1 << k;
+        CHAQUE_BIT64(p, s->pose & boite) {
+            j->css_boite[place[p]] = s->valeur[p];
+            j->css_boite_pose |= 1 << place[p];
+        }
+        if (POSE(CSS_BORD_COULEUR) && CSS_EST_TEINTE(s->valeur[CSS_BORD_COULEUR])) {   /* S200 : celle de ses bordures */
+            const long c = s->valeur[CSS_BORD_COULEUR];
+            int k;
+            for (k = 0; k < 2; k++) {
+                const int q = k ? JB_CADRE : JB_BORD_BAS;
+                const long b = j->css_boite[q];
+                if (!(j->css_boite_pose >> q & 1) || !(b & 1) || (!k && b & BORDURE_PROPRE)) continue;
+                j->css_boite[q] = c == CSS_TEINTE_NULLE ? 0 : (b & 63) | (c == CSS_TEINTE_TEXTE ? 0 : (c & 0xFFFFFFL) << 6 | 1L << 30);
             }
+        }
+        if (POSE(CSS_HAUTEUR_MAX) || (POSE(CSS_HAUTEUR) && POSE(CSS_DEBORDE) && s->valeur[CSS_DEBORDE] == 1)) {   /* S200 */
+            const long d = POSE(CSS_DEBORDE) ? s->valeur[CSS_DEBORDE] : 0;
+            long h = POSE(CSS_HAUTEUR_MAX) ? s->valeur[CSS_HAUTEUR_MAX] : 0;
+            if (h <= 1 || h >= 4000) h = 0;
+            if (d == 1 && POSE(CSS_HAUTEUR) && s->valeur[CSS_HAUTEUR] > 1 && s->valeur[CSS_HAUTEUR] < 4000 && (!h || s->valeur[CSS_HAUTEUR] < h)) h = s->valeur[CSS_HAUTEUR];
+            if (h) {
+                j->css_boite[JB_HAUTEUR_MAX] = d == 3 ? -h : h;
+                j->css_boite_pose = (int)((unsigned)j->css_boite_pose | 1U << JB_HAUTEUR_MAX);
+            }
+        }
         if (t & (1L << 24)) {                            /* RF92 : sa place, dans les marges */
             j->css_boite[JB_MARGE_H] = s->valeur[CSS_HAUT];
             j->css_boite_pose |= 1 << JB_MARGE_H;
@@ -1083,23 +1143,20 @@ static unsigned long image_du_fond(struct LecteurHtml *l, int b, struct Jeton *j
 /* Les rem d'un style, de la taille de la racine ; ses em (RF87), de celle de l'élément (dixièmes de pixel). */
 static void rem_resolus(const struct LecteurHtml *l, struct CssStyle *st, long taille)
 {
-    static const unsigned char longueurs[20] = {CSS_LARGEUR_MIN, CSS_MARGE_G, CSS_MARGE_D, CSS_REMB_G, CSS_REMB_D, CSS_LARGEUR,
-                                                CSS_LARGEUR_MAX, CSS_ECART, CSS_MARGE_H, CSS_MARGE_B, CSS_REMB_H, CSS_REMB_B,
-                                                CSS_HAUTEUR, CSS_HAUTEUR_MAX, CSS_RETRAIT, CSS_GAUCHE, CSS_HAUT, CSS_DROITE, CSS_BAS,
-                                                CSS_HAUTEUR_MIN};
-    static CssMasque toutes;                             /* celles de longueurs, ensemble */
-    int k;
-    if (!toutes) for (k = 0; k < 20; k++) toutes |= CSS_BIT(longueurs[k]);
-    for (k = 0; k < 20 && (st->pose & toutes); k++) {
-        long v;
-        if (!(st->pose & CSS_BIT(longueurs[k]))) continue;
-        v = st->valeur[longueurs[k]];
+    static const CssMasque boite = CSS_BIT(CSS_LARGEUR_MIN) | CSS_BIT(CSS_MARGE_G) | CSS_BIT(CSS_MARGE_D) | CSS_BIT(CSS_REMB_G) | CSS_BIT(CSS_REMB_D) |
+                                   CSS_BIT(CSS_LARGEUR) | CSS_BIT(CSS_LARGEUR_MAX) | CSS_BIT(CSS_ECART) | CSS_BIT(CSS_MARGE_H) | CSS_BIT(CSS_MARGE_B) |
+                                   CSS_BIT(CSS_REMB_H) | CSS_BIT(CSS_REMB_B),
+                           autres = CSS_BIT(CSS_HAUTEUR) | CSS_BIT(CSS_HAUTEUR_MAX) | CSS_BIT(CSS_RETRAIT) | CSS_BIT(CSS_GAUCHE) | CSS_BIT(CSS_HAUT) |
+                                    CSS_BIT(CSS_DROITE) | CSS_BIT(CSS_BAS) | CSS_BIT(CSS_HAUTEUR_MIN);
+    int p;
+    CHAQUE_BIT64(p, st->pose & (boite | autres)) {
+        long v = st->valeur[p];
         if (v < 100000L && v > -100000L) continue;       /* des pixels : le cas courant */
         if (CSS_EST_EM(v)) {
             v = (v - CSS_EM(0)) * taille;
-            st->valeur[longueurs[k]] = (v + (v < 0 ? -500 : 500)) / 1000;
-        } else if (k < 12 && CSS_EST_REM(v)) {           /* RF26, RF55 : ceux de la boîte (moins de 1000 rem : sans débordement) */
-            st->valeur[longueurs[k]] = (long)((unsigned long)l->racine * (unsigned long)(v - CSS_REM(0)) / 1000UL);
+            st->valeur[p] = (v + (v < 0 ? -500 : 500)) / 1000;
+        } else if ((boite & CSS_BIT(p)) && CSS_EST_REM(v)) {   /* RF26, RF55 : ceux de la boîte (moins de 1000 rem : sans débordement) */
+            st->valeur[p] = (long)((unsigned long)l->racine * (unsigned long)(v - CSS_REM(0)) / 1000UL);
         }
     }
     if (l->css->pseudo && (st->pose & CSS_BIT(CSS_HAUTEUR_MIN)) && st->valeur[CSS_HAUTEUR_MIN] > 0 && st->valeur[CSS_HAUTEUR_MIN] < 4000 &&
@@ -1113,18 +1170,39 @@ static void rem_resolus(const struct LecteurHtml *l, struct CssStyle *st, long t
         st->valeur[CSS_INTERLIGNE] = l->racine * (st->valeur[CSS_INTERLIGNE] - CSS_REM(0)) / 100;
 }
 
+/* S200 : un ::before ou un ::after vide qui couvre tout son élément (en position absolue, de bord à bord) : son fond est celui de l'élément. */
+static unsigned long fond_de_pseudo(struct Jeton *j, const struct CssStyle *s)
+{
+#define A(p) (s->pose & CSS_BIT(p))
+#define ZERO(p) (A(p) && !s->valeur[p])
+    long f;
+    if (!A(CSS_CONTENU) || s->valeur[CSS_CONTENU] != CSS_CONTENU_VIDE || !A(CSS_POSITION) || !s->valeur[CSS_POSITION] || (A(CSS_INVISIBLE) && s->valeur[CSS_INVISIBLE]) ||
+        !ZERO(CSS_HAUT) || !ZERO(CSS_GAUCHE))
+        return 0;
+    if (!(ZERO(CSS_DROITE) && ZERO(CSS_BAS)) &&          /* un pour-cent de hauteur se lit « auto » (css.h) */
+        !(A(CSS_LARGEUR) && s->valeur[CSS_LARGEUR] == CSS_PC(10000) && A(CSS_HAUTEUR) && s->valeur[CSS_HAUTEUR] == CSS_AUTO))
+        return 0;
+    f = A(CSS_DEGRADE) && s->valeur[CSS_DEGRADE] != -1 ? s->valeur[CSS_DEGRADE] : A(CSS_FOND) ? s->valeur[CSS_FOND] : -1;
+    if (f < 0) return 0;
+    j->css_fond = css_dessus(f, j->css_fond);
+    return BIT(JC_CSS_FOND);
+#undef A
+#undef ZERO
+}
+
 /* RF87 : un pseudo-élément : <span> à son style, son contenu, </span>. Une icône d'une police @font-face est une balise B_ICONE
    dont src est la police, et colspan le point de code ; un pseudo-élément vide, mince et coloré, un trait (colspan 0) : sa hauteur
    dans JB_HAUTEUR, sa distance au bas de l'élément dans JB_MARGE_B (au haut : JB_MARGE_H). */
 static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long police, int gras, long taille)
 {
 #define A(p) ((s->pose & CSS_BIT(p)) != 0)
+#define BAS_DIT (A(CSS_BAS) && !CSS_EST_TEINTE(s->valeur[CSS_BAS]))   /* S200 : pas la couleur d'une bordure, à la même place */
     struct Jeton *j = &l->jeton_pseudo;
     long c = A(CSS_CONTENU) ? s->valeur[CSS_CONTENU] : 0;
     int absolu = A(CSS_POSITION) && s->valeur[CSS_POSITION];
     unsigned long m, points[CSS_CONTENU_MAX];
     const struct CssPolice *f;
-    char t[CSS_CONTENU_MAX];
+    char t[4 * CSS_CONTENU_MAX];
     int n = 0, i, nt = 0;
     if (!c || (A(CSS_DISPLAY) && !s->valeur[CSS_DISPLAY]) || (A(CSS_VISIBILITE) && s->valeur[CSS_VISIBILITE])) return;
     if (A(CSS_TAILLE_POLICE)) {
@@ -1135,7 +1213,7 @@ static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long
     j->type = JETON_OUVRANTE;
     if (c == CSS_CONTENU_VIDE) {
         if (!absolu || !A(CSS_FOND) || s->valeur[CSS_FOND] == -1 || !A(CSS_HAUTEUR) || s->valeur[CSS_HAUTEUR] < 1 || s->valeur[CSS_HAUTEUR] > 6 ||
-            !(A(CSS_BAS) || A(CSS_HAUT)) || !(A(CSS_LARGEUR) || (A(CSS_GAUCHE) && A(CSS_DROITE))) || css_hors_ecran(s))
+            !(BAS_DIT || A(CSS_HAUT)) || !(A(CSS_LARGEUR) || (A(CSS_GAUCHE) && A(CSS_DROITE))) || css_hors_ecran(s))
             return;
         j->balise = B_ICONE;
         j->colspan = 0;
@@ -1143,8 +1221,8 @@ static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long
         j->css_boite[JB_HAUTEUR] = s->valeur[CSS_HAUTEUR];
         j->css_boite[JB_LARGEUR] = A(CSS_LARGEUR) ? s->valeur[CSS_LARGEUR] : CSS_AUTO;
         j->css_boite[JB_MARGE_G] = A(CSS_GAUCHE) ? s->valeur[CSS_GAUCHE] : 0;
-        i = A(CSS_BAS) ? JB_MARGE_B : JB_MARGE_H;
-        j->css_boite[i] = s->valeur[A(CSS_BAS) ? CSS_BAS : CSS_HAUT];
+        i = BAS_DIT ? JB_MARGE_B : JB_MARGE_H;
+        j->css_boite[i] = s->valeur[BAS_DIT ? CSS_BAS : CSS_HAUT];
         j->css_boite_pose = 1 << JB_HAUTEUR | 1 << JB_LARGEUR | 1 << JB_MARGE_G | 1 << i;
         m = BIT(JC_COLSPAN) | BIT(JC_CSS_FOND) | BIT(JC_CSS_BOITE);
         j->champs = m;
@@ -1164,8 +1242,9 @@ static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long
     if (n != 1 || !f || (!f->icones && (points[0] < 0xE000 || points[0] > 0xF8FF))) {
         if (absolu) return;                              /* un ornement hors du flux */
         for (i = 0; i < n; i++) {
-            int x = points[i] < 0x100 ? (int)points[i] : lisse_code(points[i]);
+            int x = points[i] < 0x100 ? (int)points[i] : l->signes ? lisse_code(points[i]) : symbole_de(points[i]);
             if (x) t[nt++] = (char)x;
+            else if (!l->signes && (x = latin1_ecrire(points[i], t + nt)) > 0) nt += x;   /* S200 : comme le texte de la page ; ce qui ne s'écrit pas ne se montre pas */
         }
         if (!nt) return;
         f = 0;
@@ -1190,7 +1269,7 @@ static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long
         j->type = JETON_TEXTE;
         j->texte = t;
         j->longueur = nt;
-        j->champs = 0;
+        j->champs = BIT(JC_TEXTE);                       /* le journal de la relecture ne garde que ce que dit champs */
         l->recepteur(l->ctx, j);
         j->texte = 0;
         j->longueur = 0;
@@ -1200,37 +1279,47 @@ static void html_pseudo(struct LecteurHtml *l, struct CssStyle *s, unsigned long
     j->champs = 0;
     l->recepteur(l->ctx, j);
 #undef A
+#undef BAS_DIT
 }
 
-/* La pile des sélecteurs à une balise (RC5) : une fermante y referme son élément ; une ouvrante y entre, après les
-   fins implicites, et son style est résolu (règles, puis style=) : les champs du jeton posés sont rendus. */
-static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *j)
+/* S200 : ce que la mise en page en flux sait poser côte à côte : la base d'un enfant d'une rangée flex est sa largeur ; une case en CSS (« display: table-cell ») à largeur est un
+   flottant, ses remplissages compris, dans un tableau ou une rangée qui le contient ; sans largeur, un bloc, qui prend la place que les autres laissent. */
+static void cotes_a_cotes(struct CssStyle *st, struct CssElement *e, int b, int dans_rangee)
 {
-    struct CssElement *e;
-    struct CssFratrie *f;
-    struct CssStyle st;
-    unsigned long m;
-    int k, parent_pre, details;
-    if (l->fermante) {
-        unsigned long c;
-        if (vide_css(b)) return 0;
-        if (l->pile_css_trop) {
-            l->pile_css_trop--;
-            return 0;
+#define A(p) ((st->pose & CSS_BIT(p)) != 0)
+#define METTRE(p, v) (st->valeur[p] = (v), st->pose |= CSS_BIT(p))
+    const long d = A(CSS_DISPLAY) ? st->valeur[CSS_DISPLAY] : -1;
+    if (dans_rangee && A(CSS_CROIT) && CSS_BASE_DE(st->valeur[CSS_CROIT])) METTRE(CSS_LARGEUR, CSS_BASE_DE(st->valeur[CSS_CROIT]) + (CSS_BASE_PC(st->valeur[CSS_CROIT]) ? CSS_PC(0) : 0));
+    e->rangee = (unsigned char)((d == CSS_D_FLEX || d == CSS_D_FLEX_EN_LIGNE) && !(A(CSS_SENS) && st->valeur[CSS_SENS]));
+    if (b == B_TABLE || b == B_TR || b == B_TD || b == B_TH || b == B_THEAD || b == B_TBODY || b == B_TFOOT || dans_rangee) return;
+    if (d == CSS_D_TABLEAU || d == CSS_D_RANGEE) {
+        METTRE(CSS_DISPLAY, CSS_D_BLOC);
+        if (!A(CSS_DEBORDE)) METTRE(CSS_DEBORDE, 3);
+    } else if (d == CSS_D_CASE) {
+        METTRE(CSS_DISPLAY, CSS_D_BLOC);
+        if (A(CSS_LARGEUR) && st->valeur[CSS_LARGEUR] != CSS_AUTO && st->valeur[CSS_LARGEUR] < CSS_PC(9900) && !A(CSS_FLOTTE)) {
+            METTRE(CSS_FLOTTE, CSS_F_GAUCHE);
+            METTRE(CSS_BORD_COMPRIS, 1);
         }
-        c = cle_css(l, b);
-        for (k = l->n_pile_css - 1; k >= 0 && l->pile_css[k].balise != c; k--) {}
-        if (k >= 0) l->n_pile_css = k;
-        l->apres_ici = -1;                               /* RF87 : son ::after, et plus ceux de ses descendants */
-        while (k >= 0 && l->nb_apres && l->apres[l->nb_apres - 1].niveau >= k)
-            if (l->apres[--l->nb_apres].niveau == k) l->apres_ici = l->nb_apres;
-        return 0;
     }
-    css_implicite(l, b);
-    parent_pre = l->n_pile_css && l->pile_css[l->n_pile_css - 1].pre;
-    details = l->n_pile_css && l->pile_css[l->n_pile_css - 1].ferme;
-    e = &l->pile_css[l->n_pile_css];
-    f = &l->fratrie[l->n_pile_css];
+#undef METTRE
+#undef A
+}
+
+/* S200 : ce qui ne se montre pas (display: none, un <svg>, un <template>) ne coûte ni style, ni jeton, ni place au journal : il ne reste que sur la pile, pour les fermantes et pour
+   les sélecteurs d'un menu qu'il contiendrait : la touche des menus montre un <nav> même caché (RF83), qui se dit donc comme les autres. */
+#define TAIT(l) ((l)->n_pile_css && (l)->pile_css[(l)->n_pile_css - 1].tait)
+static int jamais_montre(int b)
+{
+    return b == B_SVG || b == B_MATH || b == B_TEMPLATE || b == B_IFRAME || b == B_OBJECT || b == B_VIDEO || b == B_AUDIO || b == B_CANVAS;
+}
+
+/* Une balise ouvrante sur la pile des sélecteurs, à la place du prochain élément. */
+static inline __attribute__((always_inline)) struct CssElement *css_entrer(struct LecteurHtml *l, int b)
+{
+    struct CssElement *e = &l->pile_css[l->n_pile_css];
+    struct CssFratrie *f = &l->fratrie[l->n_pile_css];
+    int k;
     e->balise = cle_css(l, b);
     e->id = l->id_css;
     e->nb_classes = (unsigned char)l->nb_classes_css;
@@ -1239,6 +1328,18 @@ static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *
     /* RF1 : son rang, son frère d'avant, le résumé des autres, ses attributs regardés. */
     if (f->nb < 65535) f->nb++;
     e->rang = f->nb;
+    e->rang_type = 0;
+    for (k = 0; l->css->a_types && k < HTML_SORTES; k++) {
+        if (k == f->sortes) {
+            f->sortes++;
+            f->types[k] = e->balise;
+            f->nb_types[k] = 0;
+        }
+        if (f->types[k] != e->balise) continue;
+        if (f->nb_types[k] < 65535) f->nb_types[k]++;
+        e->rang_type = f->nb_types[k];
+        break;
+    }
     e->a_precedent = f->a;
     e->precedent_balise = f->balise;
     e->precedent_id = f->id;
@@ -1247,23 +1348,71 @@ static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *
     e->freres = f->resume;
     e->nb_attrs = (unsigned char)l->nb_attrs_css;
     for (k = 0; k < l->nb_attrs_css; k++) {
-        int c;
-        e->attr_nom[k] = l->attr_nom_css[k];
-        for (c = 0; c < CSS_VALEUR_ELEMENT - 1 && l->attr_valeur_css[k][c]; c++) e->attr_valeur[k][c] = l->attr_valeur_css[k][c];
-        e->attr_valeur[k][c] = 0;
+        e->attr_rang[k] = l->attr_rang_css[k];
+        e->attr_n[k] = l->attr_n_css[k];
+        e->attr_valeur[k] = l->attr_valeur_css[k];
     }
+    e->attrs_fin = (unsigned short)(l->nb_attrs_css ? l->attrs_css_fin : l->n_pile_css ? e[-1].attrs_fin : 0);
     f->a = 1;
     f->balise = e->balise;
     f->id = e->id;
     f->nb_classes = e->nb_classes;
     for (k = 0; k < e->nb_classes; k++) f->classes[k] = e->classes[k];
     f->resume |= css_freres(e);
+    return e;
+}
+
+/* Il y reste, s'il peut contenir quelque chose. */
+static inline __attribute__((always_inline)) void css_empiler(struct LecteurHtml *l, int b)
+{
+    if (vide_css(b) || l->auto_fermante) return;
+    if (l->n_pile_css < HTML_PILE_CSS) {
+        l->n_pile_css++;
+        l->fratrie[l->n_pile_css].nb = l->fratrie[l->n_pile_css].sortes = 0;   /* ses enfants, à venir (RF1) */
+        l->fratrie[l->n_pile_css].a = 0;
+        l->fratrie[l->n_pile_css].resume = 0;
+    } else {
+        l->pile_css_trop++;
+    }
+}
+
+/* La pile des sélecteurs à une balise (RC5) : une fermante y referme son élément ; une ouvrante y entre, après les
+   fins implicites, et son style est résolu (règles, puis style=) : les champs du jeton posés sont rendus. */
+static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *j)
+{
+    struct CssElement *e;
+    struct CssStyle st;
+    unsigned long m;
+    int k, parent_pre, details;
+    if (l->fermante) {
+        unsigned long c;
+        l->tait_ici = TAIT(l);
+        if (vide_css(b)) return 0;
+        if (l->pile_css_trop) {
+            l->pile_css_trop--;
+            return 0;
+        }
+        c = cle_css(l, b);
+        for (k = l->n_pile_css - 1; k >= 0 && l->pile_css[k].balise != c; k--) {}
+        if (k >= 0) {
+            l->n_pile_css = k;
+            l->tait_ici = l->pile_css[k].tait == 2;
+        }
+        l->apres_ici = -1;                               /* RF87 : son ::after, et plus ceux de ses descendants */
+        while (k >= 0 && l->nb_apres && l->apres[l->nb_apres - 1].niveau >= k)
+            if (l->apres[--l->nb_apres].niveau == k) l->apres_ici = l->nb_apres;
+        return 0;
+    }
+    css_implicite(l, b);
+    parent_pre = l->n_pile_css && l->pile_css[l->n_pile_css - 1].pre;
+    details = l->n_pile_css && l->pile_css[l->n_pile_css - 1].ferme;
+    e = css_entrer(l, b);
     struct CssStyle sh;                                  /* <html>, pour <body> (RF7) : avant lui (RF67) */
     if (b == B_BODY && l->n_pile_css >= 1 && l->pile_css[0].balise == cle_css(l, B_HTML))
         css_resoudre(l->css, l->pile_css, 1, &sh);
     l->css->attribut = l->style_attr;
     l->css->n_attribut = l->n_style_attr;
-    css_resoudre(l->css, l->pile_css, l->n_pile_css + 1, &st);
+    css_resoudre_element(l->css, l->pile_css, l->n_pile_css + 1, &st);
     l->css->n_attribut = 0;
     l->css->nb_bases = 0;                                /* RF81 : les adresses de style= sont celles de la page */
     if (l->n_style_attr) css_attribut(l->css, l->style_attr, l->n_style_attr, &st);
@@ -1315,6 +1464,8 @@ static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *
         e->taille = (short)(t < 10 ? 10 : t > 30000 ? 30000 : t);
     }
     rem_resolus(l, &st, e->taille);
+    e->rangee = 0;
+    if (l->css->pseudo == 2) cotes_a_cotes(&st, e, b, l->n_pile_css ? l->pile_css[l->n_pile_css - 1].rangee : 0);
     e->pre = (unsigned char)(st.pose & CSS_BIT(CSS_BLANCS) ? st.valeur[CSS_BLANCS] == CSS_BL_PRE
                              : b == B_PRE || b == B_TEXTAREA || parent_pre);
     e->ferme = (unsigned char)(b == B_DETAILS && !l->details_ouvert);
@@ -1336,17 +1487,14 @@ static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *
             l->apres[l->nb_apres++].niveau = (short)l->n_pile_css;
         }
     }
-    if (!vide_css(b) && !l->auto_fermante) {
-        if (l->n_pile_css < HTML_PILE_CSS) {
-            l->n_pile_css++;
-            l->fratrie[l->n_pile_css].nb = 0;           /* ses enfants, à venir (RF1) */
-            l->fratrie[l->n_pile_css].a = 0;
-            l->fratrie[l->n_pile_css].resume = 0;
-        } else {
-            l->pile_css_trop++;
-        }
-    }
+    css_empiler(l, b);
     m = st.pose ? css_jeton(j, &st) : 0;
+    if (b == B_Q && ((l->css->avant.pose | l->css->apres.pose) & CSS_BIT(CSS_CONTENU))) {   /* S200 : la page donne les guillemets, ou les ôte */
+        j->css_texte |= 1 << 29;
+        m |= BIT(JC_CSS_TEXTE);
+    }
+    if (((l->css->avant.pose | l->css->apres.pose) & CSS_BIT(CSS_POSITION)) && !vide_css(b) && !j->masque)
+        m |= fond_de_pseudo(j, &l->css->avant) | fond_de_pseudo(j, &l->css->apres);
     m |= image_du_fond(l, b, j, &st);                    /* RF81 */
     if ((l->css->apres.pose & CSS_BIT(CSS_DEGAGE)) && l->css->apres.valeur[CSS_DEGAGE] && (l->css->apres.pose & CSS_BIT(CSS_CONTENU)) &&
         l->css->apres.valeur[CSS_CONTENU]) {             /* RF90 : un « clearfix » : il contient ses flottants */
@@ -1365,7 +1513,26 @@ static unsigned long css_balise_lue(struct LecteurHtml *l, int b, struct Jeton *
         j->masque = 1;
         m |= BIT(JC_MASQUE);
     }
+    e->tait = (j->masque && !l->navigation && b != B_NAV && b != B_HTML && b != B_HEAD && b != B_BODY) || jamais_montre(b);   /* S200 */
     return m;
+}
+
+/* S200 : une balise ouvrante dans un élément caché, sauf un menu : elle entre sur la pile, et c'est tout. */
+static int css_taire(struct LecteurHtml *l, int b)
+{
+    struct CssElement *e;
+    css_implicite(l, b);
+    if (!TAIT(l) || l->navigation || b == B_NAV) return 0;
+    e = css_entrer(l, b);
+    css_passer_element(l->css, l->pile_css, l->n_pile_css + 1);
+    e->taille = e[-1].taille;
+    e->police = e[-1].police;
+    e->gras = e[-1].gras;
+    e->pre = e[-1].pre;
+    e->ferme = 0;
+    e->tait = 2;
+    css_empiler(l, b);
+    return 1;
 }
 
 /* RF35 : l'adresse de l'image de fond écrite dans un style (background-image: url(...), ou background: ... url(...)),
@@ -1412,6 +1579,7 @@ static void emettre_balise(struct LecteurHtml *l)
     struct Jeton *j = &l->jeton;
     unsigned long m;
     int f;
+    if (!l->fermante && TAIT(l) && css_taire(l, b)) goto dite;   /* S200 */
     /* RF35 : un élément sans src à lui (div, a, span…) dont le style donne une image de fond : son adresse par src */
     if (!l->fermante && !l->a_src && l->n_style_attr && src_de_fond(b) &&
         url_de_fond(l->style_attr, l->n_style_attr, l->src, HTML_VALEUR_MAX)) {
@@ -1422,8 +1590,7 @@ static void emettre_balise(struct LecteurHtml *l)
     j->type = l->fermante ? JETON_FERMANTE : JETON_OUVRANTE;
     j->balise = b;
     j->auto_fermante = l->auto_fermante;
-    for (f = 0; m >> f; f++) {
-        if (!(m & (1UL << f))) continue;
+    CHAQUE_BIT(f, m) {
         switch (f) {
         case JC_HREF: j->href = l->a_href ? l->href : 0; break;
         case JC_HREF_TRONQUE: j->href_tronque = l->href_tronque; break;
@@ -1454,7 +1621,13 @@ static void emettre_balise(struct LecteurHtml *l)
         default: break;
         }
     }
+    l->tait_ici = 0;
     m |= css_balise_lue(l, b, j);                        /* RC5 */
+    if (l->tait_ici) {                                   /* S200 : la fin d'un élément qui ne s'est pas dit */
+        l->apres_ici = -1;
+        if (m) jeton_remettre(j, m);
+        goto dite;
+    }
     if (l->fermante && l->apres_ici >= 0) {              /* RF87 : son ::after, encore dans l'élément */
         html_pseudo(l, &l->apres[l->apres_ici].style, l->apres[l->apres_ici].police, l->apres[l->apres_ici].gras,
                     l->apres[l->apres_ici].taille);
@@ -1469,6 +1642,7 @@ static void emettre_balise(struct LecteurHtml *l)
     }
     j->auto_fermante = 0;
     if (m) jeton_remettre(j, m);
+dite:
     /* <link rel="stylesheet" href> dont le media vaut : la lecture s'arrête, la feuille est attendue (RF1). */
     if (b == B_LINK && !l->fermante && l->rel_feuille && l->a_href && l->media_style != 0 && l->css->reserve &&
         !l->css_relu) {
@@ -1644,6 +1818,7 @@ static void caractere(struct LecteurHtml *l, unsigned long c)
             l->n_valeur = 0;
             l->valeur_tronquee = 0;
             l->id_attr = -1;
+            l->rang_attr = -2;
             l->attr[l->n_attr++] = minuscule(c);
             l->etat = E_ATTR_NOM;
         }
@@ -1727,7 +1902,7 @@ static void caractere(struct LecteurHtml *l, unsigned long c)
             if (l->style_lu) css_finir(l->css);          /* RC5 */
             l->style_lu = 0;
             l->brut = B_AUTRE;
-            l->recepteur(l->ctx, &j);
+            if (!TAIT(l)) l->recepteur(l->ctx, &j);
         } else if (l->brut_suivi == 0 && !blanc(c) && c != '/') {
             l->etat = E_BRUT;
             l->brut_suivi = c == '<' ? 1 : 0;
@@ -1741,169 +1916,193 @@ static void caractere(struct LecteurHtml *l, unsigned long c)
 /* Les chemins rapides traitent d'un coup les octets ASCII des états les plus fréquents, sans le décodeur ni la
    machine à états. Ils font exactement ce que ferait le chemin lent : un caractère ASCII ne peut pas faire partie
    d'une suite UTF-8, et ces états ne réagissent qu'aux caractères qui les arrêtent. */
+/* S200 : ce que chaque octet peut être, d'un coup d'œil. Rien au-delà de l'ASCII : ces octets passent par le décodeur. */
+#define G_TEXTE 1       /* du texte ordinaire, copié tel quel */
+#define G_VALEUR 2      /* dans une valeur entre guillemets, hors guillemets et entités */
+#define G_NOM 4         /* la suite d'un nom de balise */
+#define G_ATTRIBUT 8    /* la suite d'un nom d'attribut */
+#define G_BLANC 16
+#define G_CAPITALE 32   /* le bit qui en fait une minuscule */
+#define G_LETTRE 64
+#define G_NUE 128       /* dans une valeur sans guillemets */
+static const unsigned char genre[256] = {
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 17, 17, 12, 16, 16, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    19, 143, 141, 143, 143, 143, 12, 141, 143, 143, 143, 143, 143, 143, 143, 131,
+    143, 143, 143, 143, 143, 143, 143, 143, 143, 143, 143, 143, 142, 135, 3, 143,
+    143, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239,
+    239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 239, 143, 143, 143, 143, 143,
+    143, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207,
+    207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 207, 143, 143, 143, 143, 12
+};
+
 unsigned long html_lire(struct LecteurHtml *l, const unsigned char *o, unsigned long n)
 {
-    unsigned long i = 0;
-    while (i < n) {
-        if (l->arret) return i;                          /* une feuille externe attendue (RF1) */
+    const unsigned char *p = o, *const fin = o + n;
+    unsigned char c = 0, g = 0;
+    while (p < fin) {
+        if (l->arret) return (unsigned long)(p - o);     /* une feuille externe attendue (RF1) */
         if (!l->decodeur.restants) {
+            /* Une balise se lit d'un trait, d'une étiquette à la suivante : exactement ce que fait caractere pour ces états et ces caractères (S62, S64, S200). Ce
+               qui sort de l'ordinaire, et la fin des octets, y laissent l'état à jour ; caractere prend alors la suite. */
             switch (l->etat) {
-            case E_TEXTE:                      /* texte ASCII ordinaire : copié tel quel */
-                while (i < n) {
-                    unsigned char c = o[i];
-                    if (c >= 0x7F || c == '<' || c == '&' || (c < 0x20 && c != '\n' && c != '\t')) break;
+            case E_TEXTE:
+                while (p < fin && genre[*p] & G_TEXTE) {
+                    const unsigned char *b;
+                    char *d;
                     if (l->n_texte >= HTML_TEXTE_MAX) vider_texte(l);
-                    l->texte[l->n_texte++] = (char)c;
-                    i++;
+                    b = fin - p > HTML_TEXTE_MAX - l->n_texte ? p + (HTML_TEXTE_MAX - l->n_texte) : fin;
+                    d = l->texte + l->n_texte;
+                    while (p < b && genre[c = *p] & G_TEXTE) *d++ = (char)c, p++;
+                    l->n_texte = (int)(d - l->texte);
+                }
+                if (fin - p > 2 && *p == '<') {
+                    const int ferme = p[1] == '/';
+                    if (genre[p[1 + ferme]] & G_LETTRE) {
+                        debut_balise(l, ferme);
+                        l->nom[l->n_nom++] = minuscule(p[1 + ferme]);
+                        l->etat = E_NOM;
+                        p += 2 + ferme;
+                        goto nom;
+                    }
                 }
                 break;
-            case E_BRUT:                       /* contenu de <script> ou <style> : jusqu'au prochain « < » */
+            case E_NOM: nom: {
+                char *d = l->nom + l->n_nom, *const max = l->nom + sizeof(l->nom) - 1;
+                if (!l->n_nom) break;
+                while (p < fin && (g = genre[c = *p]) & G_NOM) {
+                    if (d < max) *d++ = (char)(c | (g & G_CAPITALE));
+                    p++;
+                }
+                l->n_nom = (int)(d - l->nom);
+                if (p >= fin) break;
+                if (g & G_BLANC) {
+                    l->id_balise = balise_nommee(l->nom, l->n_nom);
+                    p++;
+                    goto avant;
+                }
+                if (c == '>') {
+                    l->id_balise = balise_nommee(l->nom, l->n_nom);
+                    emettre_balise(l);
+                    p++;
+                    continue;
+                }
+                break;
+            }
+            case E_ATTR_AVANT: avant: {
+                char *d, *max;
+                l->etat = E_ATTR_AVANT;
+                while (p < fin && (g = genre[c = *p]) & G_BLANC) p++;
+                if (p >= fin) break;
+                if (c == '>') {
+                    emettre_balise(l);
+                    p++;
+                    continue;
+                }
+                if (!(g & G_NOM)) break;
+                l->n_attr = 0;
+                l->n_valeur = 0;
+                l->valeur_tronquee = 0;
+                l->id_attr = -1;
+                l->rang_attr = -2;
+                l->attr[l->n_attr++] = (char)(c | (g & G_CAPITALE));
+                l->etat = E_ATTR_NOM;
+                p++;
+            case E_ATTR_NOM:
+                d = l->attr + l->n_attr;
+                max = l->attr + sizeof(l->attr) - 1;
+                while (p < fin && (g = genre[c = *p]) & G_ATTRIBUT) {
+                    if (d < max) *d++ = (char)(c | (g & G_CAPITALE));
+                    else l->attr[0] = '#';               /* nom trop long : il ne correspondra à rien */
+                    p++;
+                }
+                l->n_attr = (int)(d - l->attr);
+                if (p >= fin || c != '=') break;
+                l->garder = attribut_utile(l);
+                l->etat = E_VAL_AVANT;
+                p++;
+            }   /* fall through */
+            case E_VAL_AVANT:
+                while (p < fin && genre[c = *p] & G_BLANC) p++;
+                if (p >= fin || (c != '"' && c != '\'')) break;
+                l->guillemet = c;
+                l->etat = E_VAL_GUIL;
+                p++;
+                /* fall through */
+            case E_VAL_GUIL: {
+                const unsigned char q = l->guillemet, *const d = p;
+                if (!l->garder) {                        /* une valeur inutile : jusqu'au guillemet */
+                    while (p < fin && *p != q) p++;
+                } else {
+                    int k;
+                    for (;; p++) {
+                        while (p < fin && genre[*p] & G_VALEUR) p++;
+                        if (p >= fin || (c = *p) == q || (c != '"' && c != '\'')) break;   /* l'autre guillemet en fait partie */
+                    }
+                    k = (int)(p - d);
+                    if (k > l->valeur_max - 1 - l->n_valeur) k = l->valeur_max - 1 - l->n_valeur, l->valeur_tronquee = 1;
+                    if (!l->n_valeur && p < fin && c == q) {   /* tout entière dans ces octets : lue où elle est (S200) */
+                        attribut_fini(l, (const char *)d, k);
+                        p++;
+                        goto avant;
+                    }
+                    copier_lettres(l->valeur + l->n_valeur, (const char *)d, k);
+                    l->n_valeur += k;
+                }
+                if (p < fin && *p == q) {
+                    fin_attribut(l);
+                    p++;
+                    goto avant;
+                }
+                break;
+            }
+            case E_VAL_NUE:
+                if (!l->garder) {
+                    while (p < fin && *p != '>' && !(genre[*p] & G_BLANC)) p++;
+                } else {
+                    char *d = l->valeur + l->n_valeur, *const max = l->valeur + l->valeur_max - 1;
+                    while (p < fin && genre[c = *p] & G_NUE) {
+                        if (d < max) *d++ = (char)c;
+                        else l->valeur_tronquee = 1;
+                        p++;
+                    }
+                    l->n_valeur = (int)(d - l->valeur);
+                }
+                break;
+            case E_ATTR_APRES:                           /* les blancs après un nom d'attribut */
+                while (p < fin && genre[*p] & G_BLANC) p++;
+                break;
+            case E_BRUT:                                 /* contenu de <script> ou <style> : jusqu'au prochain « < » */
                 if (!l->brut_suivi) {
-                    unsigned long d = i;
-                    while (i < n && o[i] != '<') i++;
-                    if (l->style_lu && i > d) {      /* RC5 ; un @import y arrête la lecture (RF1) */
-                        unsigned long k = css_lire(l->css, (const char *)o + d, i - d);
+                    const unsigned char *d = p;
+                    while (p < fin && *p != '<') p++;
+                    if (l->style_lu && p > d) {          /* RC5 ; un @import y arrête la lecture (RF1) */
+                        unsigned long k = css_lire(l->css, (const char *)d, (unsigned long)(p - d));
                         if (l->css->arret) {
                             l->arret = 1;
-                            return d + k;
+                            return (unsigned long)(d - o) + k;
                         }
                     }
                 }
                 break;
-            case E_COMMENTAIRE:                /* commentaire : jusqu'au prochain « - » */
-                if (!l->tirets) while (i < n && o[i] != '-') i++;
-                break;
-            case E_VAL_GUIL:                   /* valeur d'attribut inutile : jusqu'au guillemet */
-                if (!l->garder) {
-                    while (i < n && o[i] != l->guillemet) i++;
-                } else {                       /* gardée : l'ASCII imprimable d'un bloc, comme ajouter_valeur (S62) */
-                    while (i < n) {
-                        unsigned char c = o[i];
-                        if (c < 0x20 || c >= 0x7F || c == l->guillemet || c == '&') break;
-                        if (l->n_valeur + 1 >= l->valeur_max) l->valeur_tronquee = 1;
-                        else l->valeur[l->n_valeur++] = (char)c;
-                        i++;
-                    }
-                }
-                break;
-            case E_VAL_NUE:
-                if (!l->garder) {
-                    while (i < n && o[i] != '>' && !blanc(o[i])) i++;
-                } else {
-                    while (i < n) {
-                        unsigned char c = o[i];
-                        if (c < 0x20 || c >= 0x7F || c == '>' || c == '&' || blanc(c)) break;
-                        if (l->n_valeur + 1 >= l->valeur_max) l->valeur_tronquee = 1;
-                        else l->valeur[l->n_valeur++] = (char)c;
-                        i++;
-                    }
-                }
-                break;
-            case E_NOM:                        /* la suite d'un nom de balise, en minuscules (S62) */
-                if (l->n_nom > 0)
-                    while (i < n) {
-                        unsigned char c = o[i];
-                        if (c >= 0x80 || blanc(c) || c == '/' || c == '>') break;
-                        if (l->n_nom < (int)sizeof(l->nom) - 1) l->nom[l->n_nom++] = minuscule(c);
-                        i++;
-                    }
-                break;
-            case E_ATTR_NOM:                   /* la suite d'un nom d'attribut (S62) */
-                while (i < n) {
-                    unsigned char c = o[i];
-                    if (c >= 0x80 || blanc(c) || c == '=' || c == '>' || c == '/') break;
-                    if (l->n_attr < (int)sizeof(l->attr) - 1) l->attr[l->n_attr++] = minuscule(c);
-                    else l->attr[0] = '#';
-                    i++;
-                }
-                break;
-            case E_ATTR_AVANT:                 /* les blancs entre les attributs (S62) */
-            case E_ATTR_APRES:
-            case E_VAL_AVANT:
-                while (i < n && o[i] < 0x80 && blanc(o[i])) i++;
+            case E_COMMENTAIRE:                          /* commentaire : jusqu'au prochain « - » */
+                if (!l->tirets) while (p < fin && *p != '-') p++;
                 break;
             default:
                 break;
             }
-            if (i >= n) break;
-            if (o[i] < 0x80) {                 /* l'ASCII : le même caractère dans les trois codages (S64) */
-                unsigned char c = o[i];
-                /* Les transitions les plus fréquentes d'une balise, sans appel : exactement ce que fait caractere
-                   pour ces états et ces caractères (S64). Tout le reste passe par caractere. */
-                switch (l->etat) {
-                case E_TEXTE:                  /* « <a » : une balise ouvrante et la première lettre de son nom */
-                    if (c == '<' && i + 1 < n && o[i + 1] < 0x80 && alpha(o[i + 1])) {
-                        debut_balise(l, 0);
-                        l->nom[l->n_nom++] = minuscule(o[i + 1]);
-                        l->etat = E_NOM;
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                case E_MARQUE:                 /* « </ » */
-                    if (c == '/') {
-                        debut_balise(l, 1);
-                        l->etat = E_NOM;
-                        i++;
-                        continue;
-                    }
-                    break;
-                case E_NOM:                    /* la fin du nom : un blanc ou « > » */
-                    if (l->n_nom > 0 && blanc(c)) {
-                        l->id_balise = balise_nommee(l->nom, l->n_nom);
-                        l->etat = E_ATTR_AVANT;
-                        i++;
-                        continue;
-                    }
-                    if (l->n_nom > 0 && c == '>') {
-                        l->id_balise = balise_nommee(l->nom, l->n_nom);
-                        emettre_balise(l);
-                        i++;
-                        continue;
-                    }
-                    break;
-                case E_ATTR_AVANT:
-                    if (c == '>') {
-                        emettre_balise(l);
-                        i++;
-                        continue;
-                    }
-                    break;
-                case E_ATTR_NOM:
-                    if (c == '=') {
-                        l->garder = attribut_utile(l);
-                        l->etat = E_VAL_AVANT;
-                        i++;
-                        continue;
-                    }
-                    break;
-                case E_VAL_AVANT:
-                    if (c == '"' || c == '\'') {
-                        l->guillemet = c;
-                        l->etat = E_VAL_GUIL;
-                        i++;
-                        continue;
-                    }
-                    break;
-                case E_VAL_GUIL:
-                    if (c == l->guillemet) {
-                        fin_attribut(l);
-                        l->etat = E_ATTR_AVANT;
-                        i++;
-                        continue;
-                    }
-                    break;
-                default:
-                    break;
-                }
-                caractere(l, o[i++]);
+            if (p >= fin) break;
+            if (*p < 0x80) {                             /* l'ASCII : le même caractère dans les trois codages (S64) */
+                caractere(l, *p++);
                 continue;
             }
         }
-        long p = decodeur_octet(&l->decodeur, o[i++]);
-        if (p != CARACTERE_INCOMPLET) caractere(l, (unsigned long)p);
+        {
+            long x = decodeur_octet(&l->decodeur, *p++);
+            if (x != CARACTERE_INCOMPLET) caractere(l, (unsigned long)x);
+        }
     }
-    return i;
+    return (unsigned long)(p - o);
 }
 
 void html_codage(struct LecteurHtml *l, int codage)

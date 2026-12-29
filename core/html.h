@@ -38,7 +38,9 @@ enum {
     JB_TAILLE_POLICE, JB_MARGE_H, JB_MARGE_B, JB_ALIGNE, JB_INTERLIGNE, JB_JUSTIFIE, JB_BORD_BAS, JB_HAUTEUR,
     JB_REMB_H, JB_REMB_B,                             /* RF51 : padding-top et padding-bottom */
     JB_CADRE, JB_ORDRE, JB_LARGEUR_MIN,
-    JB_FOND_POSITION, JB_FOND_TAILLE, JB_NB         /* RF60 : la bordure complète ; RF72 : order ; RF77 */
+    JB_FOND_POSITION, JB_FOND_TAILLE,              /* RF60 : la bordure complète ; RF72 : order ; RF77 */
+    JB_HAUTEUR_MAX,                                /* S200 : au-delà, son contenu ne se voit pas ; négative : il y défile */
+    JB_NB
 };
 struct Jeton {
     enum TypeJeton type;
@@ -51,7 +53,7 @@ struct Jeton {
     int href_tronque;           /* la valeur dépassait HTML_VALEUR_MAX */
     int masque;                 /* balises ouvrantes : hidden, display:none ou visibility:hidden (CSS), ou dans un
                                    <details> fermé, hors <summary> (RC5) */
-    int colspan;                /* <td colspan>, 1 par défaut, 255 au plus ; <table> : cellpadding (bits 8-15) et cellspacing (16-23), plus un */
+    int colspan;                /* <td colspan>, 1 par défaut, 255 au plus, et rowspan (bits 8-15, 0 sans ; S200) ; <table> : cellpadding (bits 8-15) et cellspacing (16-23), plus un */
     const char *langue;         /* lang, sa première partie en minuscules (« en » pour « en-GB »), ou NULL */
     const char *hreflang;       /* <a hreflang>, de même, ou NULL */
     const char *src;            /* <img src>, terminé par zéro, ou NULL */
@@ -121,7 +123,9 @@ enum { CSS_T_NON = 1, CSS_T_OUI = 2, CSS_T_HERITE = 3 };   /* HERITE (RF5) : com
 #define CSS_T_STANDARD(t) (((t) >> 27) & 1)     /* RF90 : sur <html> et <body> : la page n'est pas dans le mode « quirks » */
 #define CSS_T_DEGAGE(t) (((t) >> 26) & 1)       /* RF90 : clear : sous les flottants d'avant */
 #define CSS_T_HORS_FLUX(t) (((t) >> 25) & 1)    /* RF87 : un pseudo-élément en position absolue */
+#define CSS_T_CROIT(t) (((t) >> 28) & 1)        /* S200 : flex-grow */
 #define CSS_T_NOWRAP(t) (((t) >> 17) & 1)       /* RF69 : white-space: nowrap */
+#define CSS_T_GUILLEMETS(t) (((t) >> 29) & 1)   /* S200 : sur un <q> : ses guillemets sont ceux du CSS */
 #define CSS_T_ABSOLU(t) (((t) >> 15) & 1)       /* RF41 : position absolue (ou fixe), ni flottante ni accrochée à droite */
 /* RF81 : l'image de fond d'un élément (son adresse dans src) : JB_FOND_POSITION, sa position (CSS_FOND_XY) et sa répétition
    dans les bits 28 et 29 ; JB_FOND_TAILLE, sa taille (CSS_FOND_*), et FOND_DE_STYLE si elle vient de style= (RF35). */
@@ -148,6 +152,9 @@ enum { TYPE_ABSENT, TYPE_TEXTE, TYPE_MOTDEPASSE, TYPE_CACHE, TYPE_AUTRE, TYPE_BO
 typedef void (*RecepteurJeton)(void *ctx, const struct Jeton *jeton);
 
 #define HTML_PILE_CSS 48        /* éléments ouverts que voient les sélecteurs (RC5) ; au-delà, ignorés */
+#define HTML_ATTRS_TEXTE 8192   /* les valeurs de leurs attributs que des sélecteurs regardent */
+#define HTML_ATTRS_CONNUS 40    /* au moins A_NB (html.c) */
+#define HTML_SORTES 6           /* S200 : les balises dont un élément compte ses enfants (:first-of-type, :nth-of-type) ; les suivantes n'ont pas de rang */
 
 /* RF1 : les enfants déjà vus d'un élément (pour :nth-child, « + » et « ~ ») : leur nombre, le dernier, un résumé. */
 struct CssFratrie {
@@ -155,6 +162,8 @@ struct CssFratrie {
     unsigned char a, nb_classes;
     unsigned long balise, id, classes[CSS_CLASSES_ELEMENT];
     unsigned long resume;
+    unsigned long types[HTML_SORTES];   /* S200 : les premières balises vues, et combien de chacune */
+    unsigned short nb_types[HTML_SORTES], sortes;
 };
 
 struct LecteurHtml {
@@ -208,6 +217,9 @@ struct LecteurHtml {
     /* Reconnus une fois (S62) : la balise à la fin de son nom, l'attribut en cours au premier besoin (-1 : pas
        encore), au lieu de comparer leurs noms à chaque attribut. */
     int id_balise, id_attr;
+    int rang_attr;              /* S200 : son rang parmi ceux que les règles regardent, -1 sinon, -2 pas encore cherché */
+    int rangs_noms;             /* combien elles en regardaient quand rangs_connus a été rempli : ceux des attributs connus */
+    signed char rangs_connus[HTML_ATTRS_CONNUS];
     /* Les champs du jeton posés par la balise en cours (bits JC_*, S66) : seuls ceux-là sont remis à zéro à la balise
        suivante, et écrits dans jeton, gardé à ses valeurs par défaut entre deux balises. */
     unsigned long poses;
@@ -226,8 +238,10 @@ struct LecteurHtml {
     int n_style_attr;
     struct CssFratrie fratrie[HTML_PILE_CSS + 2];   /* RF1 : fratrie[d], les enfants de pile_css[d - 1] */
     int nb_attrs_css;                                 /* RF1 : les attributs regardés de la balise en cours */
-    unsigned long attr_nom_css[CSS_ATTRS];
-    char attr_valeur_css[CSS_ATTRS][CSS_VALEUR_ELEMENT];
+    unsigned char attr_rang_css[CSS_ATTRS], attr_n_css[CSS_ATTRS];
+    const char *attr_valeur_css[CSS_ATTRS];
+    int attrs_css_fin;
+    char attrs_texte[HTML_ATTRS_TEXTE];               /* S200 : leurs valeurs, pour les éléments ouverts et elle, les unes après les autres */
     /* RF87 : le jeton des pseudo-éléments, et les ::after des éléments ouverts, posés à leur fermante. */
     struct Jeton jeton_pseudo;
     struct { struct CssStyle style; unsigned long police; short niveau, taille; unsigned char gras; } apres[8];
@@ -235,6 +249,7 @@ struct LecteurHtml {
     int media_style;            /* <style media> : 1 si sa requête vaut, 0 sinon, -1 sans media */
     int style_lu;               /* le contenu du <style> en cours va aux règles */
     int details_ouvert;         /* <details open> */
+    unsigned char tait_ici;     /* S200 : la balise en cours est dans un élément caché, ou l'y ferme : elle ne se dit pas */
     /* RF1 : <link rel="stylesheet" href> dont le media vaut arrête la lecture (html_lire rend la main), comme un
        @import dans un <style> ; feuille, son adresse telle qu'écrite. */
     int rel_feuille, arret;

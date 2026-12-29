@@ -2,7 +2,7 @@
 # La police de la page : CaravelleA, faite sur le PC par outils/police.py depuis DejaVu Sans (licence Bitstream Vera,
 # modifications DejaVu dans le domaine public), 10 pixels de large sur 9 de haut ; rendue lisible (--lisible, S30),
 # corrigée par la revue de S32 (--revue), à fûts de 2 colonnes et mieux espacée (--plein --rythme, S34 : la largeur
-# du texte de Chrome, sonde S33). Le gras reste celui de graphics.library (S32 et S34). Deux tailles de
+# du texte de Chrome, sonde S33). Son gras, CaravelleB (--gras, S201) : épaissi vers l'intérieur des lettres. Deux tailles de
 # plus pour les titres (S43) : « grand » (14 × 12 : 15 rangées) et « très grand » (18 × 17 : 20 rangées).
 # Aucune police dans le dépôt : elle est faite ici, depuis la police installée, et livrée avec sa licence.
 POLICE_A ?= /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
@@ -26,8 +26,28 @@ polices: outils/police.py outils/polices_lisses.py
 	rm -rf "$(OUT)/polices"
 	mkdir -p $(POLICES)
 	"$(PYTHON)" outils/police.py police "$(POLICE_A)" 9 CaravelleA $(POLICES) --largeur 10 --lisible --revue --plein --rythme
+	"$(PYTHON)" outils/police.py police "$(POLICE_A)" 9 CaravelleB $(POLICES) --largeur 10 --lisible --revue --plein --rythme --gras
 	"$(PYTHON)" outils/police.py police "$(POLICE_A)" 12 CaravelleA $(POLICES) --largeur 14 --lisible --plein --rythme
 	"$(PYTHON)" outils/police.py police "$(POLICE_A)" 17 CaravelleA $(POLICES) --largeur 18 --lisible --plein --rythme
+# Les titres des écrans à palette (S200). Aux points deux fois plus hauts que larges (écran non entrelacé) : 14, 16 et 19 rangées, aux proportions et aux
+# avances de Chrome pour 19, 24 et 30 pixels ; les 15 et 20 d'avant y étaient étirées. Aux points carrés, elles restent. CaravelleB : le vrai gras
+# des cinq ; celui de graphics.library remplit la colonne qui sépare deux lettres.
+	"$(PYTHON)" outils/police.py police "$(POLICE_A)" 11 CaravelleA $(POLICES) --largeur 17 --lisible --jour \
+	    --lettre J "$(POLICE_J)" --chasses "$(POLICE_CHROME)" 19/17
+	"$(PYTHON)" outils/police.py police "$(POLICE_C)" 14 CaravelleA $(POLICES) --largeur 24 --lisible --jour \
+	    --lettre J "$(POLICE_J)" --chasses "$(POLICE_CHROME)" 1/1
+	"$(PYTHON)" outils/police.py police "$(POLICE_C)" 16 CaravelleA $(POLICES) --largeur 28 --lisible --jour \
+	    --lettre J "$(POLICE_J)" --chasses "$(POLICE_CHROME)" 30/28
+	"$(PYTHON)" outils/police.py police "$(POLICE_DG)" 11 CaravelleB $(POLICES) --largeur 17 --lisible --jour \
+	    --lettre J "$(POLICE_JD)" --chasses "$(POLICE_CHROME_GRAS)" 19/17
+	"$(PYTHON)" outils/police.py police "$(POLICE_D)" 14 CaravelleB $(POLICES) --largeur 24 --lisible --jour \
+	    --lettre J "$(POLICE_JD)" --chasses "$(POLICE_CHROME_GRAS)" 1/1
+	"$(PYTHON)" outils/police.py police "$(POLICE_D)" 16 CaravelleB $(POLICES) --largeur 28 --lisible --jour \
+	    --lettre J "$(POLICE_JD)" --chasses "$(POLICE_CHROME_GRAS)" 30/28
+	"$(PYTHON)" outils/police.py police "$(POLICE_D)" 13 CaravelleB $(POLICES) --largeur 14 --lisible --jour \
+	    --lettre J "$(POLICE_JD)" --chasses "$(POLICE_CHROME_GRAS)" 15/14
+	"$(PYTHON)" outils/police.py police "$(POLICE_DG)" 17 CaravelleB $(POLICES) --lisible --jour \
+	    --lettre J "$(POLICE_JD)" --chasses "$(POLICE_CHROME_GRAS)" 19/17
 # CaravelleC (G3, S76) : la même DejaVu Sans à pixels carrés, pour les écrans en couleurs
 # vraies (Rivage Horizon). RF52 (S144) : sur tous les écrans, texte courant en 18 rangées (RF56 : DejaVu
 # Sans Condensed 16 px ; en 15 px de DejaVu Sans, des fûts d'un pixel, 73 % de l'encre de Chrome) ;

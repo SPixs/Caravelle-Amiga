@@ -26,6 +26,9 @@
 #include "reserve.h"
 
 #define CSS_CLASSES 6                /* classes d'un sélecteur composé retenues */
+#define CSS_DEP 12                   /* règles à réessayer par style, au plus */
+#define CSS_CITES 8192
+#define CSS_MEMO 128                 /* S200 : styles déjà calculés, gardés au plus (css_resoudre_element) */
 #define CSS_CLASSES_ELEMENT 24       /* RF65 : classes d'un élément retenues (les pages « utilitaires » en ont 10 à 25) */
 #define CSS_ALVEOLES 256
 #define CSS_REGLES_MAX 4096
@@ -98,8 +101,22 @@ enum {
     CSS_BAS, CSS_CONTENU,
     CSS_DEGAGE,                      /* RF90 : clear : 1 pour both, 2 pour left ou right ; d'un ::after : son élément contient ses flottants */
     CSS_HAUTEUR_MIN,                 /* RF90 : min-height ; sa boîte, comme height, est au moins haute comme elle */
+    CSS_CROIT,                       /* S200 : l'enfant d'une rangée flex : 1 s'il prend la place libre (flex-grow), plus sa base si elle est une largeur (CSS_BASE_*) */
+    CSS_DEGRADE,                     /* S200 : la couleur moyenne des dégradés du fond, par-dessus CSS_FOND ; -1 sans */
     CSS_NB
 };
+/* S200 : la couleur des bordures (border, border-color, et celles d'un côté) : par-dessus celle de CSS_CADRE et de CSS_BORD_BAS, sauf BORDURE_PROPRE. Elle a la place de bottom, qui ne
+   sert qu'aux pseudo-éléments : CSS_EST_TEINTE les distingue. CSS_TEINTE(0xRRGGBB), ou celle du texte, ou aucune. */
+#define CSS_BORD_COULEUR CSS_BAS
+#define CSS_TEINTE(c) (0x50000000L | (c))
+#define CSS_EST_TEINTE(v) ((v) >> 28 == 5)
+#define CSS_TEINTE_TEXTE CSS_TEINTE(0x1000000L)
+#define CSS_TEINTE_NULLE CSS_TEINTE(0x2000000L)
+#define BORDURE_PROPRE 0x80000000L          /* border-bottom: … couleur */
+/* S200 : flex-basis, dans CSS_CROIT : des pixels, ou des centièmes de pour cent ; 0 sans. */
+#define CSS_BASE_DE(v) ((v) >> 1 & 0x7FFF)
+#define CSS_BASE_PC(v) ((v) >> 16 & 1)
+#define CSS_BASE_METTRE(n, pc) ((long)(n) << 1 | (long)(pc) << 16)
 /* RF87 : CSS_FAMILLE porte aussi, au-dessus de 8 bits, l'empreinte de la première famille nommée (24 bits), pour @font-face.
    RF89 : CSS_RAYON : le plus grand rayon, CSS_COINS_HAUT et _BAS si les deux coins du haut, ou du bas, sont carrés. */
 #define CSS_FAMILLE_NOM(v) ((unsigned long)(v) >> 8 & 0xFFFFFFUL)
@@ -132,6 +149,10 @@ enum { CSS_FOND_AUTO, CSS_FOND_COUVRE, CSS_FOND_CONTIENT, CSS_FOND_DONNEE };
    dernière) | étendue (16 à 23, span ; 0 : aucune). */
 #define CSS_PISTE_FR 0x8000
 #define CSS_PISTE_CONTENU 0x4000
+/* S200 : la première des quatre dit aussi des pistes égales : CSS_PISTE_EGALES | leur nombre (« repeat(12, 1fr) ») ; avec CSS_PISTE_REMPLIR, leur largeur la plus petite, en pixels
+   (« repeat(auto-fill, minmax(200px, 1fr)) »). */
+#define CSS_PISTE_EGALES 0xC000
+#define CSS_PISTE_REMPLIR 0x2000
 #define CSS_PLACE_NUMEROS 0x40000000L
 /* RF4 : display (0 pour none ; 1 pour un bloc et tout ce qui n'est pas nommé ici) et float. */
 enum {
@@ -180,6 +201,8 @@ struct CssStyle {
 
 /* RF1 : le texte que ce style pousse hors de l'écran ou rogne à rien. */
 int css_hors_ecran(const struct CssStyle *s);
+/* S200 : son texte est sous une boîte qui cache ce qui dépasse : une ligne trois fois plus haute qu'elle, au moins (les noms des icônes de pouët.net). */
+int css_sous_sa_boite(const struct CssStyle *s);
 
 /* Ce que les sélecteurs voient d'un élément ouvert. */
 struct CssElement {
@@ -194,14 +217,21 @@ struct CssElement {
     short taille;
     unsigned long police;
     /* RF1 : son rang parmi les éléments de son parent (1 pour le premier) ; le frère d'avant (pour « + ») et un
-       résumé de tous ceux d'avant (pour « ~ ») ; ses attributs regardés (empreinte du nom, valeur). */
-    unsigned short rang;
+       résumé de tous ceux d'avant (pour « ~ ») ; ses attributs regardés (leur rang dans noms_attrs, leur valeur). */
+    unsigned short rang, rang_type;  /* S200 : et parmi ceux de sa balise, 0 si elle n'est pas des premières vues là (HTML_SORTES) */
     unsigned long precedent_balise, precedent_id, precedent_classes[CSS_CLASSES_ELEMENT];
     unsigned char precedent_nb_classes, a_precedent;
     unsigned long freres;            /* bits de css_freres pour chaque frère d'avant */
-    unsigned char nb_attrs;
-    unsigned long attr_nom[CSS_ATTRS];
-    char attr_valeur[CSS_ATTRS][CSS_VALEUR_ELEMENT];
+    unsigned char nb_attrs, attr_rang[CSS_ATTRS], attr_n[CSS_ATTRS];
+    const char *attr_valeur[CSS_ATTRS];                  /* finie par un zéro, dans la mémoire du lecteur */
+    unsigned short attrs_fin;                            /* où finissent les siennes (lecteur) */
+    unsigned char paires_vues;                           /* S200 : un bit par attribut dont attr_paires dit les paires de lettres (paires, css.c) */
+    unsigned long attr_paires[CSS_ATTRS][2];
+    unsigned long no;                /* S200 : le même pour deux éléments pareils, eux et tous leurs ancêtres (css_resoudre_element) */
+    unsigned long resume[8];         /* 256 bits : ses balise, id et classes et ceux de ses ancêtres, si resume_fait */
+    unsigned char resume_fait;
+    unsigned char tait;              /* S200 : caché (lecteur) : 1, son contenu ne se dit pas ; 2, lui non plus */
+    unsigned char rangee;            /* S200 : une boîte flex en rangée (lecteur) */
 };
 
 struct CssRegle;
@@ -279,12 +309,27 @@ struct Css {
        css_resoudre écrit leurs styles pour l'élément dans avant et apres (pose nul : sans). */
     int pseudo;
     unsigned nb_pseudos;
+    int a_types;                     /* S200 : une règle regarde le rang d'un élément parmi ceux de sa balise */
     struct CssRegle *pseudos[CSS_ALVEOLES], *pseudos_universels;
     struct CssStyle avant, apres;
     struct CssPolice polices[CSS_POLICES], face;
     int nb_polices, dans_face;
     unsigned short *contenus[CSS_CONTENUS];          /* leur longueur, puis leurs points de code */
     int nb_contenus;
+    /* S200 : les styles déjà calculés (css_resoudre_element) */
+    struct CssMemo *memo[CSS_MEMO];
+    struct CssValeurs *valeurs_vues;                 /* les règles qu'une valeur d'attribut vérifie, pour les dernières vues */
+    const char *textes_vus[8];                       /* les derniers textes que cherchent des tests : une feuille redit souvent les mêmes, gardés une fois */
+    int n_textes_vus;
+    unsigned long memo_no, memo_gen;                 /* le dernier numéro donné ; la génération des règles et des variables */
+    unsigned long cites[CSS_CITES / 32];             /* deux bits par id ou classe qu'une règle cite */
+    struct CssRegle *attributs[CSS_NOMS_ATTRS];      /* les règles sans id, classe ni balise à droite, qui y veulent un attribut : sous son rang dans noms_attrs */
+    unsigned short valeurs[CSS_NOMS_ATTRS];          /* les essais de règles qui regardent sa valeur */
+    unsigned memo_regles, memo_pseudos;
+    int memo_vars, memo_ici, memo_var;               /* le dernier calcul ne peut pas être repris ; il dépend de variables */
+    const struct CssRegle *dep[CSS_DEP];             /* ses règles qui pourraient distinguer deux éléments pareils, et si elles allaient (un bit) */
+    unsigned dep_oui;
+    int nb_dep;
 };
 
 /* RF81 : une feuille d'adresse t (telle qu'écrite) commence ; son dossier vaut jusqu'à css_finir. premiere : elle n'est pas
@@ -302,9 +347,15 @@ void css_reprendre(struct Css *c);
 void css_finir(struct Css *c);
 /* Le style de l'élément pile[profondeur - 1], ses ancêtres avant lui : les règles qui s'y appliquent, résolues. */
 void css_resoudre(struct Css *c, const struct CssElement *pile, int profondeur, struct CssStyle *s);
+/* Le même style, repris s'il a déjà été calculé pour un élément pareil (S200). pile : tous les éléments ouverts sont passés par ici, dans l'ordre. */
+/* S200 : le même, sans le résoudre : ce que ses descendants liront de lui. */
+void css_passer_element(struct Css *c, struct CssElement *pile, int profondeur);
+void css_resoudre_element(struct Css *c, struct CssElement *pile, int profondeur, struct CssStyle *s);
 /* Les déclarations d'un attribut style=, par-dessus s (elles passent avant les règles, sauf leurs !important) ; leurs
    var() prennent les propriétés personnalisées de c (RF9 ; c peut être nul). */
 void css_attribut(const struct Css *c, const char *texte, int n, struct CssStyle *s);
+long css_dessus(long a, long b);                       /* S200 : une couleur sur une autre, opacités comprises (bits 24 à 30) ; b à -1 : sur rien */
+int css_fond_plein(long taille);                      /* S200 : CSS_FOND_TAILLE couvre-t-elle toute la boîte ? */
 long css_couleur(const char *t, int n);                 /* une couleur seule (RF88) : 0xRRVVBB, -1 sinon */
 /* RF87 : la police @font-face de cette famille, de la graisse la plus proche ; NULL sans. */
 const struct CssPolice *css_police(const struct Css *c, unsigned long famille, int grasse);
@@ -313,8 +364,8 @@ int css_media(const char *texte, int n, int largeur);
 int css_condition(const char *texte, int n, int largeur);   /* une seule, sans ses parenthèses : « min-width: 400px », « 300px <= width < 500px » */
 /* L'empreinte d'un identifiant ou d'une classe (jamais 0). */
 unsigned long css_empreinte(const char *t, int n);
-/* RF1 : un attribut de ce nom (empreinte du nom en minuscules) est-il regardé par une règle ? */
-int css_attribut_regarde(const struct Css *c, unsigned long nom);
+/* RF1 : le rang d'un attribut (empreinte du nom en minuscules) parmi ceux que les règles regardent, -1 sinon. */
+int css_rang_attribut(const struct Css *c, unsigned long nom);
 /* RF1 : les bits de « ~ » d'un élément (une empreinte de 32 bits de sa balise, son id, ses classes). */
 unsigned long css_freres(const struct CssElement *e);
 /* La balise d'un nom (en minuscules ou non) : enum Balise, ou 0x80000000 | empreinte pour un nom inconnu. */
