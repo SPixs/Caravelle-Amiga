@@ -3,7 +3,7 @@
 Vous voulez un navigateur pour un vieux Macintosh, un Atari, une console, autre chose ? Prenez `core/`. Il fait le plus long : lire le HTML et le CSS, placer le texte, décoder les
 images, dessiner les lettres. Il ne connaît aucune machine : ses 54 fichiers C n'appellent rien du système, et de la bibliothèque C seulement `memcpy`, `memmove` et `memset`.
 
-Cette page dit ce qu'il vous reste à écrire, et dans quel ordre.
+Cette page dit ce qu'il vous reste à écrire, et dans quel ordre. Vous avez déjà un portage ? Allez droit à [Passer d'une version à l'autre](#passer-dune-version-à-lautre).
 
 ## Voir tourner le cœur en une minute
 
@@ -39,7 +39,7 @@ build/hote/porter --arbre build/polices/lisses page.ppm ma-page.html     # le mo
 |---|---|---|
 | Rend | des lignes de texte et d'images placées ; **vous dessinez** avec les polices de la machine | des pixels RVB, lettres comprises ; **vous les copiez** à l'écran |
 | Ressemblance avec Chrome | les couleurs, les marges, les cadres, les tableaux et les colonnes ; les lettres sont celles de la machine, en sept tailles au plus | au pixel près sur la plupart des pages sans JavaScript |
-| Mémoire pour une page | 1 Mio au plus, le plus souvent de 50 à 350 Kio ; autant au plus pour les styles | environ 4 Mio pour l'article « Amiga » de Wikipédia |
+| Mémoire pour une page | 1 Mio au plus, le plus souvent de 20 à 250 Kio ; 1 Mio au plus aussi pour les styles | environ 4 Mio pour l'article « Amiga » de Wikipédia |
 | Pile | 32 Kio | 512 Kio (la mise en page est récursive) |
 | Affichage | dès les premiers octets | une fois les feuilles de styles arrivées |
 | Processeur | essayé jusqu'au 68020 | une machine rapide, ou de la patience |
@@ -140,6 +140,65 @@ entre deux, votre boucle d'événements reprend la main.
 - **La même page donne les mêmes lignes partout**, à largeurs de lettres égales. `core/description.c` l'écrit en texte : comparez votre machine au PC, et le premier écart vous montre
   le défaut.
 - **`int` doit avoir 32 bits.** Avec un compilateur où il en a 16, rien ne marchera. L'ordre des octets, lui, est indifférent.
+
+## Passer d'une version à l'autre
+
+Pour chaque version : ce qu'un portage doit changer, ce qu'il peut reprendre, ce qu'il gagne sans rien faire. Le reste du dépôt (`src/`, `include/`, `js/`) est propre à l'Amiga ou aux scripts :
+s'il ne vous sert pas, ses changements ne vous regardent pas.
+
+Chaque version est une étiquette git. Pour voir par vous-même tout ce qui peut toucher un portage :
+
+```bash
+git diff --name-status v0.6.1 main -- core https | grep ^A      # les fichiers nouveaux
+git diff v0.6.1 main -- 'core/*.h' outils/porter.c              # les fonctions, les structures, l'exemple
+```
+
+Après une mise à jour, recompilez tout `core/` : des structures changent de taille. L'exemple livré avec la 0.6.1, le même depuis la 0.1, se compile encore sans avertissement avec le cœur de la 0.7 et lit
+les 65 pages de nos essais.
+
+### De la 0.6.1 à la 0.7
+
+**À changer**
+- Compilez aussi `core/reduire.c`.
+- Si vous appelez la trame vous-même : `trame_ouvrir` reçoit un tableau de `largeur` entiers `unsigned` (avant, 6 × (`largeur` + 2) entiers courts), et `trame_ligne` des pixels en `unsigned`, faits chacun par
+  `VOIES(rouge, vert, bleu)` (avant, trois octets par pixel). `outils/image.c` montre comment. **Attention** : bien des compilateurs C n'en font qu'un avertissement, et les couleurs sont alors fausses.
+  Si vous passez par `image_preparer`, rien ne change.
+- Si vous lisiez les champs de `struct Palette` : ils ont changé. `palette_ajouter`, `palette_proche` et les autres fonctions s'emploient comme avant.
+
+**À reprendre, si vous le voulez**
+- La nouvelle mise en page du moteur en flux : marges, hauteurs, fonds et cadres des blocs, au pixel. Mettez `au_pixel` et `interligne_css` à 1 dans le gabarit, puis reprenez `dessiner` et ce qu'il appelle dans
+  `outils/porter.c` : les fonds et les cadres sont maintenant à part, dans `page_bandes`. Sans ces réglages, les lignes gardent une hauteur fixe, comme avant.
+- La seconde lecture d'une page qui a des tableaux, et les styles gardés à part de la page (`page_a_relire`, `page_css`) : `en_flux`, dans le même fichier. Cela existait, l'exemple ne le montrait pas.
+- Dans `https/`, trois fichiers nouveaux : `fast25519.c` pour ouvrir une connexion plus vite, `fastrsa.c` pour vérifier les signatures RSA, `gcmfast.c` pour déchiffrer.
+
+**Ce que vous gagnez sans rien faire**
+- Lire une page demande 29 à 45 % de temps en moins, et ses images se chargent environ deux fois et demie plus vite : mesuré sur un Amiga 1200 à 28 MHz (68EC020), écran à palette, avec la nouvelle mise en page.
+- Des rayures et de fausses couleurs ont disparu de certaines photos JPEG très réduites (défaut des versions 0.6 et 0.6.1).
+- Des pages plus justes : avec l'ancien exemple tel quel, 93 % des mots que montre Chrome, contre 85 % (moyenne de 63 pages) ; 95 % avec le nouveau.
+
+### De la 0.6 à la 0.6.1
+
+Rien à changer. Des feuilles de styles mal lues le sont bien : première règle perdue après une marque UTF-8, valeurs collées comme `margin: var(--a)0`.
+
+### De la 0.5 à la 0.6
+
+- Compilez aussi `core/bouts.c` et `core/masque.c`.
+- Moteur en arbre : `struct Moteur` a deux fonctions de plus, `relire` et `relire_morceaux`, pour reprendre du disque une feuille de styles dont la mémoire a été rendue. Laissées à zéro, elles ne servent pas.
+- Un JPEG progressif demande sept fois moins de mémoire.
+
+### De la 0.4 à la 0.5
+
+- Compilez aussi `core/chercher.c`, `core/listes.c` et `core/telecharge.c`.
+- Moteur en arbre : `image_travail_fin` et `image_preparer_fin` ont un paramètre de plus (NULL pour chacun : comme avant) ; `lisse_web` aussi, la taille où figer une police variable.
+
+### De la 0.3 à la 0.4
+
+Rien à changer.
+
+### De la 0.1 à la 0.3
+
+- Compilez aussi `core/brotli.c`, `core/fraicheur.c`, `core/geometrie.c`, `core/scripts.c`, `core/variable.c` et `core/woff2.c`.
+- Moteur en arbre : `lisse_web` prend la graisse de la police.
 
 ## Et la licence ?
 
