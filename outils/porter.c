@@ -28,6 +28,11 @@ static int largeur_lettre(int lettre, int style, int taille)
     return CORPS[taille] / 2 + ((style & STYLE_GRAS) != 0);
 }
 
+/* Ce qu'une lettre occupe au-dessus de sa ligne de base, et la hauteur d'une ligne, dans une taille. Amiga : tf_Baseline, tf_YSize. Macintosh : GetFontInfo, ascent, puis
+   ascent + descent. */
+static int montant(int taille) { return CORPS[taille]; }
+static int hauteur_police(int taille) { return CORPS[taille] + CORPS[taille] / 4; }
+
 /* Du texte, à (x, haut) dans la page. Macintosh : TextFace, TextSize, ForeColor, MoveTo(x, haut + montant), DrawText. */
 static void dessiner_texte(long x, long haut, const char *texte, int n, int style, int taille, long rvb, unsigned lien)
 {
@@ -38,11 +43,15 @@ static void dessiner_texte(long x, long haut, const char *texte, int n, int styl
     printf(" : %.*s\n", n, texte);
 }
 static void remplir(long x, long haut, int largeur, int hauteur, long rvb) { printf("FOND   %4ld %5ld  %d x %d #%06lx\n", x, haut, largeur, hauteur, rvb & 0xFFFFFFL); }
-static void tracer(long haut, int largeur) { printf("TRAIT     0 %5ld  %d\n", haut, largeur); }
-/* Une tranche d'image : hauteur rangées, depuis la rangée depart. Les pixels viennent de image_preparer (core/image.h). Macintosh : CopyBits. */
-static void dessiner_image(long x, long haut, const char *adresse, int largeur, int hauteur, int depart)
+/* Le tour d'un rectangle, au trait épais de trait pixels, vers l'intérieur. Macintosh : PenSize, FrameRect. */
+static void encadrer(long x, long haut, int largeur, int hauteur, int trait, long rvb)
 {
-    if (!depart) printf("IMAGE  %4ld %5ld  %d x %d : %s\n", x, haut, largeur, hauteur, adresse);
+    printf("CADRE  %4ld %5ld  %d x %d, trait %d #%06lx\n", x, haut, largeur, hauteur, trait, rvb & 0xFFFFFFL);
+}
+/* Une image. Ses pixels viennent de image_preparer (core/image.h). Macintosh : CopyBits. */
+static void dessiner_image(long x, long haut, const char *adresse, int largeur, int hauteur)
+{
+    printf("IMAGE  %4ld %5ld  %d x %d : %s\n", x, haut, largeur, hauteur, adresse);
 }
 
 /* Le texte d'une adresse (page, feuille de styles), à demander au réseau ou à un disque ; NULL : elle ne vient pas. */
@@ -80,19 +89,25 @@ static const unsigned char *police(void *ctx, int face, unsigned long *n)
 /* ------------------------------------------------------------ Le moteur en flux ------------------------------------------------------------ */
 
 #define LARGEUR 500                  /* la fenêtre */
+#define BLANC 0xFFFFFFL
+#define GRIS 0x808080L               /* un filet dont la page ne dit pas la couleur */
 static struct Gabarit gabarit;
 static struct Page page;             /* trop gros pour une pile */
+static struct Reserve reserve_css;
+static struct Css css;               /* les règles des feuilles de styles, à part de la page : elles servent encore à la seconde lecture */
 
-/* Le gabarit dit au cœur tout ce qu'il a besoin de savoir de l'écran : sa largeur, et celle de chaque lettre. À refaire si la fenêtre change. */
+/* Le gabarit dit au cœur tout ce qu'il a besoin de savoir de l'écran : sa largeur, et celle de chaque lettre. À refaire si la fenêtre change.
+   au_pixel et interligne_css : les marges, les hauteurs, les cadres et l'interligne de la page, au pixel. À 0 tous les deux, des lignes d'une hauteur fixe. */
 static void mesurer(void)
 {
     static const int STYLES[4] = {0, STYLE_GRAS, STYLE_ITALIQUE, STYLE_GRAS | STYLE_ITALIQUE};
     int taille, s, c;
     gabarit.largeur = LARGEUR;
     gabarit.hauteur_pixel = 1;       /* 2 si les pixels sont deux fois plus hauts que larges */
-    gabarit.hauteur_ligne = CORPS[0] + 3;
+    gabarit.au_pixel = gabarit.interligne_css = 1;
+    gabarit.hauteur_ligne = hauteur_police(0);
     for (taille = 0; taille < MEP_TAILLES; taille++) {
-        gabarit.ligne_taille[taille] = CORPS[taille] + 3;
+        gabarit.ligne_taille[taille] = hauteur_police(taille);
         for (s = 0; s < 4; s++)
             for (c = 0; c < 256; c++) gabarit.chasse[MEP_TABLE_T(STYLES[s], taille)][c] = (unsigned char)largeur_lettre(c, STYLES[s], taille);
     }
@@ -121,43 +136,112 @@ static void donner(struct Page *p, const unsigned char *o, unsigned long n)
     }
 }
 
-/* Dessine les lignes entre deux ordonnées de la page : au premier affichage, au défilement, quand la fenêtre est découverte. */
-static void dessiner(const struct Page *p, long haut, long bas)
+/* Les fonds et les cadres des blocs, du plus extérieur au plus intérieur : tout ce qui est écrit vient par-dessus. Des coins arrondis (b->rayon) :
+   mep_cadre_rangee, dans core/mise_en_page.h, dit ce que chaque rangée en laisse. */
+static void dessiner_blocs(const struct Page *p, long haut, long bas)
 {
-    unsigned long i;
-    for (i = page_ligne_a(p, haut); i < page_nb_lignes(p); i++) {
-        const struct Ligne *l = page_ligne(p, i);
-        int k;
-        if (l->y >= bas) break;
-        if (l->type == LIGNE_REGLE) { tracer(l->y + l->hauteur / 2, LARGEUR); continue; }
-        for (k = 0; k < l->nb; k++) {
-            const struct Morceau *m = &l->morceaux[k];
-            if (m->style & STYLE_FOND) {                 /* une bande de couleur ; avec un interligne, un trait de cette épaisseur, au milieu */
-                int e = m->interligne ? m->interligne : l->hauteur;
-                if (m->n) remplir(m->x, l->y + (l->hauteur - e) / 2, m->n, e, page_couleur(p, page_fond_couleur(p, m->reserve_)));
-            }
-            else if (m->style & STYLE_IMAGE) {
-                const struct ImagePage *im = page_image(p, m->n);
-                dessiner_image(m->x, l->y, im->src, im->largeur, im->hauteur, m->reserve_ * gabarit.hauteur_ligne);
-            } else dessiner_texte(m->x, l->y, m->texte, m->n, m->style, MORCEAU_TAILLE(m), page_couleur(p, MORCEAU_COULEUR(m)), m->lien);
+    const struct BandeFond *b;
+    for (b = page_bandes(p); b; b = b->suivante) {
+        long h = b->h < 0 ? page_hauteur(p) - b->y : b->h;                   /* encore ouvert : la page n'est pas finie */
+        if (b->y < 0 || h <= 0 || b->l <= 0 || b->y >= bas || b->y + h <= haut) continue;
+        if (b->couleur) remplir(b->x, b->y, b->l, (int)h, page_couleur(p, page_fond_couleur(p, b->couleur)));
+        if (b->cadre) encadrer(b->x, b->y, b->l, (int)h, b->trait, page_couleur(p, b->cadre));
+    }
+}
+
+/* Ce qu'une ligne a de peint sous son texte : le fond d'un bouton, un filet, le fond d'une rangée de tableau. */
+static void dessiner_fond(const struct Page *p, const struct Ligne *l, const struct Morceau *m)
+{
+    const long fond = page_couleur(p, page_fond_couleur(p, m->reserve_)), filet = m->reserve_ ? page_couleur(p, m->reserve_) : GRIS;
+    int h = l->hauteur;
+    if (!m->n || ((m->police & FOND_TRAIT) && !(m->police & FOND_BOITE))) return;
+    if (m->police & FOND_BOITE) {                        /* un bouton, au milieu de sa ligne */
+        if (m->lien && m->lien < h) h = m->lien;
+        remplir(m->x, l->y + (l->hauteur - h) / 2, m->n, h, fond);
+    } else if (m->interligne & 0x80) {
+        encadrer(m->x, l->y, m->n, h, m->interligne & 7, filet);
+    } else if (m->interligne) {                          /* un filet de cette épaisseur, au milieu */
+        if (m->interligne < h) h = m->interligne;
+        remplir(m->x, l->y + (l->hauteur - h) / 2, m->n, h, filet);
+    } else {
+        remplir(m->x, l->y, m->n, h, fond);
+    }
+}
+
+/* Le texte et les images d'une ligne. Des tailles différentes partagent une ligne de base ; une ligne plus haute que ses lettres les a au milieu. */
+static void dessiner_ligne(const struct Page *p, const struct Ligne *l)
+{
+    int k, base = 0, propre = 0, milieu;
+    for (k = 0; k < l->nb; k++) {
+        const struct Morceau *m = &l->morceaux[k];
+        if (m->style & (STYLE_FOND | STYLE_IMAGE)) continue;
+        if (montant(MORCEAU_TAILLE(m)) > base) base = montant(MORCEAU_TAILLE(m));
+        if (hauteur_police(MORCEAU_TAILLE(m)) > propre) propre = hauteur_police(MORCEAU_TAILLE(m));
+    }
+    milieu = l->hauteur > propre ? (l->hauteur - propre) / 2 : l->hauteur - propre;
+    for (k = 0; k < l->nb; k++) {
+        const struct Morceau *m = &l->morceaux[k];
+        if (m->style & STYLE_FOND) continue;
+        if (m->style & STYLE_IMAGE) {
+            const struct ImagePage *im = page_image(p, m->n);
+            dessiner_image(m->x, l->y + (l->hauteur > im->hauteur ? (l->hauteur - im->hauteur) / 2 : 0), im->src, im->largeur, im->hauteur);
+        } else {
+            dessiner_texte(m->x, l->y + milieu + base - montant(MORCEAU_TAILLE(m)), m->texte, m->n, m->style, MORCEAU_TAILLE(m), page_couleur(p, MORCEAU_COULEUR(m)), m->lien);
         }
     }
 }
 
-static int en_flux(const unsigned char *html, unsigned long n)
+/* Dessine la page entre deux ordonnées : au premier affichage, au défilement, quand la fenêtre est découverte. Deux passes sur les lignes : celles de colonnes voisines se
+   chevauchent, et le fond de l'une ne doit pas couvrir le texte de l'autre. Coupez le dessin à la zone demandée. */
+static void dessiner(const struct Page *p, long haut, long bas)
+{
+    const unsigned long premiere = page_ligne_a(p, haut);
+    const long fond = page_couleur(p, page_fond_couleur(p, page_fond(p)));
+    unsigned long i;
+    int k;
+    remplir(0, haut, LARGEUR, (int)(bas - haut), fond < 0 ? BLANC : fond);
+    dessiner_blocs(p, haut, bas);
+    for (i = premiere; i < page_nb_lignes(p) && page_ligne(p, i)->y < bas; i++) {
+        const struct Ligne *l = page_ligne(p, i);
+        for (k = 0; k < l->nb; k++)
+            if (l->morceaux[k].style & STYLE_FOND) dessiner_fond(p, l, &l->morceaux[k]);
+    }
+    for (i = premiere; i < page_nb_lignes(p) && page_ligne(p, i)->y < bas; i++) dessiner_ligne(p, page_ligne(p, i));
+}
+
+/* Une lecture de la page entière. nb mesures de ses tableaux, prises par une lecture d'avant, et la largeur qu'elle avait. */
+static void lire_page(const unsigned char *html, unsigned long n, const struct MesureTableau *mesures, int nb, int largeur)
 {
     unsigned long i;
+    page_ouvrir(&page, &gabarit, allouer, liberer, NULL, 1024UL * 1024UL);   /* 1 Mio au plus : au-delà, page_tronquee */
+    page_css(&page, &css, mesures != NULL);              /* à la seconde lecture, aucune feuille n'est redemandée */
+    if (mesures) page_mesures_connues(&page, mesures, nb, largeur, 1);
+    page_type(&page, "text/html; charset=utf-8");        /* l'en-tête Content-Type du serveur */
+    for (i = 0; i < n; i += 100) donner(&page, html + i, n - i < 100 ? n - i : 100);   /* par morceaux, comme le réseau : dessinez-les à mesure */
+    page_terminer(&page);
+}
+
+static int en_flux(const unsigned char *html, unsigned long n)
+{
+    static struct MesureTableau mesures[TABLEAU_CONNUS];
     unsigned lien;
     mesurer();
-    page_ouvrir(&page, &gabarit, allouer, liberer, NULL, 1024UL * 1024UL);   /* 1 Mio au plus : au-delà, page_tronquee */
-    page_type(&page, "text/html; charset=utf-8");        /* l'en-tête Content-Type du serveur */
-    for (i = 0; i < n; i += 100) donner(&page, html + i, n - i < 100 ? n - i : 100);   /* par morceaux, comme le réseau */
-    page_terminer(&page);
+    reserve_ouvrir(&reserve_css, allouer, liberer, NULL, 1024UL * 1024UL);
+    css_ouvrir(&css, &reserve_css, LARGEUR);
+    lire_page(html, n, NULL, 0, 0);
+    if (page_a_relire(&page)) {                          /* la largeur d'un tableau ne se sait qu'à sa dernière rangée : une seconde lecture, avec toutes */
+        const int nb = page_nb_mesures(&page), largeur = page_largeur(&page);
+        int k;
+        for (k = 0; k < nb; k++) mesures[k] = *page_mesure(&page, k);
+        page_fermer(&page);
+        lire_page(html, n, mesures, nb, largeur);
+    }
     printf("TITRE  %s\n", page_titre(&page));
     dessiner(&page, 0, page_hauteur(&page));
     for (lien = 1; page_lien(&page, lien); lien++) printf("LIEN   %u : %s\n", lien, page_lien(&page, lien));
     printf("%ld pixels de haut, %lu Kio\n", page_hauteur(&page), page_memoire(&page) / 1024);
     page_fermer(&page);
+    reserve_vider(&reserve_css);
     return 0;
 }
 
@@ -227,7 +311,7 @@ static int en_arbre(const unsigned char *html, unsigned long n, const char *imag
 int main(int argc, char **argv)
 {
     static const char petite[] =
-        "<!DOCTYPE html><title>Un autre navigateur</title><style>h1{color:#a03020}.note{background:#ffe8a0;padding:8px}</style>"
+        "<!DOCTYPE html><title>Un autre navigateur</title><style>h1{color:#a03020}.note{background:#ffe8a0;padding:8px;border:1px solid #c09040}</style>"
         "<h1>Bonjour</h1><p>Une <b>page</b> avec un <a href=\"/suite.html\">lien</a> et des lettres accentu\xC3\xA9""es.</p>"
         "<p class=note>Un bloc sur un fond.</p><ul><li>un</li><li>deux</li></ul><img src=photo.gif width=64 height=48 alt=photo><hr>"
         "<table border=1><tr><td>Processeur<td>68030<tr><td>M\xC3\xA9moire<td>8 Mio</table>";

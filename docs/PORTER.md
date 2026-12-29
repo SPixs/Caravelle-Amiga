@@ -1,7 +1,7 @@
 # Porter Caravelle sur une autre machine
 
 Vous voulez un navigateur pour un vieux Macintosh, un Atari, une console, autre chose ? Prenez `core/`. Il fait le plus long : lire le HTML et le CSS, placer le texte, décoder les
-images, dessiner les lettres. Il ne connaît aucune machine : ses 53 fichiers C n'appellent rien du système, et de la bibliothèque C seulement `memcpy`, `memmove` et `memset`.
+images, dessiner les lettres. Il ne connaît aucune machine : ses 54 fichiers C n'appellent rien du système, et de la bibliothèque C seulement `memcpy`, `memmove` et `memset`.
 
 Cette page dit ce qu'il vous reste à écrire, et dans quel ordre.
 
@@ -16,15 +16,17 @@ build/hote/porter                          # le moteur en flux : une liste d'ord
 
 ```
 TITRE  Un autre navigateur
-TEXTE     0     0  27 pixels gras #a03020 : Bonjour
-TEXTE     0    45  12 pixels #000000 : Une
-TEXTE    24    45  12 pixels gras #000000 : page
-TEXTE   106    45  12 pixels souligne #0000ee lien 1 : lien
-FOND      0    83  500 x 15 #ffe8a0
-IMAGE     0   166  64 x 48 : photo.gif
+FOND      0     0  500 x 329 #ffffff
+FOND      8   113  484 x 36 #ffe8a0
+CADRE     8   113  484 x 36, trait 1 #c09040
+TEXTE     8    23  27 pixels gras #a03020 : Bonjour
+TEXTE     8    80  12 pixels #000000 : Une
+TEXTE    32    80  12 pixels gras #000000 : page
+TEXTE   114    80  12 pixels souligne #0000ee lien 1 : lien
+IMAGE     8   217  64 x 48 : photo.gif
 ```
 
-Chaque ligne est un appel que votre machine sait déjà faire : écrire un texte à un endroit, remplir un rectangle, copier une image.
+Chaque ligne (en voici une partie) est un appel que votre machine sait déjà faire : écrire un texte à un endroit, remplir ou encadrer un rectangle, copier une image.
 
 ```bash
 make polices
@@ -36,34 +38,35 @@ build/hote/porter --arbre build/polices/lisses page.ppm ma-page.html     # le mo
 | | En flux | En arbre |
 |---|---|---|
 | Rend | des lignes de texte et d'images placées ; **vous dessinez** avec les polices de la machine | des pixels RVB, lettres comprises ; **vous les copiez** à l'écran |
-| Ressemblance avec Chrome | simplifiée | au pixel près sur la plupart des pages sans JavaScript |
-| Mémoire pour une page | 1 Mio au plus, souvent moins de 200 Kio | environ 4 Mio pour l'article « Amiga » de Wikipédia |
+| Ressemblance avec Chrome | les couleurs, les marges, les cadres, les tableaux et les colonnes ; les lettres sont celles de la machine, en sept tailles au plus | au pixel près sur la plupart des pages sans JavaScript |
+| Mémoire pour une page | 1 Mio au plus, le plus souvent de 50 à 350 Kio ; autant au plus pour les styles | environ 4 Mio pour l'article « Amiga » de Wikipédia |
 | Pile | 32 Kio | 512 Kio (la mise en page est récursive) |
 | Affichage | dès les premiers octets | une fois les feuilles de styles arrivées |
 | Processeur | essayé jusqu'au 68020 | une machine rapide, ou de la patience |
 
 **Commencez par le flux**, même si vous visez l'arbre : la fenêtre, le réseau et les images sont les mêmes, et vous aurez une page à l'écran bien plus tôt.
 
-À part la page, comptez 250 Kio pour `struct Page`, 8 Kio pour `struct Gabarit`, 30 Kio pour `struct Lisse` et 24 Kio pour `struct Moteur` : ce sont des variables globales ou des blocs
-alloués, jamais des variables locales. Le code fait environ 700 Kio sur 68030, les deux moteurs et tous les décodeurs compris.
+À part la page, comptez 240 Kio pour `struct Page`, 8 Kio pour `struct Gabarit`, 43 Kio pour `struct Lisse` et 34 Kio pour `struct Moteur` : ce sont des variables globales ou des blocs
+alloués, jamais des variables locales. Le code fait environ 770 Kio sur 68030, les deux moteurs et tous les décodeurs compris.
 
 ## Ce que vous écrivez
 
 | À faire | Le cœur attend | Voir |
 |---|---|---|
 | Mémoire | deux fonctions, allouer et libérer | `allouer`, `liberer` dans `porter.c` |
-| Largeur des lettres (flux) | un tableau rempli une fois, à refaire si la fenêtre ou la police change | `mesurer` |
-| Dessin (flux) | rien : vous parcourez les lignes | `dessiner` |
+| Taille des lettres (flux) | un tableau rempli une fois, à refaire si la fenêtre ou la police change | `mesurer` |
+| Dessin (flux) | rien : vous parcourez les blocs, puis les lignes | `dessiner` |
 | Dessin (arbre) | une bande de pixels RVB de la hauteur que vous voulez | `en_arbre` |
 | Réseau | les octets de la page, dans des morceaux de n'importe quelle taille | `donner` ; `https/https.c` ; `src/chargeur.c` pour l'Amiga |
 | Fenêtre, clavier, souris | rien | `src/vue.c`, `src/main.c` |
 
 ## Dans quel ordre
 
-**1. Une page à l'écran.** Remplacez `largeur_lettre`, `dessiner_texte`, `remplir` et `tracer` ; gardez la petite page comprise dans `porter.c`. Le cœur écrit en Latin-1 : si votre
+**1. Une page à l'écran.** Remplacez `largeur_lettre`, `montant`, `hauteur_police`, `dessiner_texte`, `remplir` et `encadrer` ; gardez la petite page comprise dans `porter.c`. Le cœur écrit en Latin-1 : si votre
 machine a un autre jeu de lettres, passez par une table de 256 octets, pour mesurer comme pour dessiner.
 
-**2. Défiler.** `page_ligne_a(page, y)` donne la première ligne visible ; les lignes sont rangées de haut en bas. Redessinez seulement ce que le défilement découvre.
+**2. Défiler.** `dessiner(page, haut, bas)` refait n'importe quelle tranche de la page : redessinez seulement celle que le défilement découvre, le dessin coupé à cette tranche. L'ordre compte : le fond de
+la page, les blocs (`page_bandes`), ce que les lignes ont de peint sous leur texte, puis leur texte. Une ligne peut commencer plus haut qu'une autre et finir plus bas : deux colonnes voisines ont chacune les leurs.
 
 **3. Les liens.** Chaque morceau porte un numéro de lien. Au clic, retrouvez le morceau sous le pointeur, puis `page_lien(page, numéro)` et `url_resoudre` pour l'adresse complète.
 
@@ -73,7 +76,11 @@ Beaucoup de sites renvoient aussitôt vers HTTPS ; un petit serveur sur votre PC
 
 **5. Les images.** `image_dimensions` lit la taille au début du fichier ; `image_travail` dit combien de mémoire il faut ; `image_preparer` décode à la taille affichée. Avec une palette
 (`core/trame.h`), il rend un octet par pixel, tramé vers les couleurs de votre écran, noir et blanc compris ; sans palette, du RVB. Quand la page ne donne pas la taille de ses images,
-`page_sans_taille` les nomme : une fois les tailles connues, refaites la page.
+`page_sans_taille` les nomme : une fois les tailles connues, relisez la page, en les donnant par `page_tailles`.
+
+**La seconde lecture.** La largeur d'une colonne de tableau ne se sait qu'à la dernière rangée. Si `page_a_relire` le demande, `en_flux` relit la page avec les mesures de la première
+lecture, sans redemander les feuilles de styles : leurs règles sont gardées à part (`page_css`). Sans elle, la liste d'Aminet serait deux fois plus haute. Gardez donc le texte de la page, ou ses jetons
+(`page_journal`, `page_rejouer`), qui se relisent plus vite.
 
 **6. Les formulaires.** `page_champ` donne les champs, `page_formulaire_adresse` l'adresse à ouvrir. La recherche sur le web en découle : `url_a_chercher` et `url_recherche`.
 
@@ -112,8 +119,8 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/caravelle" -w /caravelle --
 | Le cœur demande | Sur Macintosh |
 |---|---|
 | allouer, libérer | `NewPtr`, `DisposePtr` ; donnez 4 Mio ou plus à l'application |
-| la largeur d'une lettre | `TextFont`, `TextSize`, `TextFace`, `CharWidth` |
-| écrire, remplir, tracer | `MoveTo` et `DrawText`, `PaintRect`, `LineTo` ; `RGBForeColor` avec Color QuickDraw |
+| la largeur d'une lettre, sa hauteur | `TextFont`, `TextSize`, `TextFace`, `CharWidth`, `GetFontInfo` |
+| écrire, remplir, encadrer | `MoveTo` et `DrawText`, `PaintRect`, `PenSize` et `FrameRect` ; `RGBForeColor` avec Color QuickDraw |
 | copier une image | un `GWorld` ou un `PixMap`, puis `CopyBits` |
 | les accents | une table de Latin-1 vers MacRoman : « é » est 0xE9 ici, 0x8E là-bas |
 | le réseau | MacTCP, ou Open Transport sur les systèmes plus récents |
@@ -126,6 +133,8 @@ entre deux, votre boucle d'événements reprend la main.
 ## Ce qui surprend
 
 - **Un octet entre 0x81 et 0x9F** dans un texte du moteur en flux n'est pas une lettre : c'est un trait de cadre, une flèche ou un pavé. `core/symboles.h` dit comment le tracer.
+- **Deux réglages du gabarit, `au_pixel` et `interligne_css`**, donnent à la page ses marges, ses hauteurs, ses cadres et son interligne. L'exemple les met à 1, comme Caravelle depuis la version 0.7. Un portage
+  écrit avant, avec eux à 0, marche toujours : la page y est faite de lignes d'une hauteur fixe, et `page_bandes` ne donne rien. Pour passer à 1, reprenez `dessiner` et ce qu'il appelle dans `outils/porter.c`.
 - **Des pixels non carrés** : `hauteur_pixel` vaut 2 si un pixel est deux fois plus haut que large. Les images et les hauteurs suivent.
 - **La page peut être coupée** : `page_tronquee` le dit quand son budget de mémoire est atteint. Montrez-le à l'utilisateur.
 - **La même page donne les mêmes lignes partout**, à largeurs de lettres égales. `core/description.c` l'écrit en texte : comparez votre machine au PC, et le premier écart vous montre
